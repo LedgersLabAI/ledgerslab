@@ -26,6 +26,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, field
 
+from .projects import history_name, same_repo
 from .handover import canonical
 
 LABEL = "ll-memory"
@@ -131,7 +132,7 @@ class Memory:
         for old in self.read():
             if old.text == lesson.text and old.evidence.get("head") == lesson.evidence.get("head"):
                 return False
-        payload = canonical({**asdict(lesson), "repo": self.gh.repo.lower()})
+        payload = canonical({**asdict(lesson), "repo": history_name(self.gh.repo)})
         encoded = base64.urlsafe_b64encode(payload).decode().rstrip("=")
         summary = (f"**Candidate lesson** from #{lesson.evidence.get('issue')}"
                    f" (confidence {lesson.confidence:.2f}): {lesson.text}\n\n"
@@ -191,7 +192,7 @@ class Memory:
         if not hmac.compare_digest(signature, self._mac(payload)):
             return None
         data = json.loads(payload)
-        if data.pop("repo", None) != self.gh.repo.lower():
+        if not same_repo(data.pop("repo", None), self.gh.repo):
             return None
         try:
             lesson = Lesson(**data)

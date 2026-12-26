@@ -71,6 +71,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
+from .projects import same_repo
 from .memory import Lesson, brief, clean
 
 MARK = re.compile(r"<!-- qh-qa-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
@@ -310,7 +311,7 @@ def records(gh, pr: int, login: str, secret: bytes) -> list[dict]:
             except (binascii.Error, ValueError):
                 continue
             if (hmac.compare_digest(signature, _mac(secret, payload)) and isinstance(data, dict)
-                    and data.get("repo") == gh.repo.lower() and data.get("pr") == pr
+                    and same_repo(data.get("repo"), gh.repo) and data.get("pr") == pr
                     and signature not in seen):     # a re-posted record counts once
                 seen.add(signature)
                 out.append(data)

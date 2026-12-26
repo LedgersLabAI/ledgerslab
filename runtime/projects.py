@@ -18,7 +18,31 @@ class Project:
     test_command: str | None = None
 
     def key(self, issue: int) -> str:
-        return f"{self.repository.lower()}#{issue}"
+        return f"{history_name(self.repository)}#{issue}"
+
+
+# A repository that moved keeps its history under the name it had when that
+# history began (AJ, 26 Dec 2026: "treat the new address as the same project
+# under the old name"). Ledger's Lab moved from AJ78607860 to LedgersLabAI on
+# 24 Dec 2026; GitHub redirects the old name. Fixed here, never read from
+# configuration or from a record. API calls use the current name; every stored
+# key, digest and signed identity uses the history name, so nothing recorded
+# before the move is renamed, migrated or recomputed.
+HISTORY_NAMES: dict[str, str] = {
+    "ledgerslabai/ledgerslab": "aj78607860/ledgerslab",
+}
+
+
+def history_name(repository: str | None) -> str:
+    """The name ``repository``'s history is kept under, lower case. Exact match
+    only: nothing else can pass as a listed repository."""
+    repo = (repository or "").lower()
+    return HISTORY_NAMES.get(repo, repo)
+
+
+def same_repo(one: str | None, other: str | None) -> bool:
+    """True when both names are one repository: equal, or a listed move."""
+    return bool(one) and bool(other) and history_name(one) == history_name(other)
 
 
 def configured_projects(env=os.environ) -> dict[str, str | None]:

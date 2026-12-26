@@ -29,6 +29,7 @@ import sys
 import time
 from urllib.parse import quote
 
+from .projects import same_repo
 from .budget import Budget, BudgetPolicy, BudgetRefused
 from .github_app import AppAuthError, GitHubApp, verify_readonly
 from .providers import ProviderError, Redactor, make_provider, provider_limit_status
@@ -796,7 +797,7 @@ def cmd_missions(args) -> int:
         # Spend that carries across runs: every mission task on this
         # repository, from its signed journal, over the past week.
         earlier = week_spend(gh, [r for r in records.values()
-                                  if r["repository"] == rec["repository"]],
+                                  if same_repo(r["repository"], rec["repository"])],
                              login, secret, started - WEEK_SECONDS)
         cap = policy.weekly_cap
         if earlier >= cap:
