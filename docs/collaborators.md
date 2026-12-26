@@ -34,7 +34,7 @@ Do not assume you have tools, permissions or memory that you have not verified. 
 - **Arena** is a possible second client, only with AJ's explicit authorisation.
 - Keep each client's repositories, credentials, memory and data isolated.
 
-**Source of truth:** https://github.com/AJ78607860/ledgerslab. Read these before acting:
+**Source of truth:** https://github.com/LedgersLabAI/ledgerslab. Read these before acting:
 - `README.md`;
 - `AGENTS.md` (engineering rules);
 - `docs/AGENTIC_PLATFORM_VISION.md` (the "Founding Bible": cite its `FB-` principles in issues, designs and material PRs);

@@ -27,6 +27,7 @@ import re
 from dataclasses import asdict, dataclass, field
 
 from .handover import canonical
+from .projects import repo_names
 
 LABEL = "ll-memory"
 TITLE = "Ledger's Lab collective memory"
@@ -191,7 +192,8 @@ class Memory:
         if not hmac.compare_digest(signature, self._mac(payload)):
             return None
         data = json.loads(payload)
-        if data.pop("repo", None) != self.gh.repo.lower():
+        # A lesson signed before the repository moved names its former name.
+        if data.pop("repo", None) not in repo_names(self.gh.repo):
             return None
         try:
             lesson = Lesson(**data)

@@ -44,6 +44,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import evidence
+from .projects import repo_names
 
 log = logging.getLogger("ledgerslab.jarvis")
 
@@ -234,7 +235,7 @@ def decode_journal(comments, key: bytes | None = None, issue: int | None = None,
             continue
         if issue is not None and data.get("issue") != issue:
             continue
-        if repo and str(data.get("repo") or "").lower() != repo.lower():
+        if repo and str(data.get("repo") or "").lower() not in repo_names(repo):
             continue
         verified = None
         if key:

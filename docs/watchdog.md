@@ -6,8 +6,8 @@ days. The watchdog makes sure that cannot happen silently again. It reads
 GitHub (read-only) and sends alerts outside GitHub, by email, to Slack, or both.
 
 ```
-python -m runtime watchdog --repo AJ78607860/ledgerslab            # check and alert
-python -m runtime watchdog --repo AJ78607860/ledgerslab --dry-run  # print only
+python -m runtime watchdog --repo LedgersLabAI/ledgerslab            # check and alert
+python -m runtime watchdog --repo LedgersLabAI/ledgerslab --dry-run  # print only
 ```
 
 Code: [`runtime/watchdog.py`](../runtime/watchdog.py). Tests: `tests/test_watchdog.py`.
@@ -71,7 +71,7 @@ too. The recommended host is a Render cron job:
 | Setting | Value |
 |---|---|
 | Build command | `pip install -r requirements.txt` |
-| Command | `python -m runtime watchdog --repo AJ78607860/ledgerslab` |
+| Command | `python -m runtime watchdog --repo LedgersLabAI/ledgerslab` |
 | Schedule | `*/15 * * * *` |
 
 ## Configuration
@@ -88,7 +88,7 @@ too. The recommended host is a Render cron job:
 | `LEDGERSLAB_WATCHDOG_TOKEN` | secret | Fine-grained, read-only GitHub token for this repository: Actions read, Checks read (for the failed jobs' messages), Issues read, Metadata read. Falls back to `LEDGERSLAB_TOWER_TOKEN` |
 | `LEDGERSLAB_WATCHDOG_TRUSTED_IDS` | setting | Trusted author ids, as for autonomous runs. Falls back to `LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS` |
 | `LEDGERSLAB_WATCHDOG_INTERVAL_MIN` | setting | Minutes between runs (default 15) |
-| `LEDGERSLAB_WATCHDOG_REPO` | setting | Repository to watch (default `AJ78607860/ledgerslab`) |
+| `LEDGERSLAB_WATCHDOG_REPO` | setting | Repository to watch (default `LedgersLabAI/ledgerslab`) |
 
 ## Limits
 
