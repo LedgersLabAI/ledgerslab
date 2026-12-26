@@ -83,10 +83,6 @@ CREATE TABLE IF NOT EXISTS invocations (
 _STALE = object()
 
 
-class NameConflict(Exception):
-    """A task is recorded under both a former and the current repository name."""
-
-
 class StaleLease(Exception):
     """The lease expired or was superseded (fencing token mismatch)."""
 
@@ -160,54 +156,6 @@ class Store:
                 raise
             self.db.execute("COMMIT")
             return result
-
-    def adopt_names(self, current: str, former) -> int:
-        """Carry everything keyed under a repository's former names over to
-        ``current``: tasks with their attempts, holds and leases, who touched
-        them, the audit trail, spend and worker runs. One transaction; the rows
-        are renamed, never copied, so nothing is counted twice. Returns how
-        many rows changed.
-
-        Refuses (``NameConflict``, nothing changed) when a task exists under
-        both a former name and the current one: two histories for one task
-        cannot be merged by rule, so a person reconciles them first."""
-        current = current.lower()
-        former = [name.lower() for name in former if name and name.lower() != current]
-
-        def moved(key, old):
-            return current + key[len(old):]
-
-        def fn(db):
-            changed = 0
-            for old in former:
-                prefix = old + "#"
-                held = [r["key"] for r in db.execute(
-                    "SELECT key FROM tasks WHERE substr(key,1,?)=?", (len(prefix), prefix))]
-                both = [k for k in held if db.execute(
-                    "SELECT 1 FROM tasks WHERE key=?", (moved(k, old),)).fetchone()]
-                if both:
-                    raise NameConflict(
-                        f"{len(both)} task(s) are recorded under both {old} and {current}; "
-                        "reconcile them before any paid work")
-                for table, column in (("tasks", "key"), ("touches", "key"), ("audit", "key"),
-                                      ("spend", "task"), ("worker_runs", "task")):
-                    changed += db.execute(
-                        f"UPDATE {table} SET {column}=? || substr({column},?) "
-                        f"WHERE substr({column},1,?)=?",
-                        (current, len(old) + 1, len(prefix), prefix)).rowcount
-                # A task's dependencies are stored as keys too.
-                for row in db.execute("SELECT key, depends_on FROM tasks").fetchall():
-                    needs = json.loads(row["depends_on"])
-                    renamed = sorted({moved(k, old) if k.startswith(prefix) else k for k in needs})
-                    if renamed != needs:
-                        db.execute("UPDATE tasks SET depends_on=? WHERE key=?",
-                                   (json.dumps(renamed), row["key"]))
-                        changed += 1
-            if changed:
-                self._audit(db, None, "system", "repository-renamed", to=current,
-                            former=former, rows=changed)
-            return changed
-        return self._tx(fn)
 
     def _audit(self, db, key, actor, action, **detail):
         db.execute("INSERT INTO audit(ts,key,actor,action,detail) VALUES (?,?,?,?,?)",

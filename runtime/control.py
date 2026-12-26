@@ -39,7 +39,6 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .budget import BudgetRefused
-from .projects import repo_names
 
 FUNCTIONS = ("build", "improve", "verify")
 # The red team is a read-only check before verification: switches and budgets
@@ -187,9 +186,8 @@ def project_of(task: str | None, repos: dict[str, str]) -> str | None:
         return None
     if task.startswith(("issue#", "pr#")):
         return "caliber"
-    # Spend recorded under a repository's former name is still that project's.
     repo = task.split("#", 1)[0].lower()
-    return next((slug for slug, r in repos.items() if r and repo in repo_names(r)), None)
+    return next((slug for slug, r in repos.items() if r and r.lower() == repo), None)
 
 
 def configured_repos(env=os.environ) -> dict[str, str]:

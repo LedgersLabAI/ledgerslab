@@ -47,7 +47,7 @@ authentication and restrict it to users authorised to see every configured
 repository.
 
 ```bash
-export LEDGERSLAB_REPOSITORY=LedgersLabAI/ledgerslab
+export LEDGERSLAB_REPOSITORY=AJ78607860/ledgerslab
 export LEDGERSLAB_TOWER_FOCUS=8
 python -m runtime --state /path/to/private/ledger.db tower --port 3000
 ```
@@ -196,8 +196,8 @@ dedicated key to report the expected cap.
    title and body, then compute the approval digest from the GitHub response.
 
    ```bash
-   gh api repos/LedgersLabAI/ledgerslab/issues/ISSUE_NUMBER |
-     python -c 'import json, sys; from runtime.handover import task_digest; print(task_digest("LedgersLabAI/ledgerslab", json.load(sys.stdin)))'
+   gh api repos/AJ78607860/ledgerslab/issues/ISSUE_NUMBER |
+     python -c 'import json, sys; from runtime.handover import task_digest; print(task_digest("AJ78607860/ledgerslab", json.load(sys.stdin)))'
    ```
 
 2. Dispatch `project-dispatch` in `preflight` mode with the issue and digest.

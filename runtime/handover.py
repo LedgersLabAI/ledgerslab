@@ -11,7 +11,6 @@ import re
 
 from .policy import BUILD_BROKEN_ATTEMPTS, STAGE_BROKEN_ATTEMPTS, broken_model
 from .github_app import AppAuthError
-from .projects import repo_names
 from .redteam import INCONCLUSIVE, valid_attack
 from .store import AWAITING_CI, READY, REDTEAM, REVIEW1, REVIEW2
 
@@ -160,39 +159,23 @@ class Journal:
         if lane is not None:
             self.context["lane"] = lane
         self.scope = task_scope(gh.repo, task) if task is not None else None
-        # The repository's former names (runtime.projects.FORMER_NAMES). Records
-        # are always written under the current one.
-        self.names = repo_names(gh.repo)
         self.path = f"/issues/{issue}/comments"
 
     def _belongs(self, data: dict) -> bool:
         """This task, this lane, and either the exact approved text or the same
-        instructions under another budget amount.
-
-        A record signed before the repository moved names the old repository,
-        and its digest and scope were computed with that name. It still
-        belongs when it is this same issue: the name is one this repository
-        is listed as having had, and the digest or scope is the one this very
-        issue (same id, author, title and text) gives under that name. Each
-        record is read once, so nothing is counted twice."""
-        named = data.get("repo")
-        if (named not in self.names or data.get("issue") != self.context["issue"]
+        instructions under another budget amount."""
+        if (data.get("repo") != self.context["repo"] or data.get("issue") != self.context["issue"]
                 or data.get("lane") != self.lane):
             return False
-        moved = named != self.context["repo"]
-        if not moved and data.get("digest") == self.context["digest"]:
+        if data.get("digest") == self.context["digest"]:
             return True
-        task = self.task
-        if task is None:
-            # Without the issue there is nothing to recompute a former name's
-            # digest from: only the exact approved digest counts.
+        if self.scope is None:
             return False
-        if moved and data.get("digest") == task_digest(named, task):
-            return True
         if "scope" in data:
-            return data["scope"] == task_scope(named, task)
+            return data["scope"] == self.scope
+        task = self.task
         return data.get("digest") in _legacy_digests(
-            named, task["number"], task["id"], task["user"]["id"], task["title"],
+            self.gh.repo.lower(), task["number"], task["id"], task["user"]["id"], task["title"],
             task.get("body") or "")
 
     def _mac(self, payload: bytes) -> str:

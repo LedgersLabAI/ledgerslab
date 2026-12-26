@@ -21,32 +21,6 @@ class Project:
         return f"{self.repository.lower()}#{issue}"
 
 
-# A repository that moved keeps its history. Ledger's Lab moved from
-# AJ78607860 to LedgersLabAI on 24 Dec 2026 and GitHub redirects the old name.
-# Current name -> the names it had before, oldest first. Lower case. Fixed
-# here, never read from configuration or from anything a record says: a
-# repository is the same one only because it is listed.
-FORMER_NAMES: dict[str, tuple[str, ...]] = {
-    "ledgerslabai/ledgerslab": ("aj78607860/ledgerslab",),
-}
-
-
-def repo_names(repository: str | None) -> frozenset[str]:
-    """Every name ``repository`` has had, itself included, in lower case. A
-    repository that never moved has one name. The match is exact: no trimming,
-    no pattern, so nothing else can pass as it."""
-    repo = (repository or "").lower()
-    for current, former in FORMER_NAMES.items():
-        if repo == current or repo in former:
-            return frozenset((current, *former))
-    return frozenset({repo})
-
-
-def same_repo(one: str | None, other: str | None) -> bool:
-    """True when both names are one repository: equal, or listed as a move."""
-    return bool(one) and bool(other) and other.lower() in repo_names(one)
-
-
 def configured_projects(env=os.environ) -> dict[str, str | None]:
     result = {}
     for name, prefix in (("Ledger’s Lab", "LEDGERSLAB"), ("Caliber", "CALIBER"),

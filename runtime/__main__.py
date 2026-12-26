@@ -61,20 +61,8 @@ def _env_stop() -> bool:
     return os.environ.get("LEDGERSLAB_STOP", "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _adopt(store: Store) -> Store:
-    """Before a ledger on disk is used: rows recorded under a former name of
-    the configured repository are carried to its current name, so attempts,
-    leases and spend continue across the move. Fails closed on a conflict."""
-    from .projects import repo_names
-    current = (os.environ.get("LEDGERSLAB_REPOSITORY") or "LedgersLabAI/ledgerslab").lower()
-    former = repo_names(current) - {current}
-    if former and store.path != ":memory:":
-        store.adopt_names(current, sorted(former))
-    return store
-
-
 def _store(args) -> Store:
-    return _adopt(Store(args.state))
+    return Store(args.state)
 
 
 def _app_client():
@@ -255,7 +243,7 @@ def cmd_agent(args) -> int:
     redactor = Redactor(gh.secret_values())
     logging.getLogger().handlers[0].addFilter(redactor)
     login = app.app()["slug"] + "[bot]"
-    store = _adopt(Store(args.state, lease_ttl=3600))
+    store = Store(args.state, lease_ttl=3600)
     budget = Budget(store, BudgetPolicy.from_env())
     providers = [make_provider(n, budget) for n in ("openai", "anthropic", "openrouter")]
     for p in providers:
@@ -460,7 +448,7 @@ def cmd_dispatch(args) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("another dispatch pass owns this ledger") from None
-        store = _adopt(Store(args.state, lease_ttl=3600))
+        store = Store(args.state, lease_ttl=3600)
         budget = Budget(store, policy, prices={})
         loaded, billing = [], {}
 
@@ -803,7 +791,7 @@ def cmd_missions(args) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("another mission pass owns this ledger") from None
-        store = _adopt(Store(args.state, lease_ttl=3600))
+        store = Store(args.state, lease_ttl=3600)
         started = store.clock()
         # Spend that carries across runs: every mission task on this
         # repository, from its signed journal, over the past week.
@@ -1003,7 +991,7 @@ def _assistant_budget(state_path):
         return None
     from .store import Store
     try:
-        return Budget(_adopt(Store(state_path)), BudgetPolicy.from_env())
+        return Budget(Store(state_path), BudgetPolicy.from_env())
     except Exception as exc:  # fail closed: no assistant without its controls
         _emit({"warning": "assistant disabled: spend controls unavailable",
                "reason": type(exc).__name__})

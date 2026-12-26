@@ -34,11 +34,10 @@ import re
 from dataclasses import dataclass
 
 from .github_app import AppAuthError, GitHubApp, WriteClient, select_installation
-from .projects import repo_names
 from .providers import AJLayerProvider
 
 # Ledger's Lab under its old and its current owner; GitHub redirects the old name.
-LEDGERSLAB_REPOS = repo_names("ledgerslabai/ledgerslab")
+LEDGERSLAB_REPOS = frozenset({"aj78607860/ledgerslab", "ledgerslabai/ledgerslab"})
 MAX_REPOS = 20
 DEFAULT_VENDORS = ("openai", "anthropic")
 DEFAULT_REPO_USD = 6.0
