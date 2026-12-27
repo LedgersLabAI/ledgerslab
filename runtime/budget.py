@@ -77,6 +77,8 @@ class BudgetPolicy:
     # rest is Layer QA's. Stated, not read from the key, so adding, replacing or
     # enlarging a key never changes either share (QA on #247, R5-F1).
     agents_weekly_usd: float | None = None
+    # The fixed part that builds on private repositories may spend on the AJ LLM Layer.
+    missions_weekly_usd: float | None = None
 
     def __post_init__(self):
         for name in ("total_usd", "weekly_usd"):
@@ -90,6 +92,11 @@ class BudgetPolicy:
             raise ValueError("agents_weekly_usd must be a finite amount in USD of 0 or more")
         if share is not None and self.weekly_usd is not None and share > self.weekly_usd:
             raise ValueError("agents_weekly_usd cannot be above weekly_usd")
+        missions = self.missions_weekly_usd
+        if missions is not None and (isinstance(missions, bool) or not (0 <= missions < float("inf"))):
+            raise ValueError("missions_weekly_usd must be a finite amount in USD of 0 or more")
+        if missions is not None and self.weekly_usd is not None and (share or 0) + missions > self.weekly_usd:
+            raise ValueError("agents_weekly_usd and missions_weekly_usd together cannot be above weekly_usd")
 
     @property
     def key_cap(self) -> float | None:
@@ -121,7 +128,7 @@ class BudgetPolicy:
             return cls(num("total_usd"),
                        {k: float(v) for k, v in data.get("per_provider_daily_usd", {}).items()},
                        num("per_task_usd"), num("max_output_tokens", int), num("weekly_usd"),
-                       num("agents_weekly_usd"))
+                       num("agents_weekly_usd"), num("missions_weekly_usd"))
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError("LEDGERSLAB_BUDGET is not valid JSON limits") from exc
 

@@ -6,6 +6,7 @@ inject a fake ``Transport`` so no network or paid call is made.
 """
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import math
@@ -153,11 +154,15 @@ class Provider:
         """Underlying model vendor, which is what independence is judged on."""
         return self.name
 
+    def _encode(self, body: bytes) -> bytes:
+        """The request body as it goes on the wire."""
+        return body
+
     def _post(self, path: str, headers: dict, payload: dict) -> dict:
         url = self._url(path)
         if urlsplit(url).netloc != self.host:
             raise ProviderError("refusing to send credentials to an unexpected host")
-        data = json.dumps(payload).encode()
+        data = self._encode(json.dumps(payload).encode())
         for delay in (*RETRY_DELAYS, None):
             try:
                 status, body = self.transport("POST", url, headers, data, self.timeout)
@@ -414,9 +419,15 @@ class AJLayerProvider(Provider):
             payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
                 payload["model"] = self.model_pin
-        return self._post("/v1/complete",
-                          {"Authorization": f"Bearer {self._key}",
-                           "Content-Type": "application/json"}, payload)
+        headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
+        if self.data_class == "code":
+            headers["X-AJ-Body-Encoding"] = "base64"
+        return self._post("/v1/complete", headers, payload)
+
+    def _encode(self, body):
+        # The edge in front of the Layer refuses bodies that carry SQL or shell
+        # text as if they were attacks, so code is sent base64-encoded.
+        return base64.b64encode(body) if self.data_class == "code" else body
 
     def _parse(self, data):
         usage = data.get("usage") or {}

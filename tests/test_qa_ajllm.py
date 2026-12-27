@@ -3,6 +3,7 @@
 Pinned vendors keep QA independent; private repositories go only through the
 Layer, review and comment only; the review App reads and comments, nothing more.
 """
+import base64
 import json
 
 import pytest
@@ -30,7 +31,9 @@ class Layer:
         self.text, self.provider, self.model, self.calls = text, provider, model, []
 
     def __call__(self, method, url, headers, body, timeout):
-        req = json.loads(body)
+        coded = headers.get("X-AJ-Body-Encoding") == "base64"
+        req = json.loads(base64.b64decode(body, validate=True) if coded else body)
+        assert coded == (req.get("data_class") == "code")      # code is never sent as plain text
         self.calls.append(req)
         provider = self.provider or (req.get("providers") or ["openai"])[0]
         return 200, json.dumps({"text": self.text, "provider": provider, "model": self.model,

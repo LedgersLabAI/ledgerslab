@@ -202,7 +202,7 @@ def _providers(ctx: Context, store: Store, reserve_usd: float, env=os.environ, *
         if not 0 < job_usd <= policy.weekly_cap:
             raise ElasticRefused("this job's part of the week is not an amount within it")
         # The key was checked above against the whole weekly limit.
-        policy = dataclasses.replace(policy, weekly_usd=job_usd, agents_weekly_usd=None)
+        policy = dataclasses.replace(policy, weekly_usd=job_usd, agents_weekly_usd=None, missions_weekly_usd=None)
         budget.policy = policy
     team = [(v, p.model) for v, p in by_vendor.items()]
     if len(team) < MIN_VENDORS:
