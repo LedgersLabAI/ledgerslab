@@ -34,7 +34,7 @@ def test_sqlite_refuses_to_change_a_recorded_row(change):
 def test_an_existing_sqlite_ledger_gains_the_guard_and_keeps_its_rows(tmp_path):
     path = str(tmp_path / "ledger.db")
     old = Store(path)
-    for name in ("audit_no_u", "audit_no_d", "audit_no_r"):
+    for name in ("audit_no_u", "audit_no_d", "audit_no_r", "audit_no_n"):
         old.db.execute(f"DROP TRIGGER {name}")
     old.stop(reason="before the guard")
     old.db.close()
@@ -43,6 +43,24 @@ def test_an_existing_sqlite_ledger_gains_the_guard_and_keeps_its_rows(tmp_path):
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             store.db.execute(change)
     assert actions(store.db) == ["stop"]
+
+
+def test_an_old_row_numbered_minus_one_never_blocks_the_audit_and_cannot_be_replaced(tmp_path):
+    path = str(tmp_path / "ledger.db")
+    old = Store(path)
+    for name in ("audit_no_u", "audit_no_d", "audit_no_r", "audit_no_n"):
+        old.db.execute(f"DROP TRIGGER {name}")
+    old.db.execute("INSERT INTO audit(seq,ts,actor,action,detail) VALUES (-1,0,'x','legacy','{}')")
+    old.db.commit()
+    old.db.close()
+    store = Store(path)
+    store.stop(reason="drill")
+    store.resume()
+    for seq in (-1, 1):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            store.db.execute("INSERT OR REPLACE INTO audit(seq,ts,actor,action,detail) "
+                             f"VALUES ({seq},0,'x','forged','{{}}')")
+    assert actions(store.db) == ["legacy", "stop", "resume"]
 
 
 @pytest.fixture

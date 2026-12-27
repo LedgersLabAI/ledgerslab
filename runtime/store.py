@@ -58,13 +58,18 @@ CREATE TABLE IF NOT EXISTS audit (
   actor TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL
 );
 -- Append-only. The insert rule stops INSERT OR REPLACE, which removes a row
--- without firing a delete trigger.
+-- without firing a delete trigger. Before an insert SQLite shows a sequence
+-- number it has yet to choose as -1, so that value is checked after instead:
+-- the numbers it chooses are always positive.
 CREATE TRIGGER IF NOT EXISTS audit_no_u BEFORE UPDATE ON audit
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_d BEFORE DELETE ON audit
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_r BEFORE INSERT ON audit
-WHEN EXISTS (SELECT 1 FROM audit WHERE seq = NEW.seq)
+WHEN NEW.seq <> -1 AND EXISTS (SELECT 1 FROM audit WHERE seq = NEW.seq)
+BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_n AFTER INSERT ON audit
+WHEN NEW.seq = -1
 BEGIN SELECT RAISE(ABORT, 'audit is append-only'); END;
 CREATE TABLE IF NOT EXISTS spend (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, day TEXT NOT NULL,
