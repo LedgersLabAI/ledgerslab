@@ -309,6 +309,79 @@ class RunTest(unittest.TestCase):
             wd.GitHubReader("not a repo", None)
 
 
+class DeadlineTest(unittest.TestCase):
+    """Every task handed to the agents ends, waits for a person or is reported."""
+
+    def late(self, handed=NOW - 24 * H - 60, n=1, **kw):
+        i = issue(n, **kw)
+        i["created_at"] = iso(handed)
+        return i
+
+    def test_a_busy_task_is_overdue_all_the_same(self):
+        alerts = wd.evaluate(facts(open_issues=[self.late(updated=NOW - 60)]))
+        self.assertEqual(keys(alerts), ["overdue:1"])
+        self.assertIn("neither finished nor waiting", alerts[0].text)
+
+    def test_not_before_the_deadline_and_not_every_run(self):
+        self.assertEqual(wd.evaluate(facts(open_issues=[self.late(NOW - 23 * H)])), [])
+        self.assertEqual(wd.evaluate(facts(open_issues=[self.late(NOW - 26 * H)])), [])
+        self.assertEqual(keys(wd.evaluate(facts(open_issues=[self.late(NOW - 36 * H - 60)]))), ["overdue:1"])
+
+    def test_it_counts_from_the_last_hand_over(self):
+        f = facts(open_issues=[self.late(NOW - 200 * H)], handed_over={1: NOW - 2 * H})
+        self.assertEqual(wd.evaluate(f), [])
+
+    def test_a_held_or_unready_task_is_a_persons(self):
+        for labels in (("agent-task",), ("agent-task", "ready", "hold"), ("agent-task", "ready", "needs-aj")):
+            f = facts(open_issues=[self.late(labels=labels), issue(2)])
+            self.assertEqual(wd.evaluate(f), [])
+
+    def test_it_says_why_the_agents_ignore_a_task(self):
+        for kw, says in (({"user": 7}, "author not trusted"), ({"body": "x" * 8001}, "description too long"),
+                         ({"body": "Depends on #9"}, "epends on #9")):
+            alerts = wd.evaluate(facts(open_issues=[self.late(**kw), issue(2)]))
+            self.assertEqual(keys(alerts), ["overdue:1"])
+            self.assertIn(says, alerts[0].text)
+
+    def test_an_overdue_task_stops_the_all_clear(self):
+        eight = NOW - NOW % 86400 + 8 * H + 60
+        f = facts(now=eight, runs=[run("success", eight - 60)],
+                  open_issues=[self.late(eight - 30 * H, updated=eight - 60)])
+        self.assertEqual(wd.evaluate(f), [])
+
+    def test_the_runtime_clearing_its_own_pause_does_not_restart_the_clock(self):
+        def event(kind, label, hours, actor="User"):
+            return {"event": kind, "label": {"name": label}, "created_at": iso(NOW - hours * H),
+                    "actor": {"type": actor}}
+        first = [event("labeled", "ready", 50, "Bot"), event("unlabeled", "needs-human", 9, "Bot"),
+                 event("labeled", "size", 1), {"event": "closed", "created_at": iso(NOW)}]
+        self.assertEqual(wd.handed_over_at(first), ts(50))
+        self.assertEqual(wd.handed_over_at(first + [event("unlabeled", "needs-human", 5)]), ts(5))
+        self.assertIsNone(wd.handed_over_at([]))
+
+    def test_only_late_tasks_cost_a_read(self):
+        asked = []
+
+        def transport(method, url, headers, body, timeout):
+            asked.append(url)
+            return 200, json.dumps([{"event": "labeled", "label": {"name": "ready"},
+                                     "created_at": iso(NOW - 3 * H)}]).encode()
+        reader = wd.GitHubReader("o/r", "t", transport)
+        late = [self.late(n=n) for n in range(1, 40)]
+        found = reader.handed_over([self.late(NOW - H, n=99), self.late(n=98, labels=("agent-task",)), *late],
+                                   NOW - 24 * H)
+        self.assertEqual(len(asked), wd.MAX_LATE)
+        self.assertEqual(found[1], ts(3))
+        self.assertFalse({98, 99} & set(found))
+
+    def test_a_bad_setting_falls_back(self):
+        self.assertEqual([wd._deadline(x) for x in (None, "", "x", "nan", "0", "9999", "48")],
+                         [24, 24, 24, 24, 24, 24, 48])
+
+
+def ts(hours):
+    return NOW - hours * H
+
 if __name__ == "__main__":
     unittest.main()
 
