@@ -13,7 +13,7 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - the branch (`claude/` → anthropic, `codex/` → openai, and one prefix for every other vendor QA may choose);
    - `Co-Authored-By` trailers and commit author names, matched to every vendor QA may choose. A trailer that matches none makes a pass advisory;
    - an agent task's builders and improvers in its signed journal;
-   - every earlier fixer.
+   - every earlier fixer, unless QA's signed record shows that its fix was dropped before any push was tried (step 9).
 
    Among the vendors that remain, the order is the **measured catch rate** on the benchmark's planted-bug review cases (`LEDGERSLAB_QA_RANKING`, set from a benchmark run), otherwise the configured order. With QA fixing (the default), each round goes to a vendor that neither wrote nor fixed the change; in the earlier flow the same reviewer stays for the whole pull request. Unknown authorship is stated, never assumed, and with QA fixing a change of unknown authorship is never fixed automatically: a person decides.
 4. **A silent reviewer is replaced at once.** An unreadable reply is recorded with its cost, and the next allowed vendor reviews in the same pass. That vendor isn't asked again for that head. An outage before any answer moves to the next vendor. If every vendor is unreachable, or there's a budget refusal, a stop switch or an administrator control, the pull request is deferred to a later pass with nothing recorded, never parked for good.

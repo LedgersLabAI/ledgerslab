@@ -4,7 +4,7 @@ author of the change; the next round goes to a vendor that neither wrote nor
 fixed it, and that judgement is final (no separate sign-off step)."""
 from runtime import qa
 from tests import test_qa_loop
-from tests.test_qa import CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, RESOLVED, SECRET, Model, paid, pr
+from tests.test_qa import CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, RESOLVED, SECRET, WS, Model, paid, pr
 
 
 def ctx(gh, providers, **kw):
@@ -177,7 +177,26 @@ def test_a_vendor_whose_fix_was_dropped_may_review_the_next_head():
         assert out["status"] == "reviewed: qa:pass" and out["vendor"] == "openai", over
 
 
-def test_a_vendor_whose_push_may_have_landed_never_reviews():
+def test_a_vendor_whose_push_landed_unacknowledged_never_reviews(monkeypatch):
+    gh, pushed = GH([pr()]), []
+
+    def lost(self, branch, message, expected_head=None):
+        pushed.append((branch, expected_head))
+        gh.prs[7]["head"]["sha"] = HEAD2               # it landed on GitHub, but the answer was lost
+        raise RuntimeError("connection lost")
+    monkeypatch.setattr(WS, "commit_and_push", lost)
+    openai = Model("openai", [CHANGES, "the fixer's call", RESOLVED])
+    c = ctx(gh, [Model("anthropic"), openai], fixer_kw={"call_first": True})
+    qa.run(c)
+    assert pushed == [(gh.prs[7]["head"]["ref"], HEAD1)]         # the fix passed its tests and was pushed
+    fix = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "fix"]
+    assert len(fix) == 1 and fix[0]["ok"] is False and fix[0]["pushed"] is None
+    calls = len(openai.calls)
+    assert qa.run(c)[0]["status"] == "a person decides (no vendor)"
+    assert len(openai.calls) == calls                            # and it was not asked to judge its own work
+
+
+def test_a_vendor_whose_fix_ended_in_an_unexplained_error_never_reviews():
     assert _second_head(boom=RuntimeError("lost"))["status"] == "a person decides (no vendor)"
 
 
