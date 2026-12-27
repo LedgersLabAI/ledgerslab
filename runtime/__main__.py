@@ -1119,7 +1119,8 @@ def cmd_qa(args) -> int:
         return 0
     try:
         from .autonomous import SettingsError, apply, settings
-        project = dispatch_project("ledgerslab")
+        project = (dispatch_project("ledgerslab", require_image=False) if pending_only
+                   else dispatch_project("ledgerslab"))
         verify_workflow_context(os.environ, project.repository, autonomous=True)
         try:
             apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it

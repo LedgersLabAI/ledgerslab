@@ -128,6 +128,8 @@ It uses the existing Quadrahelm App, model team and budget, so there's nothing e
 
 Optional: after a benchmark run, set **`LEDGERSLAB_QA_RANKING`** to the vendors in order of review catch rate (for example `anthropic,openai,x-ai`).
 
+**Checking the settings (free).** In the Actions tab, open the `preflight` workflow and choose "Run workflow" on `main`. It reads every setting QA needs and lists everything missing or wrong in one go. It starts no QA, no agent and no model call.
+
 ## AJ LLM Layer and other repositories (AJ, 23 Dec 2026)
 
 AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ Assistant and the rest), and for private code never to go through OpenRouter. Code: [`runtime/qa_repos.py`](../runtime/qa_repos.py).
@@ -136,7 +138,7 @@ AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ 
 
 - There's one reviewer per vendor in `LEDGERSLAB_QA_VENDORS` (default `openai,anthropic`).
 - Each reviewer is **pinned** to its vendor: the Layer is asked to narrow to that one provider, and an answer from any other vendor, or from an unnamed one, is refused and counted as a billed call. So a reviewer is still never the author or the fixer.
-- The Layer has OpenAI and Anthropic models today. With two vendors there's no third vendor for a sign-off after fixes, so on Ledger's Lab a fixed pull request then waits for a person's sign-off. A third provider on the Layer removes that.
+- With two vendors there's no third one for a sign-off after fixes, so on Ledger's Lab a fixed pull request then waits for a person's sign-off. The Layer also has xAI once `XAI_API_KEY` is set there: add `x-ai` to `LEDGERSLAB_QA_VENDORS` for a third.
 - **Requests are encoded, for Ledger's Lab and other repositories alike (AJ, 27 Dec 2026, for QA only).** QA sends each request base64-encoded, because the firewall in front of the Layer refuses some text found in code, such as SQL. The firewall therefore can't inspect QA's text. The Layer still requires its key and checks the decoded request like any other. **The Layer must include its pull request 35;** an older one answers every QA request with an error. `tests/test_layer_contract.py` checks this against the Layer's own code.
 
 **Other repositories.** `LEDGERSLAB_QA_REPOS` lists them, separated by commas: `owner/name`, `owner/name:base`, `owner/name:base:check` or `owner/name:base:check:app`. The default base is the repository's default branch, the default check is `tests`, and the default app is `github-actions`: the slug of the App that publishes the check. A check with the right name from any other App doesn't count.
