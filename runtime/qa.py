@@ -1789,14 +1789,14 @@ def _learn(ctx: Context, pr: dict, reviews: list, fixes: list) -> None:
 def private_route(ctx: Context) -> None:
     """Another of AJ's repositories (Caliber, AJ Assistant, ...) is private: its
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
-    one vendor, as personal data. Nothing from it is written to Ledger's Lab's
+    one vendor, as private code. Nothing from it is written to Ledger's Lab's
     memory, and QA pushes a fix only where AJ said it may. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
-                                or getattr(p, "data_class", "") != "personal" for p in ctx.providers):
+                                or getattr(p, "data_class", "") != "code" for p in ctx.providers):
         raise QAError("a private repository is reviewed only through the AJ LLM Layer, "
-                      "one pinned vendor per reviewer, as personal data")
+                      "one pinned vendor per reviewer, as private code")
     if ctx.memory is not None:
         raise QAError("a private repository shares no memory with Ledger's Lab")
     if not ctx.private_fixes and (ctx.make_ws is not None or ctx.make_agent is not None):

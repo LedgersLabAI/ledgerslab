@@ -21,8 +21,10 @@ repositories"):
   may only read and comment. Review and comment only, unless the repository is
   in ``LEDGERSLAB_QA_FIXES``. Nothing is ever merged, and nothing is written to
   Ledger's Lab's shared memory.
-  Their code is personal data to the Layer, and it is refused outright
-  unless the provider is the Layer (``qa.private_route``).
+  Their code always goes through the Layer, whatever
+  ``LEDGERSLAB_QA_PROVIDER`` says, as private code (``data_class`` "code"): the
+  Layer sends it only to companies AJ approved for code. Any other route is
+  refused outright (``qa.private_route``).
 - ``LEDGERSLAB_QA_FIXES`` (AJ, 27 Dec 2026: "do QA, find the errors, fix them",
   and a person merges): the repositories where QA also pushes its fix to the pull
   request's own branch, as JSON: ``{"owner/name": {"test": "python -m pytest -q",
@@ -49,6 +51,8 @@ from .providers import AJLayerProvider
 LEDGERSLAB_REPOS = frozenset({"aj78607860/ledgerslab", "ledgerslabai/ledgerslab"})
 MAX_REPOS = 20
 DEFAULT_VENDORS = ("openai", "anthropic")
+# The companies AJ approved for his private code, on the Layer only (AJ, 27 Dec 2026).
+PRIVATE_VENDORS = ("openai", "anthropic", "x-ai")
 DEFAULT_REPO_USD = 6.0
 QA_PURPOSE = "quadrahelm_qa"
 _REPO = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
@@ -125,15 +129,19 @@ def provider_mode(env) -> str:
     mode = (env.get("LEDGERSLAB_QA_PROVIDER") or "openrouter").strip().lower()
     if mode not in ("openrouter", "ajllm"):
         raise ValueError("LEDGERSLAB_QA_PROVIDER must be openrouter or ajllm")
-    if mode == "ajllm" and not ((env.get("AJ_LLM_LAYER_URL") or "").strip()
-                                and (env.get("AJ_LLM_LAYER_KEY") or "").strip()):
-        raise ValueError("QA on the AJ LLM Layer needs AJ_LLM_LAYER_URL and AJ_LLM_LAYER_KEY")
+    if mode == "ajllm":
+        require_layer(env)
     return mode
+
+
+def require_layer(env) -> None:
+    if not all((env.get(name) or "").strip() for name in ("AJ_LLM_LAYER_URL", "AJ_LLM_LAYER_KEY")):
+        raise ValueError("QA on the AJ LLM Layer needs AJ_LLM_LAYER_URL and AJ_LLM_LAYER_KEY")
 
 
 def layer_providers(env, budget, data_class: str, transport=None) -> list:
     """One reviewer per vendor, each pinned to it, on the AJ LLM Layer."""
-    raw = (env.get("LEDGERSLAB_QA_VENDORS") or ",".join(DEFAULT_VENDORS))
+    raw = env.get("LEDGERSLAB_QA_VENDORS") or ",".join(PRIVATE_VENDORS if data_class == "code" else DEFAULT_VENDORS)
     from .providers import AJLayerProvider
     # One spelling per vendor (xai = x-ai) before the duplicate check (QA on #247, R1-F4).
     vendors = [AJLayerProvider.canonical(v.strip().lower()) for v in raw.split(",") if v.strip()]
@@ -390,9 +398,9 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
     targets = parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
     if not targets:
         return {}
-    if provider_mode(env) != "ajllm":
-        # Refused, never degraded: private code does not go through OpenRouter.
-        raise ValueError("other repositories are reviewed only with LEDGERSLAB_QA_PROVIDER=ajllm")
+    # Always the Layer, whatever LEDGERSLAB_QA_PROVIDER says for Ledger's Lab: private
+    # code never goes through OpenRouter. Refused, never degraded, when it isn't set up.
+    require_layer(env)
     limit = max_prs(float(env.get("LEDGERSLAB_QA_REPO_USD") or DEFAULT_REPO_USD), per_pr_usd)
     if app is None or installation is None:
         app, installation = review_app(env)
@@ -413,7 +421,7 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             fix = fixes.get(t.repo.lower())
             tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
                               redact=redact, max_steps=max_steps) if fix else {}
-            ctx = qa.Context(gh, login, secret, layer_providers(env, budget, "personal", transport),
+            ctx = qa.Context(gh, login, secret, layer_providers(env, budget, "code", transport),
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, max_prs=limit,
                              protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,

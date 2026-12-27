@@ -214,7 +214,7 @@ def test_a_private_repository_is_never_reviewed_through_openrouter():
     with pytest.raises(qa.QAError):
         qa.run(private_ctx(gh, [Model("openai", [PASS])]))
     with pytest.raises(qa.QAError):          # an unpinned Layer reviewer is not enough either
-        qa.run(private_ctx(gh, [layer(Layer(), data_class="personal")]))
+        qa.run(private_ctx(gh, [layer(Layer(), data_class="code")]))
     with pytest.raises(qa.QAError):          # nor non-personal handling
         qa.run(private_ctx(gh, [layer(Layer(), pin="openai", data_class="non_personal")]))
     assert gh.comments == {}
@@ -222,7 +222,7 @@ def test_a_private_repository_is_never_reviewed_through_openrouter():
 
 def test_a_private_repository_is_review_and_comment_only():
     gh = GH([pr()])
-    p = [layer(Layer(), pin="openai", data_class="personal")]
+    p = [layer(Layer(), pin="openai", data_class="code")]
     for extra in ({"make_ws": lambda b: None}, {"make_agent": lambda p, w: None}, {"memory": object()}):
         with pytest.raises(qa.QAError):
             qa.run(private_ctx(gh, p, **extra))
@@ -231,7 +231,7 @@ def test_a_private_repository_is_review_and_comment_only():
 def test_a_private_pull_request_is_reviewed_by_a_pinned_independent_vendor():
     gh = GH([pr(branch="claude/caliber-fix")])            # written by Claude: anthropic
     t = Layer()
-    ps = [layer(t, pin="anthropic", data_class="personal"), layer(t, pin="openai", data_class="personal")]
+    ps = [layer(t, pin="anthropic", data_class="code"), layer(t, pin="openai", data_class="code")]
     out = qa.run(private_ctx(gh, ps, required_check="tests"))
     assert out == [{"pr": 7, "status": "reviewed: qa:pass", "vendor": "openai"}]
     assert [c["providers"] for c in t.calls] == [["openai"]]       # the author's vendor was never asked
@@ -253,9 +253,9 @@ def test_the_repositorys_own_check_and_rules_are_used():
         return real(url)
     gh.get = get
     t = Layer()
-    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="personal")], required_check="build"))
+    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="code")], required_check="build"))
     assert out[0]["status"] == "waiting for CI (missing)"          # GH's runs are called "tests", not "build"
-    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="personal")]))
+    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="code")]))
     assert out[0]["status"] == "reviewed: qa:pass" and seen == ["CLAUDE.md"]
     prompt = t.calls[0]["messages"][0]["content"]
     assert "REQUIRED CI CHECK `tests`" in prompt
@@ -280,14 +280,14 @@ def test_agents_md_wins_over_claude_md_and_reaches_the_reviewer():
         return real(url)
     gh.get = get
     t = Layer()
-    assert qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="personal")]))[0]["status"] == "reviewed: qa:pass"
+    assert qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="code")]))[0]["status"] == "reviewed: qa:pass"
     prompt = t.calls[0]["messages"][0]["content"]
     assert "AGENTS-RULE-91c2" in prompt and "CLAUDE-RULE-44be" not in prompt
 
 
 def test_the_pass_takes_at_most_its_limit_of_pull_requests():
     gh = GH([pr(n) for n in (7, 8, 9)])
-    out = qa.run(private_ctx(gh, [layer(Layer(), pin="openai", data_class="personal")], max_prs=1))
+    out = qa.run(private_ctx(gh, [layer(Layer(), pin="openai", data_class="code")], max_prs=1))
     assert [o["status"] for o in out] == ["reviewed: qa:pass", "deferred: this repository's limit for one pass",
                                           "deferred: this repository's limit for one pass"]
 
@@ -304,7 +304,7 @@ def test_pull_requests_with_no_paid_work_never_use_up_the_pass():
             return super().get(url)
     gh = Mixed([pr(7, head="c" * 40), pr(8, head="d" * 40), pr(9)])
     t = Layer()
-    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="personal")], max_prs=2))
+    out = qa.run(private_ctx(gh, [layer(t, pin="openai", data_class="code")], max_prs=2))
     assert [o["status"] for o in out] == ["waiting for CI (missing)", "waiting for CI (missing)",
                                           "reviewed: qa:pass"]
     assert len(t.calls) == 1
@@ -313,7 +313,7 @@ def test_pull_requests_with_no_paid_work_never_use_up_the_pass():
 def test_the_pass_limit_is_taken_at_the_paid_reservation():
     gh = GH([pr(n) for n in (7, 8, 9)])
     t = Layer()
-    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="personal")], max_prs=2)
+    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="code")], max_prs=2)
     out = qa.run(ctx)
     assert [o["status"] for o in out][:2] == ["reviewed: qa:pass", "reviewed: qa:pass"]
     assert out[2]["status"] == "deferred: this repository's limit for one pass"
@@ -527,7 +527,7 @@ def test_the_production_qa_budget_prices_layer_reviews_for_ledgers_lab(tmp_path,
 def test_the_production_qa_budget_prices_layer_reviews_for_a_private_repository(tmp_path, monkeypatch):
     b = _prod_budget(tmp_path, monkeypatch)
     t = Layer()
-    ps = qa_repos.layer_providers(ENV, b, "personal", transport=t)
+    ps = qa_repos.layer_providers(ENV, b, "code", transport=t)
     out = qa.run(private_ctx(GH([pr()]), ps, required_check="tests", max_prs=2))
     assert out[0]["status"] == "reviewed: qa:pass" and len(t.calls) == 1
 
@@ -565,7 +565,7 @@ def test_a_failed_reservation_write_does_not_use_up_the_slot():
             return super().write(method, rel, body)
     gh = Flaky([pr(7), pr(8)])
     t = Layer()
-    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="personal")], max_prs=1)
+    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="code")], max_prs=1)
     out = qa.run(ctx)
     assert out[0]["pr"] == 7 and "could not write the reservation" in out[0]["status"]
     assert out[1] == {"pr": 8, "status": "reviewed: qa:pass", "vendor": "openai"}
@@ -609,8 +609,8 @@ def test_a_refused_reply_is_signed_and_said_at_its_reported_charge():
             data["cost_usd"] = 0.0421
             return status, json.dumps(data).encode()
     gh = GH([pr()])
-    wrong = layer(Costly(provider="anthropic"), pin="openai", data_class="personal")
-    good = layer(Layer(), pin="x-ai", data_class="personal")
+    wrong = layer(Costly(provider="anthropic"), pin="openai", data_class="code")
+    good = layer(Layer(), pin="x-ai", data_class="code")
     out = qa.run(private_ctx(gh, [wrong, good], required_check="tests"))
     assert out[0]["status"] == "reviewed: qa:pass"
     attempt = next(r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt")
@@ -640,7 +640,7 @@ def _rules_gh(agents):
 def test_an_empty_agents_md_is_kept_and_claude_md_is_not_swapped_in():
     """R3-F5: an empty AGENTS.md is the repository's rules file, not an absence."""
     t = Layer()
-    out = qa.run(private_ctx(_rules_gh(text_file("")), [layer(t, pin="openai", data_class="personal")]))
+    out = qa.run(private_ctx(_rules_gh(text_file("")), [layer(t, pin="openai", data_class="code")]))
     assert out[0]["status"] == "reviewed: qa:pass"
     assert "CLAUDE-RULE-5d1e" not in t.calls[0]["messages"][0]["content"]
 
@@ -651,7 +651,7 @@ def test_an_empty_agents_md_is_kept_and_claude_md_is_not_swapped_in():
 def test_a_failed_read_of_agents_md_defers_and_never_falls_back(failure):
     """R3-F5: only a confirmed 404 falls back to CLAUDE.md; anything else waits."""
     t = Layer()
-    out = qa.run(private_ctx(_rules_gh(failure), [layer(t, pin="openai", data_class="personal")]))
+    out = qa.run(private_ctx(_rules_gh(failure), [layer(t, pin="openai", data_class="code")]))
     assert out[0]["status"].startswith("deferred: could not read AGENTS.md")
     assert t.calls == []
 
@@ -699,7 +699,7 @@ def test_a_budget_refusal_gives_back_the_slot_for_the_next_pull_request():
     b = OnceRefused(Store(), BudgetPolicy(total_usd=20.0), enabled=True, env={})
     gh = GH([pr(7), pr(8)])
     t = Layer()
-    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="personal", budget=b)], max_prs=1)
+    ctx = private_ctx(gh, [layer(t, pin="openai", data_class="code", budget=b)], max_prs=1)
     out = qa.run(ctx)
     assert out[0]["pr"] == 7 and out[0]["status"].startswith("deferred: budget")
     assert out[1] == {"pr": 8, "status": "reviewed: qa:pass", "vendor": "openai"}
@@ -970,7 +970,7 @@ def test_carried_spend_counts_for_limits_but_is_never_a_call(tmp_path):
 def test_a_malformed_rules_file_defers_without_a_model_call(data):
     """R4-F4: only an explicitly empty file is an empty rules file."""
     t = Layer()
-    out = qa.run(private_ctx(_rules_gh(data), [layer(t, pin="openai", data_class="personal")]))
+    out = qa.run(private_ctx(_rules_gh(data), [layer(t, pin="openai", data_class="code")]))
     assert out[0]["status"].startswith("deferred: AGENTS.md")
     assert t.calls == []
 
@@ -981,7 +981,7 @@ def test_githubs_line_wrapped_base64_is_read_whole():
     wrapped = "\n".join(raw[i:i + 60] for i in range(0, len(raw), 60)) + "\n"
     t = Layer()
     out = qa.run(private_ctx(_rules_gh({"encoding": "base64", "content": wrapped}),
-                             [layer(t, pin="openai", data_class="personal")]))
+                             [layer(t, pin="openai", data_class="code")]))
     assert out[0]["status"] == "reviewed: qa:pass"
     assert "AGENTS-RULE-9f3c" in t.calls[0]["messages"][0]["content"]
 
@@ -1249,3 +1249,82 @@ def test_r5f4_branch_names_are_url_encoded_in_queries():
     assert not any("base=release+stable" in u for u in asked)
     qa._rules_file(gh, "AGENTS.md", "release+stable") if hasattr(qa, "_rules_file") else None
     assert any("ref=release%2Bstable" in u for u in asked)
+
+
+# ------- Ledger's Lab on OpenRouter, other repositories on the Layer (27 Dec 2026) ---
+
+MIXED = {**ENV, "LEDGERSLAB_QA_PROVIDER": "openrouter", "LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber"}
+
+
+def test_other_repositories_use_the_layer_even_when_ledgers_lab_is_on_openrouter(monkeypatch):
+    seen = {}
+
+    def run(ctx, base):
+        qa.private_route(ctx)                      # the engine's own check of the route
+        seen.update(names={p.name for p in ctx.providers}, pins=[p.pin for p in ctx.providers],
+                    classes={p.data_class for p in ctx.providers})
+        return []
+    monkeypatch.setattr(qa, "run", run)
+    api = API()
+    app = App(repos=("AJ78607860/Caliber",), transport=api)
+    out = qa_repos.run_others(MIXED, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+                              gate=None, app=app, installation=app.installation(), transport=Layer())
+    assert out == {"AJ78607860/Caliber": []}
+    assert seen == {"names": {"ajllm"}, "pins": ["openai", "anthropic", "x-ai"], "classes": {"code"}}
+
+
+def test_the_private_companies_can_be_narrowed_but_ledgers_lab_keeps_its_default():
+    narrowed = qa_repos.layer_providers({**ENV, "LEDGERSLAB_QA_VENDORS": "openai,anthropic"}, budget(), "code")
+    assert [p.pin for p in narrowed] == ["openai", "anthropic"]
+    assert [p.pin for p in qa_repos.layer_providers(ENV, budget(), "non_personal")] == ["openai", "anthropic"]
+
+
+def _swept(gh_, seen, monkeypatch):
+    """Isolate the budget the other repositories' pass is given."""
+    monkeypatch.setattr(qa_repos, "carry_others", lambda env, budget, secret: budget.carry(2.0, "qa:caliber"))
+
+    def run_others(env, *, budget, gate, **kw):
+        seen.update(budget=budget, gate=gate)
+        return {}
+    monkeypatch.setattr(qa_repos, "run_others", run_others)
+
+
+def test_the_private_pass_has_its_own_ledger_and_counts_only_layer_spend(tmp_path, monkeypatch):
+    import runtime.__main__ as m
+    seen, state = {}, str(tmp_path / "qa.db")
+    policy = BudgetPolicy(weekly_usd=50.0, agents_weekly_usd=30.0)
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    gh_ = GH([pr(7)])
+    layer_run = _week_budget(tmp_path, "earlier.db", monkeypatch, weekly=50.0, agents=30.0)
+    qa.run(qa.Context(gh_, LOGIN, SECRET, m.qa_providers(ENV, layer_run, transport=Pricey(4.0)), {AJ}, per_pr_usd=20.0))
+    primary = m.qa_budget(state, policy)
+    primary.carry(29.0, "openrouter")               # today's OpenRouter spend is inside the agents' share
+    _swept(gh_, seen, monkeypatch)
+    assert m.sweep_others(MIXED, state, policy, gh_, LOGIN, budget=primary, secret=SECRET) == {}
+    assert seen["budget"] is not primary
+    assert seen["budget"].spent() == pytest.approx(30.0 + 4.0 + 2.0)
+    # On the Layer throughout, one budget serves both, as before.
+    m.sweep_others({**MIXED, "LEDGERSLAB_QA_PROVIDER": "ajllm"}, state, policy, gh_, LOGIN, budget=primary, secret=SECRET)
+    assert seen["budget"] is primary
+
+
+def test_openrouter_spend_recorded_by_qa_is_not_counted_against_the_layer_share(tmp_path, monkeypatch):
+    import runtime.__main__ as m
+    calls = []
+    monkeypatch.setattr(qa, "weekly_spent", lambda *a, **kw: calls.append(kw) or 0.0)
+    m.qa_carry({}, _week_budget(tmp_path, "a.db", monkeypatch), GH([]), LOGIN, SECRET, route="ajllm")
+    m.qa_carry({}, _week_budget(tmp_path, "b.db", monkeypatch), GH([]), LOGIN, SECRET)
+    assert calls == [{"route": "ajllm"}, {}]
+
+
+@pytest.mark.parametrize("env,policy", [
+    ({k: v for k, v in MIXED.items() if k != "AJ_LLM_LAYER_KEY"}, BudgetPolicy(weekly_usd=50.0, agents_weekly_usd=30.0)),
+    (MIXED, BudgetPolicy(weekly_usd=50.0))])        # no stated share: the Layer may spend nothing
+def test_a_private_pass_that_cannot_start_is_an_error_beside_ledgers_labs_results(tmp_path, monkeypatch, env, policy):
+    import runtime.__main__ as m
+    _swept(None, {}, monkeypatch)
+    out = m.sweep_others(env, str(tmp_path / "qa.db"), policy, GH([]), LOGIN,
+                         budget=m.qa_budget(":memory:", policy), secret=SECRET)
+    assert out["all"][0]["status"] == "error"
+    report, code = m.qa_outcome([{"pr": 1, "status": "reviewed: qa:pass"}], out, [])
+    assert code == 2 and report["qa"][0]["status"] == "reviewed: qa:pass"

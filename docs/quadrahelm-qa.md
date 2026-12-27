@@ -140,7 +140,8 @@ AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ 
 
 **Other repositories.** `LEDGERSLAB_QA_REPOS` lists them, separated by commas: `owner/name`, `owner/name:base`, `owner/name:base:check` or `owner/name:base:check:app`. The default base is the repository's default branch, the default check is `tests`, and the default app is `github-actions`: the slug of the App that publishes the check. A check with the right name from any other App doesn't count.
 
-- **Through the Layer only.** If the provider isn't `ajllm`, they're refused, not sent to OpenRouter. Their code is marked personal data, so the Layer uses only the providers AJ has approved for personal data (`AJ_LLM_PERSONAL_DATA_PROVIDERS` on the Layer, `openai` by default).
+- **Through the Layer only, whatever `LEDGERSLAB_QA_PROVIDER` says.** Ledger's Lab can stay on OpenRouter while these use the Layer. Without the Layer's address and key they're refused, never sent to OpenRouter. Their code is marked as private code, so the Layer sends it only to the companies AJ approved for code (`AJ_LLM_CODE_PROVIDERS` on the Layer). There is one reviewer for each of `openai`, `anthropic` and `x-ai`, or for each company in `LEDGERSLAB_QA_VENDORS`.
+- **Budget when the two routes differ:** the other repositories get a ledger of their own, held to the week's budget minus `agents_weekly_usd`. OpenRouter spend stays inside the agents' share.
 - **Review and comment only, unless you allow fixes** (see "Fixes on other repositories" below). Nothing is ever merged, and nothing is written to Ledger's Lab's shared memory. The reviews follow that repository's own `AGENTS.md`, or `CLAUDE.md` where there's none.
 - **Fixes on other repositories (AJ, 27 Dec 2026).** Off by default. `LEDGERSLAB_QA_FIXES` names the repositories where QA also fixes what it found, as JSON: `{"owner/name": {"test": "python -m pytest -q", "image": "registry/name@sha256:<digest>"}}`. Use `{}` for a repository to take both defaults: that command, and the runner's own test image (Python, Node and Ledger's Lab's test packages). A person still merges.
   - **The same rules as on Ledger's Lab:** the fixer is never the change's author, a vendor that neither wrote nor fixed it checks the new head, and the pull request's limit, the weekly budget and every stop switch apply. It fixes only pull requests by trusted authors from a branch of the same repository, and never pushes to `main`, `staging`, the default branch or the base branch.
@@ -171,11 +172,11 @@ AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ 
 3. Variables:
    - `LEDGERSLAB_QA_APP_ID` and `LEDGERSLAB_QA_INSTALLATION_ID`;
    - `AJ_LLM_LAYER_URL` (the Layer's `https://` address);
-   - `LEDGERSLAB_QA_PROVIDER` = `ajllm`;
+   - `LEDGERSLAB_QA_PROVIDER` = `ajllm`, only if Ledger's Lab itself should use the Layer too;
    - `LEDGERSLAB_QA_REPOS`, for example `AJ78607860/Caliber:main,AJ78607860/<AJ Assistant repo>`, each with its base branch and CI check name if they're not the default branch and `tests`.
    - Optional: `LEDGERSLAB_QA_VENDORS`, `LEDGERSLAB_QA_TIER` (`fast`, `standard` or `smart`), `LEDGERSLAB_QA_REPO_USD` and `LEDGERSLAB_QA_FIXES`.
    - `agents_weekly_usd` inside `LEDGERSLAB`: the agents' fixed share of the week (see above). QA on the Layer gets the rest. That split is AJ's decision; the runtime never raises either amount.
-4. On the Layer service, if private repositories should also be reviewed by Anthropic, add it to `AJ_LLM_PERSONAL_DATA_PROVIDERS`. Otherwise only OpenAI sees them, and pull requests written by Codex (OpenAI) get no independent reviewer: a person reviews those.
+4. On the Layer service, set `AJ_LLM_CODE_PROVIDERS` to the companies that may read private code, such as `openai,anthropic,xai`, with a key for each. The Layer must be a version that knows private code (its pull request 36); an older one refuses these requests.
 
 ## Not yet
 

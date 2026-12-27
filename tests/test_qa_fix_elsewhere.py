@@ -124,7 +124,7 @@ def _private(gh, **kw):
     c = qa.Context(gh, LOGIN, SECRET, [Model("anthropic"), Model("openai", [CHANGES])], {AJ}, private=True,
                    make_ws=lambda branch: Ws(), make_agent=make_agent, chain=qa.MAX_CHAIN, **kw)
     for p in c.providers:
-        p.name, p.pin, p.data_class = "ajllm", p.vendor, "personal"
+        p.name, p.pin, p.data_class = "ajllm", p.vendor, "code"
     return c, made
 
 
