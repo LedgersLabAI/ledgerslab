@@ -327,7 +327,7 @@ class PilotRunner(TaskRunner):
                 "event": "COMMENT", "commit_id": job.head_sha,
                 "body": f"Red team `{provider.vendor}` could not break `{job.head_sha}`: its "
                         f"{len(attack)} attack test file(s) passed on both runs. Final "
-                        "verification is next."})
+                        f"verification is next.{self._reference()}"})
         return Result(PASS, sha=job.head_sha, cost_usd=outcome.cost_usd)
 
     def _publish(self, task, job, provider, ws, outcome):
@@ -381,9 +381,28 @@ class PilotRunner(TaskRunner):
         if task.pr and job.stage != READY:
             self.gh.write("POST", f"/pulls/{task.pr['number']}/reviews", {
                 "event": "COMMENT", "commit_id": sha,
-                "body": f"Independent {MODE[job.stage]} by `{provider.vendor}` passed at `{sha}`.",
+                "body": f"Independent {MODE[job.stage]} by `{provider.vendor}` passed at `{sha}`."
+                        + self._reference(),
             })
         return Result(PASS, sha=sha, cost_usd=outcome.cost_usd)
+
+    def _reference(self) -> str:
+        """Names the newest journal record in a review, outside the journal."""
+        marker = self.journal.reference()
+        return f"\n\n{marker}" if marker else ""
+
+    def check_history(self, task):
+        """Refuse when the signed journal lacks a record that a later record or
+        one of the runtime's own reviews on this pull request names."""
+        bodies = []
+        for page in range(1, 11):
+            reviews = self.gh.get(f"{self.gh.base}/pulls/{task.pr['number']}/reviews"
+                                  f"?per_page=100&page={page}")
+            bodies += [r.get("body") or "" for r in reviews
+                       if (r.get("user") or {}).get("login") == self.app_login]
+            if len(reviews) < 100:
+                return self.journal.require(bodies)
+        raise AppAuthError("pull request has too many reviews to check its history")
 
     def draft(self, task, head):
         if task.pr is None:
@@ -1075,6 +1094,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                     required=project.checks, **({"sleep": sleep} if sleep else {}))
             if out["ci"] == "success":
                 runner.check_live(task)
+                runner.check_history(task)
                 if branch_head(gh, task.branch) != handoff.head:
                     raise AppAuthError("branch changed during CI")
                 gate = _gate(gh, store, key, task, project, handoff)
