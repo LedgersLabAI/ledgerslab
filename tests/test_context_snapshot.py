@@ -1,10 +1,11 @@
 """The signed project context snapshot (#191): offline, synthetic fixtures only."""
 import base64
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import pytest
 
-from runtime.context import ContextError, ContextLog, brief, capture, parse, refresh
+from runtime.context import (MAX_FILES, ContextError, ContextLog, brief, capture, parse,
+                             refresh, revisions)
 from runtime.handover import canonical
 
 SECRET = b"s" * 32
@@ -199,3 +200,44 @@ def test_the_tasks_own_pull_request_is_not_an_overlap_and_later_pages_count():
     gh.prs = {n: ["README.md"] for n in range(100, 230)}
     gh.prs[229] = gh.prs[150] = ["runtime/new.py"]
     assert capture(gh, issue(), BASE, "b150").overlaps == [229]
+
+
+@pytest.mark.parametrize("path", ["../secrets.py", "runtime/../../x.py", "/etc/passwd", 5])
+def test_a_path_outside_the_repository_is_refused(path):
+    data = asdict(capture(FakeGitHub(), issue(), BASE))
+    for change in ({"files": {path: None}}, {"tests": [path]}):
+        with pytest.raises(ContextError):
+            parse({**data, **change}, "acme/books", 7)
+
+
+@pytest.mark.parametrize("change", [{"base": "main"}, {"repo": "other/repo"}, {"issue": 8}])
+def test_a_bad_snapshot_is_refused_before_anything_is_posted(change):
+    gh = FakeGitHub()
+    with pytest.raises(ContextError):
+        ContextLog(gh, 7, LOGIN, SECRET).save(replace(capture(gh, issue(), BASE), **change))
+    assert gh.comments == []
+
+
+@pytest.mark.parametrize("entry", [{"path": "a.py", "type": "blob"}, "a.py",
+                                   {"path": "a.py", "type": "blob", "sha": "short"},
+                                   {"path": "a.py", "type": "blob", "sha": None}])
+def test_an_unreadable_file_list_entry_is_refused(entry):
+    class Odd(FakeGitHub):
+        def get(self, path):
+            return {"truncated": False, "tree": [entry]}
+    with pytest.raises(ContextError):
+        revisions(Odd(), BASE)
+
+
+def test_an_issue_naming_too_many_files_is_refused():
+    names = " ".join(f"`runtime/f{i}.py`" for i in range(MAX_FILES + 1))
+    with pytest.raises(ContextError):
+        capture(FakeGitHub(), issue(names), BASE)
+
+
+def test_a_snapshot_still_counts_after_the_repository_moved():
+    old = FakeGitHub("AJ78607860/ledgerslab")
+    ContextLog(old, 7, LOGIN, SECRET).save(capture(old, issue(), BASE))
+    new = FakeGitHub("LedgersLabAI/ledgerslab")
+    new.comments = old.comments
+    assert ContextLog(new, 7, LOGIN, SECRET).load() == capture(old, issue(), BASE)

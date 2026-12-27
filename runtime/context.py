@@ -2,9 +2,9 @@
 
 Agents forget between stages and restarts. The snapshot records what the task
 stood on: the base commit, the exact issue text (as a digest), the version of
-the repository's rules, the revision of every file and test the issue names,
-the issues it refers to, and the other open pull requests that change the same
-files. Before every paid stage ``refresh`` compares it with the repository as it
+the repository's rules, the revision of every file the issue names, the paths of
+the tests that belong to them, the issues it refers to, and the other open pull
+requests that change the same files. Before every paid stage ``refresh`` compares it with the repository as it
 is now (#192): the next agent is told what changed, and when the comparison
 cannot be made nothing is paid for.
 
@@ -67,6 +67,12 @@ def _is(value, kind) -> bool:
     return type(value) is kind  # exact: True is not an issue number
 
 
+def _path(value) -> bool:
+    """A path inside the repository: never absolute, never climbing out of it."""
+    return (_is(value, str) and bool(PATH.fullmatch(value))
+            and not value.startswith("/") and ".." not in value.split("/"))
+
+
 def _valid(data) -> bool:
     return (_is(data["version"], int) and data["version"] == VERSION
             and _is(data["repo"], str) and _is(data["issue"], int) and data["issue"] > 0
@@ -74,10 +80,10 @@ def _valid(data) -> bool:
             and all(_is(data[k], str) and bool(DIGEST.fullmatch(data[k]))
                     for k in ("issue_digest", "policy_version"))
             and _is(data["files"], dict) and len(data["files"]) <= MAX_FILES
-            and all(PATH.fullmatch(p) and (r is None or _is(r, str) and SHA.fullmatch(r))
+            and all(_path(p) and (r is None or _is(r, str) and SHA.fullmatch(r))
                     for p, r in data["files"].items())
             and _is(data["tests"], list) and len(data["tests"]) <= MAX_FILES
-            and all(_is(t, str) and PATH.fullmatch(t) for t in data["tests"])
+            and all(_path(t) for t in data["tests"])
             and all(_is(data[k], list) and len(data[k]) <= MAX_DECISIONS
                     and all(_is(n, int) and n > 0 for n in data[k])
                     for k in ("decisions", "overlaps")))
