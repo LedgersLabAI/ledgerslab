@@ -150,9 +150,7 @@ def test_a_force_push_during_a_review_never_reaches_the_next_stage(remote, monke
             base = git("rev-parse", f"refs/heads/{STAGING}", cwd=cycle.api.bare)
             git("update-ref", "refs/heads/agent/issue-7", base, cwd=cycle.api.bare)
     cycle = Cycle(remote, monkeypatch, on_call)
-    try:
-        out = cycle.run()
-    except AppAuthError:
-        out = {}
-    assert not out.get("merged_to_staging")
+    out = cycle.run()
+    assert out["stage_failed"] == "review:1" and "merged_to_staging" not in out
+    assert [r["action"] for r in cycle.records()] == ["start", "passed", "start", "failed"]
     assert set(cycle.vendors()) == {"anthropic", pushed[0]}

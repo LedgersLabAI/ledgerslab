@@ -53,7 +53,7 @@ it comes from. Part 2 sets out proposals.
   - Before every paid stage of Ledger's Lab's own tasks it is compared with
     the repository as it is now (#192). The agent is told what changed since the
     task was planned. If the comparison fails, nothing is paid for and no
-    attempt is used. Missions do not have this check yet.
+    attempt is used. Competing builds are checked before each of their steps. Missions do not have this check yet.
 - **The handoff** (#194). Every agent is told, from the signed journal, the
   current commit and the round. A builder is also told which stages passed, and
   that a pass at an earlier commit no longer counts. From the third round on,

@@ -917,9 +917,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             # Two vendors build separately; only the scored winner enters the cycle.
             if not providers:
                 providers = _team(load_providers, runner, task, number)
-            refresh_context()
             out.update(compete.run(gh, runner, store, project, task, key, providers, task_usd,
-                                   runner.journal))
+                                   runner.journal, refresh_context))
             if "paused_by_control" in out:
                 return out
             continue

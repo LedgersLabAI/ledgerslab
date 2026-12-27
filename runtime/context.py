@@ -147,16 +147,18 @@ def _pages(gh, path: str) -> list:
 def overlapping(gh, paths, own: str | None = None) -> list[int]:
     """Open pull requests, other than the one from branch ``own``, that change
     one of ``paths``. A renamed file counts under both of its names."""
-    wanted, found = set(paths), []
+    wanted, found = set(paths), set()
     if not wanted:
-        return found
+        return []
     try:
         for pr in _pages(gh, "/pulls?state=open"):
-            if own and pr["head"]["ref"] == own:
+            # A fork may use the same branch name: only this repository's is the task's own.
+            source = (pr["head"].get("repo") or {}).get("full_name") or ""
+            if own and pr["head"]["ref"] == own and history_name(source) == history_name(gh.repo):
                 continue
             for item in _pages(gh, f"/pulls/{pr['number']}/files"):
                 if wanted & {item["filename"], item.get("previous_filename")}:
-                    found.append(pr["number"])
+                    found.add(pr["number"])
                     break
     except (KeyError, TypeError, AttributeError):
         raise ContextError("GitHub returned an unreadable pull request") from None
