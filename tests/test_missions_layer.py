@@ -40,7 +40,7 @@ def test_only_a_repository_github_calls_public_avoids_the_layer(answer, layer):
     assert run.uses_layer(gh) is layer
 
 
-def test_the_team_is_three_companies_pinned_and_code_is_sent_encoded():
+def test_the_team_is_three_companies_pinned_and_only_qa_is_encoded():
     t = Layer()
     team = run.layer_team(LAYER, ledger(), t)
     assert [p.vendor for p in team] == ["openai", "anthropic", "x-ai"]
@@ -48,7 +48,7 @@ def test_the_team_is_three_companies_pinned_and_code_is_sent_encoded():
         p.complete("s", "SELECT * FROM users")
     assert [c["providers"] for c in t.calls] == [["openai"], ["anthropic"], ["xai"]]
     assert {c["data_class"] for c in t.calls} == {"code"}
-    assert t.encoded                                         # code is never sent as plain text
+    assert t.encoded is False                       # AJ allowed the encoded route for QA only
 
 
 @pytest.mark.parametrize("extra", [{"AJ_LLM_LAYER_KEY": ""}, {"AJ_LLM_LAYER_URL": " "},

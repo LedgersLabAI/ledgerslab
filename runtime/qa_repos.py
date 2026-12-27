@@ -161,7 +161,7 @@ def layer_providers(env, budget, data_class: str, transport=None, *, purpose: st
     # Encoded: AJ allowed QA, and only QA, to send text the firewall in front of
     # the Layer can't inspect (27 Dec 2026).
     return [AJLayerProvider(env.get("AJ_LLM_LAYER_URL", ""), budget, tier=tier, data_class=data_class,
-                            purpose=purpose, encoded=True, pin=v, **kw) for v in vendors]
+                            purpose=purpose, encoded=purpose == QA_PURPOSE, pin=v, **kw) for v in vendors]
 
 
 def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:
