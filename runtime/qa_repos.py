@@ -159,7 +159,7 @@ def layer_providers(env, budget, data_class: str, transport=None, *, purpose: st
     if transport is not None:
         kw["transport"] = transport
     return [AJLayerProvider(env.get("AJ_LLM_LAYER_URL", ""), budget, tier=tier, data_class=data_class,
-                            purpose=purpose, pin=v, **kw) for v in vendors]
+                            purpose=purpose, encoded=True, pin=v, **kw) for v in vendors]
 
 
 def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:

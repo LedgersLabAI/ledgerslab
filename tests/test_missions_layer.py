@@ -48,6 +48,7 @@ def test_the_team_is_three_companies_pinned_and_code_is_sent_encoded():
         p.complete("s", "SELECT * FROM users")
     assert [c["providers"] for c in t.calls] == [["openai"], ["anthropic"], ["xai"]]
     assert {c["data_class"] for c in t.calls} == {"code"}
+    assert t.encoded                                         # code is never sent as plain text
 
 
 @pytest.mark.parametrize("extra", [{"AJ_LLM_LAYER_KEY": ""}, {"AJ_LLM_LAYER_URL": " "},

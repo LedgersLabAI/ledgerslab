@@ -354,12 +354,15 @@ class AJLayerProvider(Provider):
 
     def __init__(self, base_url: str, budget: Budget, tier: str = "standard",
                  data_class: str = "personal", purpose: str = "quadrahelm",
-                 pin: str | None = None, model_pin: str | None = None, **kw):
+                 pin: str | None = None, model_pin: str | None = None,
+                 encoded: bool = False, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
         from the author holds whatever the Layer would have chosen.
-        ``model_pin``: one exact model of that vendor, when wanted."""
+        ``model_pin``: one exact model of that vendor, when wanted.
+        ``encoded``: send the body base64-encoded, for requests that carry
+        source code (the Layer must be new enough to accept it)."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -368,7 +371,7 @@ class AJLayerProvider(Provider):
         if model_pin is not None and (pin is None
                                       or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}", model_pin)):
             raise ValueError("a model pin needs a vendor pin and a plain model ID")
-        self.pin, self.model_pin = pin, model_pin
+        self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
             raise ValueError("AJ_LLM_LAYER_URL must be an https:// address")
@@ -420,14 +423,14 @@ class AJLayerProvider(Provider):
             if self.model_pin:
                 payload["model"] = self.model_pin
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
-        if self.data_class == "code":
+        if self.encoded:
             headers["X-AJ-Body-Encoding"] = "base64"
         return self._post("/v1/complete", headers, payload)
 
     def _encode(self, body):
-        # The edge in front of the Layer refuses bodies that carry SQL or shell
-        # text as if they were attacks, so code is sent base64-encoded.
-        return base64.b64encode(body) if self.data_class == "code" else body
+        # The edge in front of the Layer refuses bodies that hold SQL or shell
+        # text as if they were attacks, and a code review often does.
+        return base64.b64encode(body) if self.encoded else body
 
     def _parse(self, data):
         usage = data.get("usage") or {}

