@@ -1599,42 +1599,65 @@ def cmd_rsi(args) -> int:
     return 0 if card["verdict"] == "accept" else 1
 
 
-def cmd_rsi_cycle(args) -> int:
-    """One self-improvement cycle (docs/rsi.md). Exit 0: done, or nothing to do."""
-    from . import bench, elastic_cli, improve, rsi
+def cmd_rsi_loop(args) -> int:
+    """The self-improvement loop's jobs (docs/rsi.md): ``cycle``, ``watch`` and
+    ``rollback``. Exit 0: done, or nothing to do; 1: a regression that needs a
+    person now; 2: refused."""
+    import subprocess
+
+    from . import bench, elastic_cli, improve, rollback, rsi
+    from .agent_definition import DefinitionError
     from .autonomous import SettingsError, apply, settings
     from .caliber import open_flag
     from .elastic_run import ElasticRefused
     from .pilot_spend import pilot_providers
+    paid = args.rsi_cmd == "cycle"
     try:
         rsi.require_enabled()          # before anything else is read or called
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
-            raise ValueError("a cycle runs only from the workflow on main")
-        if args.state == ":memory:":
+            raise ValueError("this runs only from the workflow on main")
+        if paid and args.state == ":memory:":
             raise ValueError("a paid evaluation requires a filesystem ledger")
-        bench.verify_freeze()          # held-out tasks, and the commits their pins name
-        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        if paid:
+            bench.verify_freeze()      # held-out tasks, and the commits their pins name
+            apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
         login = []
 
         def connect():
-            ctx = elastic_cli.setup(switch=rsi.require_enabled)
+            ctx = elastic_cli.setup(paid=paid, switch=rsi.require_enabled)
             logging.getLogger().handlers[0].addFilter(Redactor(ctx.gh.secret_values()))
             login[:] = [ctx.login, ctx.secret]
             return ctx.gh
         client = improve.Client(connect)
         client()
-        budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
-        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
-                            push=improve.push_branch(),
-                            stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
-                            test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
+
+        def stopped():
+            return _env_stop() or open_flag(client(), "team:stop")
+        if not paid and stopped():
+            raise improve.Skipped("the work is stopped")
+        if args.rsi_cmd == "watch":
+            out = rollback.watch(client(), *login, push=improve.push_branch())
+        elif args.rsi_cmd == "rollback":
+            out = rollback.roll_back(client(), push=improve.push_branch())
+        else:
+            budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
+            out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+                                push=improve.push_branch(), stopped=stopped,
+                                test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
     except improve.Skipped as exc:
         out = {"skipped": str(exc)}
+    except rollback.NoRoom as exc:
+        _emit({"regression": str(exc)})
+        return 1
     except rsi.Refused as exc:
         _emit({"refused": exc.reason, "rule": exc.rule})
         return 2
-    except (AppAuthError, BudgetRefused, ElasticRefused, ProviderError, SettingsError, ValueError) as exc:
+    except (AppAuthError, BudgetRefused, DefinitionError, ElasticRefused, ProviderError, SettingsError,
+            ValueError) as exc:
         _emit({"error": str(exc)[:200]})
+        return 2
+    except subprocess.SubprocessError:
+        _emit({"error": "a git command failed"})      # its text can hold the credential's setting
         return 2
     _emit(out)
     return 0
@@ -1816,7 +1839,11 @@ def main(argv=None) -> int:
     r = rsub.add_parser("cycle", help="propose one improvement, score it, and open a pull request "
                                       "if it won (paid; the weekly workflow runs this)")
     r.add_argument("--issue", type=int, required=True, help="the issue that keeps the loop's signed records")
-    r.set_defaults(fn=cmd_rsi_cycle)
+    r.set_defaults(fn=cmd_rsi_loop)
+    for name, about in (("watch", "tag the agent version in use, and open a rollback if it does worse "
+                                  "than the one before (free)"),
+                        ("rollback", "open the pull request that restores the version before this one")):
+        rsub.add_parser(name, help=about).set_defaults(fn=cmd_rsi_loop)
     s = sub.add_parser("worker", help="durable worker: run autonomous tasks continuously "
                                       "(LEDGERSLAB_EXECUTOR=worker; docs/worker.md)")
     s.add_argument("--state-dir", default=os.environ.get("LEDGERSLAB_WORKER_STATE",

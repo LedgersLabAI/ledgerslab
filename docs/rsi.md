@@ -45,6 +45,31 @@ To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A
 changed variable reaches only the next run, so cancel this one as well.
 
+## Watching a version, and undoing it (RSI-6)
+
+Each daily run first runs `python -m runtime rsi watch`, which calls no model:
+
+1. It tags the version in use, such as `agents-v2`, at the commit where it came
+   into use. A tag is never moved.
+2. It compares the signed results of recent tasks done wholly with this version
+   against those done with the version before it. A result signed before versions
+   were recorded counts for neither.
+3. If this version does worse, it opens a pull request that restores the earlier
+   one byte for byte, labelled `self-improvement` and `needs-human`. A person
+   merges it, and it takes effect once it reaches `main`.
+
+"Worse" means the share of successful attempts fell by more than 10 percentage
+points, or a finished task costs over 20% more, with at least five tasks on each
+side (`agents/policy/evaluation.json`). The Bible sets the 20%; the other two
+numbers are this implementation's, so AJ should confirm them. With too few tasks
+or an unknown cost the answer is `unknown`, never `fine`.
+
+If a regression is found and its pull request can't be opened, or is still
+waiting, the run fails, so GitHub reports it.
+
+**To undo the latest version yourself:** Actions, self-improve, Run workflow, and
+choose `rollback`. With the switch off, revert the version's pull request instead.
+
 ## Evaluating a candidate
 
 ```

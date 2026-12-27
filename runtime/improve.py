@@ -220,11 +220,16 @@ def read_proposal(text: str, files: dict[str, str], version: str) -> tuple[str, 
     return target, " ".join(reason.split())[:500], {n: c for n, c in changed.items() if c != files[n]}
 
 
-def commit(repo: Path, changed: dict[str, str], vendor: str, version: str) -> str:
-    """The proposal as a commit on top of this checkout's head. The files and
-    the branch checked out here stay exactly as they were."""
+def message(vendor: str, version: str) -> str:
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,40}", vendor):
         raise _bad("the proposer's vendor cannot be recorded")
+    return (f"Agent definition {version}: a proposed improvement\n\nProposer-Vendor: {vendor}\n"
+            f"Co-Authored-By: {vendor} <{vendor}@users.noreply.github.com>\n")
+
+
+def commit(repo: Path, changed: dict[str, str], message: str) -> str:
+    """Changed definition files as a commit on top of this checkout's head. The
+    files and the branch checked out here stay exactly as they were."""
     with tempfile.TemporaryDirectory(prefix="rsi-index-") as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"),
                "GIT_AUTHOR_NAME": "Quadrahelm", "GIT_AUTHOR_EMAIL": "quadrahelm@users.noreply.github.com",
@@ -238,9 +243,6 @@ def commit(repo: Path, changed: dict[str, str], vendor: str, version: str) -> st
         for name, content in sorted(changed.items()):
             blob = run("hash-object", "-w", "--stdin", data=content.encode())
             run("update-index", "--cacheinfo", f"100644,{blob},agents/{name}")
-        message = (f"Agent definition {version}: a proposed improvement\n\n"
-                   f"Proposer-Vendor: {vendor}\n"
-                   f"Co-Authored-By: {vendor} <{vendor}@users.noreply.github.com>\n")
         return run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", message)
 
 
@@ -368,7 +370,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
         version = next_version(old.version, past)
         target, reason, changed = read_proposal(answer.text, files, version)
         result.update(version=version, target=target, files=sorted(changed), reason=reason)
-        sha = commit(repo, changed, proposer.vendor, version)
+        sha = commit(repo, changed, message(proposer.vendor, version))
         plan = rsi.prepare(old.version, sha, runs, target=target, repo=repo, env=env)
         card = rsi.evaluate(plan, models, budget, secret, test_image=test_image, env=env)
         result.update(verdict=card["verdict"], card=card,

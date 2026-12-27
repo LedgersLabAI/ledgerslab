@@ -9,12 +9,24 @@ name: self-improve
 # win opens a pull request, which a person merges. The job starts every day, for
 # free, and does nothing until a week has passed since the last cycle.
 #
+# Before that, and without any model call, it tags the version in use and checks
+# whether it does worse in real work than the one before. If so it opens a pull
+# request that restores the earlier version, and proposes nothing (RSI-6).
+#
+# To undo the latest version yourself: Run workflow, and choose "rollback".
+#
 # Stop: LEDGERSLAB_SELF_IMPROVE off, LEDGERSLAB_STOP=true, or a team:stop issue.
 
 on:
   schedule:
     - cron: "23 5 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "cycle: check, then propose if a week has passed. rollback: restore the version before this one"
+        type: choice
+        options: [cycle, rollback]
+        default: cycle
 
 permissions:
   contents: read
@@ -39,7 +51,31 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
+      - name: Watch the version in use, or roll it back
+        env:
+          ACTION: ${{ inputs.action == 'rollback' && 'rollback' || 'watch' }}
+          LEDGERSLAB_SELF_IMPROVE: ${{ vars.LEDGERSLAB_SELF_IMPROVE }}
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
+          LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
+          LEDGERSLAB_PILOT_MODELS: ${{ vars.LEDGERSLAB_PILOT_MODELS }}
+          LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS: ${{ vars.LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS }}
+          LEDGERSLAB_PILOT_KEY_LABEL: ${{ vars.LEDGERSLAB_PILOT_KEY_LABEL }}
+          LEDGERSLAB_PILOT_APP_ID: ${{ vars.LEDGERSLAB_PILOT_APP_ID }}
+          LEDGERSLAB_PILOT_INSTALLATION_ID: ${{ vars.LEDGERSLAB_PILOT_INSTALLATION_ID }}
+          LEDGERSLAB_PILOT_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_PILOT_APP_PRIVATE_KEY }}
+          LEDGERSLAB_PILOT_HANDOVER_KEY: ${{ secrets.LEDGERSLAB_PILOT_HANDOVER_KEY }}
+          LEDGERSLAB_CONTROL_ISSUE: ${{ vars.LEDGERSLAB_CONTROL_ISSUE }}
+          LEDGERSLAB_CONTROL_TRUSTED_IDS: ${{ vars.LEDGERSLAB_CONTROL_TRUSTED_IDS }}
+          LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
+          LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
+          LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+        run: |
+          rc=0
+          python -m runtime rsi "$ACTION" > watch.json || rc=$?
+          { echo "## Agent version: $ACTION"; echo; echo '```json'; cat watch.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
       - name: Prepare reviewed test dependencies
+        if: inputs.action != 'rollback'
         id: test-image
         run: |
           context="$RUNNER_TEMP/test-image-context"
@@ -54,6 +90,7 @@ jobs:
           EOF
           printf 'id=%s\n' "$(cat "$RUNNER_TEMP/test-image")" >> "$GITHUB_OUTPUT"
       - name: Run one cycle
+        if: inputs.action != 'rollback'
         env:
           LEDGERSLAB_SELF_IMPROVE: ${{ vars.LEDGERSLAB_SELF_IMPROVE }}
           LEDGERSLAB_TEST_IMAGE: ${{ steps.test-image.outputs.id }}

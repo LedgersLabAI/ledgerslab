@@ -14,6 +14,7 @@ from runtime.budget import Budget
 from runtime.economics import read_records, summarise
 from runtime.github_app import AppAuthError
 from runtime.handover import Handover, canonical
+from runtime.agent_definition import current
 from runtime.live_pilot import _limit_task, stage_numbers
 from runtime.providers import Completion, OpenRouterProvider
 from runtime.store import Store
@@ -131,7 +132,7 @@ def test_stage_numbers_are_numbers_and_model_ids_only():
     assert stage_numbers(O()) == {"econ": {"calls": 3, "input": 900, "output": 30,
                                            "cached": 600, "reasoning": 12,
                                            "models": ["google/gemini-x"], "steps": 2,
-                                           "unreadable": 3}}
+                                           "unreadable": 3}, "agents": current().version}
     assert stage_numbers(None) == {}
 
 

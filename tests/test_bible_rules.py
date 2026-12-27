@@ -21,7 +21,6 @@ NOT_YET = {
     "QH-4": 263,   # no model moves money: stated as policy, enforced by the policy registry
     "QH-7": 263,   # Caliber data stays in Caliber: needs the context resolver
     "QH-8": 266,   # screens are designed and approved first: the screen revamp
-    "RSI-6": 265,  # versions are tagged; one-step rollback and revert PRs are phase 3
 }
 
 

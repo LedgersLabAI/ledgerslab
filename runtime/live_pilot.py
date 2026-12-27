@@ -734,7 +734,8 @@ def stage_numbers(outcome) -> dict:
     econ["steps"] = int(getattr(outcome, "steps", 0) or 0)
     invalid = getattr(outcome, "invalid", None) or {}
     econ["unreadable"] = int(sum(v for v in invalid.values() if isinstance(v, int)))
-    return {"econ": econ}
+    # Which version of agents/ did this, so that versions can be compared (RSI-6).
+    return {"econ": econ, "agents": current().version}
 
 
 def _limit_task(budget, key: str, task_usd: float, signed_usd: float,
