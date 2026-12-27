@@ -7,6 +7,7 @@ import pytest
 
 from runtime import live_pilot
 from runtime.caliber import BLOCKED_LABELS
+from runtime.control import ControlBlocked
 from runtime.github_app import AppAuthError
 from runtime.handover import task_digest
 from runtime.store import MERGE_READY, READY, REVIEW1, REVIEW2
@@ -263,20 +264,25 @@ def test_an_automatic_push_is_refused_by_every_control_the_page_names(path, held
 
 @pytest.mark.parametrize("path", PUSHES)
 def test_an_automatic_push_goes_out_when_nothing_holds_it(monkeypatch, path):
-    monkeypatch.setenv("LEDGERSLAB_STOP", "1")      # not read again here (#270)
+    monkeypatch.setenv("LEDGERSLAB_STOP", "1")      # read again before a merge only
     with pytest.raises(_Pushed):
         _push(path, {})
 
 
 def test_the_page_names_exactly_what_the_automatic_merge_rechecks(monkeypatch):
-    """If the gate starts to read LEDGERSLAB_STOP or the control issue (#270),
-    this fails until the page says so."""
+    """If the gate reads more or less than this, the test fails until the page says so."""
     gate = _section(_text(), "- **The autonomous factory merges its own tasks**", "- **Only AJ merges to `main`")
     named = re.search(r"for (`hold`.*?) on the task's issue or on its pull request", gate).group(1)
     assert set(re.findall(r"`([^`]+)`", named)) == BLOCKED_LABELS
     assert "`team:stop`" in gate and "It cannot cancel a merge that has already passed that check" in gate
-    assert "It does not read `LEDGERSLAB_STOP` or the control issue again at that moment" in gate
+    assert "Before a merge, but not before a push, it also reads the administrator's controls again" in gate
+    assert "A change to `LEDGERSLAB_STOP` reaches only jobs that start after it" in gate
     monkeypatch.setenv("LEDGERSLAB_STOP", "1")
+    held = _GitHub()
+    with pytest.raises(ControlBlocked, match="LEDGERSLAB_STOP is set"):
+        _merge(held)
+    assert not held.merged
+    monkeypatch.delenv("LEDGERSLAB_STOP")
     gh = _GitHub()
     with pytest.raises(_Merged):
         _merge(gh)
