@@ -101,6 +101,8 @@ def layer_providers(env, budget, data_class: str, transport=None) -> list:
     kw = {"api_key": (env.get("AJ_LLM_LAYER_KEY") or "").strip()}
     if transport is not None:
         kw["transport"] = transport
+    # Encoded: AJ allowed QA, and only QA, to send text the firewall in front of
+    # the Layer can't inspect (27 Dec 2026).
     return [AJLayerProvider(env.get("AJ_LLM_LAYER_URL", ""), budget, tier=tier, data_class=data_class,
                             purpose=QA_PURPOSE, encoded=True, pin=v, **kw) for v in vendors]
 
