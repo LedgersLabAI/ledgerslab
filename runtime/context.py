@@ -4,9 +4,9 @@ Agents forget between stages and restarts. The snapshot records what the task
 stood on: the base commit, the exact issue text (as a digest), the version of
 the repository's rules, the revision of every file the issue names, the paths of
 the tests that belong to them, the issues it refers to, and the other open pull
-requests that change the same files. Before every paid stage ``refresh`` compares it with the repository as it
-is now (#192): the next agent is told what changed, and when the comparison
-cannot be made nothing is paid for.
+requests that change the same files. Before every paid stage ``refresh``
+compares it with the repository as it is now (#192): the next agent is told what
+changed, and when the comparison cannot be made nothing is paid for.
 
 It holds metadata only: digests, commit and file ids, paths and issue numbers.
 Never the issue's words, a prompt or code.
