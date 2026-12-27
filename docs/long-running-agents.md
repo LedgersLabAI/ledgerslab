@@ -54,6 +54,11 @@ it comes from. Part 2 sets out proposals.
     the repository as it is now (#192). The agent is told what changed since the
     task was planned. If the comparison fails, nothing is paid for and no
     attempt is used. Missions do not have this check yet.
+- **The handoff** (#194). Every agent is told, from the signed journal, the
+  current commit and the round. A builder is also told which stages passed, and
+  that a pass at an earlier commit no longer counts. From the third round on,
+  the findings of every earlier round are given too, so that a corrected defect
+  is not brought back. Reviewers are not told who passed the change before.
 - **Spend.** Each record carries its cost (`usd`) and an `econ` block of
   calls, tokens, exact models, steps and unreadable replies
   (`stage_numbers` in `runtime/live_pilot.py`). Budgets are therefore checked
