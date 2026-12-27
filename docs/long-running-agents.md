@@ -46,8 +46,8 @@ it comes from. Part 2 sets out proposals.
 - **The context snapshot** (`runtime/context.py`, #191). A signed comment on
   the task's issue records what the task was planned against: the base commit,
   the issue's digest, the version of the repository's rules, the revisions of
-  the files and tests it names, the issues it refers to, and the other open
-  pull requests that change the same files.
+  the files it names, the paths of the tests that belong to them, the issues it
+  refers to, and the other open pull requests that change the same files.
   - It holds digests, ids and paths only, never the issue's words or code.
   - A signed snapshot with a missing field, or from another project, is refused.
   - Before every paid stage of Ledger's Lab's own tasks it is compared with
