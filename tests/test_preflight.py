@@ -225,3 +225,24 @@ def test_qa_models_are_checked_when_qa_runs_on_openrouter(control_issue):
 def test_a_stop_that_is_on_is_not_a_wrong_setting(control_issue):
     control_issue["master_stop"] = True
     assert preflight.problems(dict(GOOD, **CONTROLS)) == []
+# -- started by hand (.github/workflows/preflight.yml) ---------------------------
+
+def _env(text):
+    import re
+    return dict(re.findall(r"^ {10}([A-Z_]+): (.+)$", text, re.M))
+
+
+def test_the_check_can_be_started_by_hand_without_starting_anything_else():
+    from pathlib import Path
+    folder = Path(__file__).parents[1] / ".github" / "workflows"
+    code = "\n".join(line for line in (folder / "preflight.yml").read_text().splitlines()
+                     if not line.lstrip().startswith("#"))
+    triggers = code.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert triggers.strip() == "workflow_dispatch: {}"
+    assert code.count("python -m runtime") == 1 and "python -m runtime preflight" in code
+    assert "LEDGERSLAB_PAID_CALLS" not in code and ": write" not in code
+    # Exactly the settings the qa job has, so a clean result means the same there.
+    qa = (folder / "ledgerslab.yml").read_text().split("\n  qa:\n", 1)[1].split("\n  qa-pending:\n", 1)[0]
+    paid = {k: v for k, v in _env(qa).items()
+            if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS")}
+    assert _env(code) == paid and len(paid) > 20

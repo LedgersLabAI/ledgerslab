@@ -128,6 +128,8 @@ It uses the existing Quadrahelm App, model team and budget, so there's nothing e
 
 Optional: after a benchmark run, set **`LEDGERSLAB_QA_RANKING`** to the vendors in order of review catch rate (for example `anthropic,openai,x-ai`).
 
+**Checking the settings (free).** In the Actions tab, open the `preflight` workflow and choose "Run workflow" on `main`. It reads every setting QA needs and lists everything missing or wrong in one go. It starts no QA, no agent and no model call.
+
 ## AJ LLM Layer and other repositories (AJ, 23 Dec 2026)
 
 AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ Assistant and the rest), and for private code never to go through OpenRouter. Code: [`runtime/qa_repos.py`](../runtime/qa_repos.py).
