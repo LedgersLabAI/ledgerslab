@@ -211,8 +211,8 @@ class PilotRunner(TaskRunner):
 
     def check_admin_stop(self, task):
         """Refuse when an administrator's stop is on, read again now and never from
-        a cache. Unreadable controls refuse. ``LEDGERSLAB_STOP`` is fixed when a job
-        starts, so a change to it during a job reaches only the next one."""
+        a cache. Unreadable controls refuse. A change to ``LEDGERSLAB_STOP`` reaches
+        only runs queued after it, never one already queued or running."""
         if os.environ.get("LEDGERSLAB_STOP", "").strip().lower() in ("1", "true", "yes", "on"):
             raise ControlBlocked("LEDGERSLAB_STOP is set")
         gate = gate_from_env()
@@ -395,8 +395,8 @@ class PilotRunner(TaskRunner):
         """Squash-merge the exact verified head into staging, close the issue,
         and keep one staging-to-main promotion PR open for a human."""
         number = task.pr["number"]
-        self.check_live(task)
         self.check_admin_stop(task)
+        self.check_live(task)      # last: nothing slow stands between it and the merge
         self.gh.write("PUT", f"/pulls/{number}/merge", {
             "sha": head, "merge_method": "squash", "commit_title": f"{task.title[:200]} (#{number})"})
         rounds = (" It won a competition against another vendor's build; its later reviews "

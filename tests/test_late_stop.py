@@ -5,6 +5,7 @@ import pytest
 
 from runtime import control, live_pilot
 from runtime.control import LocalControlStore
+from runtime.github_app import AppAuthError
 from runtime.live_pilot import STAGING, ensure_staging
 from tests.test_autonomous import CI_GREEN, StagingAPI, cycle
 from tests.test_caliber_agent import remote, writer  # noqa: F401
@@ -57,6 +58,20 @@ def test_a_master_stop_after_verification_holds_the_merge_until_it_is_cleared(
     controls.update({"master_stop": False, "confirm": "RESUME"}, "admin", "safe again", None)
     out = _run(staged, monkeypatch, lambda: None)
     assert out["merged_to_staging"] is True and "paused_by_control" not in out, out
+
+
+def test_a_team_stop_opened_while_the_controls_are_read_holds_the_merge(staged, monkeypatch):
+    api = staged[0]
+    read = live_pilot.PilotRunner.check_admin_stop
+
+    def slow(self, task):
+        read(self, task)
+        api.issues[99] = {"number": 99, "title": "stop", "state": "open", "user": {"login": "maintainer"},
+                          "body": "", "labels": [{"name": "team:stop"}]}
+    monkeypatch.setattr(live_pilot.PilotRunner, "check_admin_stop", slow)
+    with pytest.raises(AppAuthError, match="stopped, held"):
+        _run(staged, monkeypatch, lambda: None)
+    assert 99 in api.issues and not any(path.endswith("/merge") for _, path in api.writes)
 
 
 def test_controls_that_become_unreadable_after_verification_hold_the_merge(

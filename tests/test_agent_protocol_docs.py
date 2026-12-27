@@ -275,8 +275,8 @@ def test_the_page_names_exactly_what_the_automatic_merge_rechecks(monkeypatch):
     named = re.search(r"for (`hold`.*?) on the task's issue or on its pull request", gate).group(1)
     assert set(re.findall(r"`([^`]+)`", named)) == BLOCKED_LABELS
     assert "`team:stop`" in gate and "It cannot cancel a merge that has already passed that check" in gate
-    assert "Before a merge, but not before a push, it also reads the administrator's controls again" in gate
-    assert "A change to `LEDGERSLAB_STOP` reaches only jobs that start after it" in gate
+    assert "Before a merge, but not before a push, it first reads the administrator's controls again" in gate
+    assert "a run that is already queued or running may keep the old value" in gate
     monkeypatch.setenv("LEDGERSLAB_STOP", "1")
     held = _GitHub()
     with pytest.raises(ControlBlocked, match="LEDGERSLAB_STOP is set"):
