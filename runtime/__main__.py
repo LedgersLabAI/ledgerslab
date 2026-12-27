@@ -1214,11 +1214,13 @@ def cmd_qa(args) -> int:
         report = qa.run(ctx, only=args.pr or None)
         others = {}
         if sweeps_other_repositories(args, os.environ):
-            # AJ's other repositories: review and comment only, through the AJ LLM Layer only.
+            # AJ's other repositories, through the AJ LLM Layer only: review and comment,
+            # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
             others = qa_repos.run_others(
                 os.environ, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
                 stopped=lambda: _env_stop() or open_flag(gh, "team:stop"), gate=budget.control,
-                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)))
+                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
+                max_steps=args.max_steps)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2

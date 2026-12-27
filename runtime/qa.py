@@ -1031,11 +1031,11 @@ def trusted_pr(pr: dict, repo: str, trusted: set) -> bool:
             and int((pr.get("user") or {}).get("id") or 0) in trusted)
 
 
-def fixable(pr: dict, repo: str, trusted: set) -> bool:
+def fixable(pr: dict, repo: str, trusted: set, protected: frozenset = frozenset()) -> bool:
     """Same repository, a trusted author, not an agent task's or long-lived branch."""
     branch = (pr.get("head") or {}).get("ref") or ""
     return (trusted_pr(pr, repo, trusted) and not AGENT_BRANCH.fullmatch(branch)
-            and branch not in ("main", "staging") and not pr.get("draft"))
+            and branch not in {"main", "staging", *protected} and not pr.get("draft"))
 
 
 # -------------------------------------------------------------- the loop ---
@@ -1068,6 +1068,8 @@ class Context:
     required_check: str = REQUIRED_CHECK
     check_app: str = CI_APP      # the App that publishes the required check (its slug)
     private: bool = False
+    private_fixes: bool = False  # AJ listed this repository in LEDGERSLAB_QA_FIXES: QA may push a fix to it
+    protected: frozenset = frozenset()  # that repository's long-lived branches, never pushed to
     max_prs: int | None = None    # pull requests given paid work per pass (the repository's dollar limit)
     # Pull requests that already took one of this pass's paid slots. A slot is
     # taken only when a paid step is reserved, never for a pull request that
@@ -1434,7 +1436,7 @@ def step(ctx: Context, pr: dict) -> dict:
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
     mut = None
-    can_fix = fixable(pr, ctx.gh.repo, ctx.trusted) and ctx.make_ws is not None
+    can_fix = fixable(pr, ctx.gh.repo, ctx.trusted, ctx.protected) and ctx.make_ws is not None
     if result.verdict == "pass":
         try:
             mut = mutation(ctx.make_ws, pr, m)
@@ -1787,16 +1789,18 @@ def _learn(ctx: Context, pr: dict, reviews: list, fixes: list) -> None:
 def private_route(ctx: Context) -> None:
     """Another of AJ's repositories (Caliber, AJ Assistant, ...) is private: its
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
-    one vendor, as personal data. Nothing from it is pushed, fixed or written
-    to Ledger's Lab's memory. Raises QAError otherwise: refused, never degraded."""
+    one vendor, as personal data. Nothing from it is written to Ledger's Lab's
+    memory, and QA pushes a fix only where AJ said it may. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
                                 or getattr(p, "data_class", "") != "personal" for p in ctx.providers):
         raise QAError("a private repository is reviewed only through the AJ LLM Layer, "
                       "one pinned vendor per reviewer, as personal data")
-    if ctx.make_ws is not None or ctx.make_agent is not None or ctx.memory is not None:
-        raise QAError("a private repository is reviewed and commented on only: no fixes, no shared memory")
+    if ctx.memory is not None:
+        raise QAError("a private repository shares no memory with Ledger's Lab")
+    if not ctx.private_fixes and (ctx.make_ws is not None or ctx.make_agent is not None):
+        raise QAError("a private repository is reviewed and commented on only, unless LEDGERSLAB_QA_FIXES names it")
 
 
 def _head_moved(ctx: Context, pr: dict) -> bool:

@@ -18,19 +18,28 @@ repositories"):
   separated by commas. Each is reviewed through a separate GitHub App
   installation (``LEDGERSLAB_QA_APP_ID``, ``LEDGERSLAB_QA_APP_PRIVATE_KEY``,
   ``LEDGERSLAB_QA_INSTALLATION_ID``) that sees exactly those repositories and
-  may only read and comment. Review and comment only: no fixes are pushed,
-  nothing is merged, and nothing is written to Ledger's Lab's shared memory.
+  may only read and comment. Review and comment only, unless the repository is
+  in ``LEDGERSLAB_QA_FIXES``. Nothing is ever merged, and nothing is written to
+  Ledger's Lab's shared memory.
   Their code is personal data to the Layer, and it is refused outright
   unless the provider is the Layer (``qa.private_route``).
+- ``LEDGERSLAB_QA_FIXES`` (AJ, 27 Dec 2026: "do QA, find the errors, fix them",
+  and a person merges): the repositories where QA also pushes its fix to the pull
+  request's own branch, as JSON: ``{"owner/name": {"test": "python -m pytest -q",
+  "image": "registry/name@sha256:..."}}``. Both keys are optional. Only then may
+  the review App hold contents:write, and only a token used for git carries it.
 - ``LEDGERSLAB_QA_REPO_USD``: the most one pass may spend on one repository.
 """
 from __future__ import annotations
 
 import time
 
+import base64
+import json
 import math
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 
 from .github_app import AppAuthError, GitHubApp, WriteClient, select_installation
@@ -61,6 +70,10 @@ QA_SCOPES = {"metadata": "read", "contents": "read", "pull_requests": "write", "
 # ReviewClient's allow-list has one endpoint, and review events other than
 # COMMENT are refused before the request is sent.
 QA_REQUIRED = {"contents": "read", "pull_requests": "write", "issues": "write", "checks": "read"}
+DEFAULT_TEST = "python -m pytest -q"
+# An image is run only by its content: an id already on the runner, or a registry
+# reference pinned to a digest. A tag could change under us.
+_IMAGE = re.compile(r"(?:sha256:[0-9a-f]{64}|[a-z0-9][a-z0-9._:/-]{0,200}@sha256:[0-9a-f]{64})")
 
 
 @dataclass(frozen=True)
@@ -69,6 +82,42 @@ class Target:
     base: str | None = None    # None: the repository's default branch
     check: str = "tests"
     app: str = "github-actions"  # the App (its slug) that publishes the check
+
+
+@dataclass(frozen=True)
+class Fix:
+    test: str = DEFAULT_TEST   # runs offline in the test container; the fix is pushed only if it passes
+    image: str = ""            # empty: the runner's own reviewed test image
+
+
+def parse_fixes(raw: str, targets: list[Target]) -> dict[str, Fix]:
+    """``LEDGERSLAB_QA_FIXES`` by lower-case repository. Empty: QA fixes nothing
+    outside Ledger's Lab. Anything unclear is refused, never guessed."""
+    name = "LEDGERSLAB_QA_FIXES"
+    if not (raw or "").strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be JSON") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{name} must be a JSON object of repositories")
+    listed, out = {t.repo.lower() for t in targets}, {}
+    for repo, spec in data.items():
+        key = repo.strip().lower()
+        if key not in listed:
+            raise ValueError(f"{name}: every repository must also be in LEDGERSLAB_QA_REPOS")
+        if key in out:
+            raise ValueError(f"{name}: a repository is listed twice")
+        if not isinstance(spec, dict) or set(spec) - {"test", "image"}:
+            raise ValueError(f"{name}: each repository takes only test and image")
+        test, image = spec.get("test", DEFAULT_TEST), spec.get("image", "")
+        if not isinstance(test, str) or not test.strip() or len(test) > 500 or not test.isprintable():
+            raise ValueError(f"{name}: test must be one command")
+        if not isinstance(image, str) or (image and not _IMAGE.fullmatch(image)):
+            raise ValueError(f"{name}: image must be pinned to a sha256 digest")
+        out[key] = Fix(test.strip(), image)
+    return out
 
 
 def provider_mode(env) -> str:
@@ -151,16 +200,19 @@ def _within(granted: dict, allowed: dict) -> bool:
     return all(k in allowed and _LEVEL.get(v, 9) <= _LEVEL[allowed[k]] for k, v in granted.items())
 
 
-def verify_qa_installation(app, installation: dict, targets: list[Target]) -> None:
+def verify_qa_installation(app, installation: dict, targets: list[Target], fixes: dict | None = None) -> None:
     """The review App: selected repositories only, exactly the listed ones,
-    and no permission beyond reading and commenting."""
+    and no permission beyond reading and commenting. Where ``fixes`` names a
+    repository it must also be able to push, and may do so only then."""
     if installation.get("repository_selection") != "selected":
         raise AppAuthError("the QA App must be installed on selected repositories")
     granted = installation.get("permissions") or {}
-    if not _within(granted, QA_SCOPES):
+    if not _within(granted, {**QA_SCOPES, "contents": "write"} if fixes else QA_SCOPES):
         raise AppAuthError("the QA App may only read and comment (permissions exceed the QA scope)")
     if any(_LEVEL.get(granted.get(k, "none"), 0) < _LEVEL[v] for k, v in QA_REQUIRED.items()):
         raise AppAuthError("the QA App needs read contents and checks, and write pull requests and issues")
+    if fixes and granted.get("contents") != "write":
+        raise AppAuthError("LEDGERSLAB_QA_FIXES needs the QA App to have write access to contents")
     names = {r.get("full_name", "").lower() for r in app.installation_repositories(installation)}
     if names != {t.repo.lower() for t in targets}:
         raise AppAuthError("the QA App installation must see exactly the repositories in LEDGERSLAB_QA_REPOS")
@@ -220,6 +272,72 @@ def review_client(app, installation: dict, repo: str) -> ReviewClient:
                         comment_token=say["token"])
 
 
+class PushToken:
+    """A token for git alone, on one repository: contents:write, nothing else.
+    It is never given to the client that reads and comments, or to a model."""
+
+    def __init__(self, token: str):
+        self._token = token
+        self._basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+    def git_auth_header(self) -> str:
+        return f"AUTHORIZATION: basic {self._basic}"
+
+    def secret_values(self) -> list:
+        return [self._token, self._basic]
+
+    def __repr__(self):
+        return "PushToken(<redacted>)"
+
+
+def push_token(app, installation: dict, repo: str) -> PushToken:
+    resp = app._call("POST", f"/app/installations/{int(installation['id'])}/access_tokens", app._jwt(),
+                     body={"permissions": {"contents": "write"}, "repositories": [repo.split("/", 1)[1]]})
+    granted = resp.get("permissions") or {}
+    if not _within(granted, {"contents": "write", "metadata": "read"}) or granted.get("contents") != "write":
+        raise AppAuthError("the QA push token must carry contents write and nothing else")
+    repos = resp.get("repositories")
+    if repos is None or [r.get("full_name", "").lower() for r in repos] != [repo.lower()]:
+        raise AppAuthError("the QA push token is not restricted to the target repository")
+    return PushToken(resp["token"])
+
+
+def ready_image(image: str, run=subprocess.run) -> str:
+    """The image, on this runner. A digest-pinned reference is fetched here, once,
+    without any of this job's settings: the test container itself never pulls."""
+    if "@" in image:
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
+        if run(["docker", "pull", "-q", image], env=env, capture_output=True, timeout=600).returncode != 0:
+            raise ValueError("the repository's test image could not be fetched")
+    return image
+
+
+def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, *, redact=None,
+              max_steps: int = 40, clone=None, ready=ready_image) -> dict:
+    """``make_ws`` and ``make_agent`` for one repository where QA may fix. Tests run
+    only in the offline container, and the files that govern agents stay closed."""
+    image = fix.image or default_image
+    if not image:
+        raise ValueError("the fixer runs tests only in the isolated test container")
+
+    def make_ws(branch):
+        from .workspace import Workspace, is_fixer_safeguard
+        ready(image)
+        token = push_token(app, installation, repo)       # short-lived: a new one for each checkout
+        if redact is not None:
+            redact(token.secret_values())
+        ws = (clone or Workspace.clone)(f"https://github.com/{repo}.git", branch,
+                                        token.git_auth_header(), token.secret_values())
+        ws.test_image, ws.governance = image, is_fixer_safeguard
+        return ws
+
+    def make_agent(provider, ws):
+        from .agent import Agent
+        return Agent(provider, ws, fix.test, max_steps=max_steps, task_key="qa-fix")
+
+    return {"make_ws": make_ws, "make_agent": make_agent, "private_fixes": True}
+
+
 def review_app(env) -> tuple[GitHubApp, dict]:
     app = GitHubApp(env.get("LEDGERSLAB_QA_APP_ID", ""), env.get("LEDGERSLAB_QA_APP_PRIVATE_KEY", ""))
     if not (env.get("LEDGERSLAB_QA_INSTALLATION_ID") or "").strip():
@@ -240,7 +358,8 @@ def week_elsewhere(env, secret: bytes, *, app=None, installation=None, now=None,
     try:
         if app is None or installation is None:
             app, installation = review_app(env)
-        verify_qa_installation(app, installation, targets)
+        verify_qa_installation(app, installation, targets,
+                               parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets))
         login = app.app()["slug"] + "[bot]"
         at = time.time() if now is None else now
         return {t.repo: qa.weekly_spent(review_client(app, installation, t.repo), login, secret, at, since, **kw)
@@ -263,7 +382,7 @@ def carry_others(env, budget, secret: bytes, *, app=None, installation=None, now
 
 
 def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, stopped, gate,
-               app=None, installation=None, redact=None, transport=None, now=None) -> dict:
+               app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40) -> dict:
     """One QA pass over every repository in ``LEDGERSLAB_QA_REPOS``. Each
     repository's result is reported on its own; one failure never stops the rest.
     Their weekly spend was carried before the run began (``carry_others``)."""
@@ -277,7 +396,8 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
     limit = max_prs(float(env.get("LEDGERSLAB_QA_REPO_USD") or DEFAULT_REPO_USD), per_pr_usd)
     if app is None or installation is None:
         app, installation = review_app(env)
-    verify_qa_installation(app, installation, targets)
+    fixes = parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets)
+    verify_qa_installation(app, installation, targets, fixes)
     login = app.app()["slug"] + "[bot]"
     out = {}
     for t in targets:
@@ -288,10 +408,16 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             gh = review_client(app, installation, t.repo)
             if redact is not None:
                 redact(gh.secret_values())
-            base = t.base or gh.get(gh.base).get("default_branch") or "main"
+            default = gh.get(gh.base).get("default_branch") or "main"
+            base = t.base or default
+            fix = fixes.get(t.repo.lower())
+            tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
+                              redact=redact, max_steps=max_steps) if fix else {}
             ctx = qa.Context(gh, login, secret, layer_providers(env, budget, "personal", transport),
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
-                             required_check=t.check, check_app=t.app, private=True, max_prs=limit)
+                             required_check=t.check, check_app=t.app, private=True, max_prs=limit,
+                             protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,
+                             fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
         except Exception as exc:  # noqa: BLE001  one repository never stops the others
             out[t.repo] = [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:160]}]
