@@ -62,7 +62,7 @@ A task is a GitHub issue labelled `agent-task` + `ready`, written by a trusted a
 
 How it runs:
 - **Three distinct vendors**, configured in `LEDGERSLAB_PILOT_MODELS` and called through one OpenRouter key. No model ever reviews, attacks or verifies a change it wrote.
-- **Signed journal:** every stage's outcome is an HMAC-signed record posted as an issue comment (`runtime/handover.py`). That journal is the durable state: runs resume from it, and forged or stale records are refused.
+- **Signed journal:** every stage's outcome is an HMAC-signed record posted as an issue comment (`runtime/handover.py`). That journal is the durable state: runs resume from it, and forged or stale records are refused. Each record names the one before it, and the runtime's reviews on the pull request name the newest one. If a named record is missing, the task stops and nothing merges.
 - **Executors:**
   - GitHub Actions: `.github/workflows/ledgerslab.yml`, with 55-minute jobs, hourly sweeps and bounded requeues.
   - The **durable worker** (`runtime/worker.py`, merged 19 Dec): a long-lived supervisor on a Docker host. It runs tasks for hours, survives restarts from the journal, and runs only `main`'s current head. It is not yet switched on; that needs a VM and `LEDGERSLAB_EXECUTOR=worker`.

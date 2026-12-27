@@ -22,6 +22,8 @@ AUTHOR_STAGES = (READY, REVIEW1)  # the stages that write the change
 SHA = re.compile(r"[0-9a-f]{40}")
 AUTHORS = {"OWNER", "MEMBER", "COLLABORATOR"}
 ENVELOPE = re.compile(r"<!-- ll-pilot-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
+# Names one journal record (by its signature) from outside the journal.
+REFERENCE = re.compile(r"<!-- ll-pilot-ref-v1 ([a-f0-9]{64}) ([a-f0-9]{64}) -->")
 MAX_ATTEMPTS = 3
 # A rejected change goes back to its builder with the reviewer's findings and
 # is reviewed again from scratch. Rounds are bounded; then a human decides.
@@ -137,6 +139,10 @@ def approved_issue(gh, number: int, digest: str, authors: set[int]) -> dict:
     return issue
 
 
+class JournalGap(AppAuthError):
+    """A signed record that another signed record or a review names is missing."""
+
+
 class Journal:
     """Signed records on the issue. ``lane`` separates the records of one
     competing entrant (see ``compete.py``) from the task's main cycle: each
@@ -146,7 +152,15 @@ class Journal:
     records signed for the same instructions under another budget amount are
     read too, and every record written carries the scope. Without it, only
     records with this exact ``digest`` are read, as before (missions, whose
-    signed approval binds the exact text)."""
+    signed approval binds the exact text).
+
+    Every record names the one before it in ``prev`` (its signature), across
+    every scope of the same issue and lane, so a missing or altered record is
+    found when a later one names it. Nothing inside the journal can show that
+    its last record is missing: ``reference`` is that record's name, which the
+    runtime also puts in its reviews on the pull request (GitHub lets nobody
+    delete a submitted review), and ``require`` checks it. Records written
+    before the links existed have no ``prev`` and are read as before."""
 
     def __init__(self, gh, issue: int, digest: str, login: str, secret: bytes,
                  lane: str | None = None, task: dict | None = None):
@@ -161,6 +175,9 @@ class Journal:
             self.context["lane"] = lane
         self.scope = task_scope(gh.repo, task) if task is not None else None
         self.path = f"/issues/{issue}/comments"
+        self._last: str | None = None     # the newest record's signature; None: not read yet
+        self._written: str | None = None  # the last one this object wrote
+        self._known: set[str] = set()
 
     def _belongs(self, data: dict) -> bool:
         """This task, this lane, and either the exact approved text or the same
@@ -183,27 +200,61 @@ class Journal:
         return hmac.new(self.secret, b"ledgerslab-pilot-v1\0" + payload, "sha256").hexdigest()
 
     def write(self, record: dict) -> None:
+        if self._last is None:
+            self.read()
         scope = {"scope": self.scope} if self.scope is not None else {}
-        payload = canonical({**record, **self.context, **scope})
+        payload = canonical({**record, **self.context, **scope, "prev": self._last})
         encoded = base64.urlsafe_b64encode(payload).decode().rstrip("=")
-        marker = f"<!-- ll-pilot-v1 {encoded} {self._mac(payload)} -->"
-        self.gh.write("POST", self.path, {"body": marker})
+        mac = self._mac(payload)
+        self.gh.write("POST", self.path, {"body": f"<!-- ll-pilot-v1 {encoded} {mac} -->"})
+        self._last = self._written = mac
+
+    def _reference_mac(self, name: str) -> str:
+        identity = canonical({"repo": self.context["repo"], "issue": self.context["issue"],
+                              "lane": self.lane, "record": name})
+        return hmac.new(self.secret, b"ledgerslab-pilot-ref-v1\0" + identity, "sha256").hexdigest()
+
+    def reference(self) -> str:
+        """A signed marker naming the newest record, to post outside the journal."""
+        if not self._last:
+            return ""
+        return f"<!-- ll-pilot-ref-v1 {self._last} {self._reference_mac(self._last)} -->"
+
+    def require(self, bodies: list[str]) -> None:
+        """Read the journal again and refuse unless it still holds every record
+        that a signed marker in ``bodies`` names. Other markers are ignored."""
+        self.read()
+        for body in bodies:
+            for name, signature in REFERENCE.findall(body):
+                if (hmac.compare_digest(signature, self._reference_mac(name))
+                        and name not in self._known):
+                    raise JournalGap("a signed journal record named on the pull request is missing")
 
     def read(self, since: float | None = None, timed: bool = False) -> list:
         """Verified records, oldest first. ``since`` (a Unix time) keeps only
         those posted at or after it; ``timed`` returns ``(record, posted_at)``
-        pairs. Both are for spend over a window, never for replay."""
+        pairs. Both are for spend over a window, never for replay, so only
+        they still read a journal that has a gap."""
+        signed = self._signed()
+        self._known = {mac for _, _, mac in signed}
+        if since is None and not timed and any(
+                data.get("prev") and data["prev"] not in self._known for data, _, _ in signed):
+            raise JournalGap("a signed journal record is missing")
+        if self._written is None or self._written in self._known:   # else a list not yet up to date
+            self._last = signed[-1][2] if signed else ""
+        return [(data, at) if timed else data for data, at, _ in signed
+                if self._belongs(data) and (since is None or at >= since)]
+
+    def _signed(self) -> list[tuple[dict, float, str]]:
+        """Every record of this issue and lane with a valid signature: the
+        record, when it was posted and its signature."""
         records = []
         for page in range(1, 11):
             comments = self.gh.get(f"{self.gh.base}{self.path}?per_page=100&page={page}")
             for comment in comments:
                 if (comment.get("user") or {}).get("login") != self.login:
                     continue
-                if since is not None and _posted(comment) < since:
-                    continue
-                at = _posted(comment)
-                body = comment.get("body") or ""
-                match = ENVELOPE.fullmatch(body)
+                match = ENVELOPE.fullmatch(comment.get("body") or "")
                 if not match:
                     continue
                 encoded, signature = match.groups()
@@ -214,9 +265,9 @@ class Journal:
                 if not hmac.compare_digest(signature, self._mac(payload)):
                     continue
                 data = json.loads(payload)
-                if not isinstance(data, dict) or not self._belongs(data):
-                    continue
-                records.append((data, at) if timed else data)
+                if (isinstance(data, dict) and data.get("repo") == self.context["repo"]
+                        and data.get("issue") == self.context["issue"] and data.get("lane") == self.lane):
+                    records.append((data, _posted(comment), signature))
             if len(comments) < 100:
                 return records
         raise AppAuthError("pilot journal exceeds safe pagination limit")
