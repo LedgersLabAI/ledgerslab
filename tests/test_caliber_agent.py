@@ -97,6 +97,14 @@ class FakeRepoAPI:
             ref = "refs/heads/" + unquote(rel.split("/heads/", 1)[1])
             sha = git("for-each-ref", "--format=%(objectname)", ref, cwd=self.bare)
             return 200, json.dumps([{"ref": ref, "object": {"sha": sha}}] if sha else []).encode()
+        if rel.startswith("/git/trees/"):
+            lines = git("ls-tree", "-r", rel.rsplit("/", 1)[1], cwd=self.bare).splitlines()
+            return 200, json.dumps({"truncated": False, "tree": [
+                {"path": line.split("\t")[1], "type": "blob", "sha": line.split()[2]}
+                for line in lines]}).encode()
+        if rel == "/pulls" and method == "GET" and "head" not in q:
+            return 200, json.dumps([self._pr(p) for p in self.prs.values()
+                                    if p["state"] == "open"]).encode()
         if rel == "/pulls" and method == "GET":
             head = q.get("head", [""])[0].split(":")[-1]
             return 200, json.dumps([self._pr(p) for p in self.prs.values()
