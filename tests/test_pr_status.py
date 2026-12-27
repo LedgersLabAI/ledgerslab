@@ -1,12 +1,13 @@
 """Quadrahelm QA's pull request status: labels, a commit status and one live
 status comment (runtime/pr_status.py), plus the fixer fallback in a pass."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from runtime import pr_status, qa
 from runtime.github_app import AppAuthError, WriteClient
-from tests.test_qa import CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, Model, ctx, pr
+from tests.test_qa import AJ, CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, REPO, Model, ctx, pr
 
 PASSED = "qa:last-review-passed"
 
@@ -1343,3 +1344,40 @@ def test_only_the_qa_publisher_removes_stage_labels():
             w.write("DELETE", f"/issues/7/labels/{lb}", {})
         w.qa_publisher = True
         w.write("DELETE", f"/issues/7/labels/{lb}", {})
+
+
+def test_279_the_free_status_job_needs_no_test_image(monkeypatch, capsys):
+    """The job runs no repository code, so its workflow builds no image to name."""
+    import json
+    from runtime import __main__ as cli
+    from runtime.projects import dispatch_project
+    # Both are text, so this covers env at the workflow, job and step.
+    workflow, jobs = workflow_jobs()
+    assert "LEDGERSLAB_TEST_IMAGE" not in workflow + jobs["qa-pending"]
+    # The last four are set by the command itself: listed so that they are restored.
+    for name in ("LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS", "LEDGERSLAB_STOP", "LEDGERSLAB_QA_STATUS",
+                 "LEDGERSLAB_BUDGET", "LEDGERSLAB_PILOT_MODELS", "LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS",
+                 "LEDGERSLAB_PILOT_KEY_LABEL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in {"LEDGERSLAB_QA": "on", "LEDGERSLAB_REPOSITORY": REPO,
+                        "LEDGERSLAB": json.dumps({"weekly_usd": 50, "trusted_ids": [AJ]}),
+                        "LEDGERSLAB_PILOT_HANDOVER_KEY": "k" * 32}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("runtime.pilot_gates.verify_workflow_context", lambda *a, **k: None)
+    monkeypatch.setattr("runtime.pilot_gates.verify_pilot_installation", lambda *a: None)
+    monkeypatch.setattr("runtime.pilot_gates.verify_github_gates", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "GitHubApp", lambda *a: SimpleNamespace(app=lambda: {"slug": "quadrahelm"}))
+    monkeypatch.setattr("runtime.github_app.select_installation", lambda app, i: {"id": 1})
+    gh = StatusGH([pr()])
+    gh.secret_values = list
+    monkeypatch.setattr("runtime.github_app.write_client", lambda *a, **k: gh)
+    monkeypatch.setattr("runtime.caliber.open_flag", lambda *a: False)
+    assert cli.main(["--state", ":memory:", "qa", "--pending-only"]) == 0, capsys.readouterr().out
+    assert gh.labels(7) == ["qa:pending"]
+    # Paid work still refuses to start without the image it runs tests in.
+    with pytest.raises(ValueError, match="needs a test image"):
+        dispatch_project("ledgerslab")
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    capsys.readouterr()
+    assert cli.main(["--state", ":memory:", "qa"]) == 2
+    assert "needs a test image" in capsys.readouterr().out
