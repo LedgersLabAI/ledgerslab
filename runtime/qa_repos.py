@@ -282,8 +282,8 @@ def review_client(app, installation: dict, repo: str) -> ReviewClient:
                         comment_token=say["token"])
 
 
-class PushToken:
-    """A token for git alone, on one repository: contents:write, nothing else.
+class GitToken:
+    """A token for git alone, on one repository: contents, nothing else.
     It is never given to the client that reads and comments, or to a model."""
 
     def __init__(self, token: str):
@@ -297,19 +297,20 @@ class PushToken:
         return [self._token, self._basic]
 
     def __repr__(self):
-        return "PushToken(<redacted>)"
+        return "GitToken(<redacted>)"
 
 
-def push_token(app, installation: dict, repo: str) -> PushToken:
+def git_token(app, installation: dict, repo: str, access: str) -> GitToken:
+    """``access`` is "write" only for the checkout a fix is pushed from, else "read"."""
     resp = app._call("POST", f"/app/installations/{int(installation['id'])}/access_tokens", app._jwt(),
-                     body={"permissions": {"contents": "write"}, "repositories": [repo.split("/", 1)[1]]})
+                     body={"permissions": {"contents": access}, "repositories": [repo.split("/", 1)[1]]})
     granted = resp.get("permissions") or {}
-    if not _within(granted, {"contents": "write", "metadata": "read"}) or granted.get("contents") != "write":
-        raise AppAuthError("the QA push token must carry contents write and nothing else")
+    if not _within(granted, {"contents": access, "metadata": "read"}) or granted.get("contents") != access:
+        raise AppAuthError(f"the QA git token must carry contents {access} and nothing else")
     repos = resp.get("repositories")
     if repos is None or [r.get("full_name", "").lower() for r in repos] != [repo.lower()]:
-        raise AppAuthError("the QA push token is not restricted to the target repository")
-    return PushToken(resp["token"])
+        raise AppAuthError("the QA git token is not restricted to the target repository")
+    return GitToken(resp["token"])
 
 
 def ready_image(image: str, run=subprocess.run) -> str:
@@ -324,16 +325,17 @@ def ready_image(image: str, run=subprocess.run) -> str:
 
 def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, *, redact=None,
               max_steps: int = 40, clone=None, ready=ready_image) -> dict:
-    """``make_ws`` and ``make_agent`` for one repository where QA may fix. Tests run
-    only in the offline container, and the files that govern agents stay closed."""
+    """``make_ws`` (to fix in), ``check_ws`` (to check in, unable to push) and
+    ``make_agent`` for one repository where QA may fix. Tests run only in the
+    offline container, and the files that govern agents stay closed."""
     image = fix.image or default_image
     if not image:
         raise ValueError("the fixer runs tests only in the isolated test container")
 
-    def make_ws(branch):
+    def checkout(branch, access):
         from .workspace import Workspace, is_fixer_safeguard
         ready(image)
-        token = push_token(app, installation, repo)       # short-lived: a new one for each checkout
+        token = git_token(app, installation, repo, access)       # short-lived: a new one for each checkout
         if redact is not None:
             redact(token.secret_values())
         ws = (clone or Workspace.clone)(f"https://github.com/{repo}.git", branch,
@@ -345,7 +347,8 @@ def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, 
         from .agent import Agent
         return Agent(provider, ws, fix.test, max_steps=max_steps, task_key="qa-fix")
 
-    return {"make_ws": make_ws, "make_agent": make_agent, "private_fixes": True}
+    return {"make_ws": lambda branch: checkout(branch, "write"),
+            "check_ws": lambda branch: checkout(branch, "read"), "make_agent": make_agent, "private_fixes": True}
 
 
 def review_app(env) -> tuple[GitHubApp, dict]:

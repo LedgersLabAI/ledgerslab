@@ -7,8 +7,8 @@ import pytest
 
 from runtime import qa, qa_repos
 from runtime.github_app import AppAuthError
-from runtime.qa_repos import Fix, fix_tools, parse_fixes, parse_targets, push_token, ready_image, review_client
-from tests.test_qa import AJ, CHANGES, GH, HEAD1, HEAD2, LOGIN, SECRET, Model, pr
+from runtime.qa_repos import Fix, fix_tools, git_token, parse_fixes, parse_targets, ready_image, review_client
+from tests.test_qa import AJ, CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, SECRET, Model, pr
 from tests.test_qa_ajllm import API, ENV, App, Layer, budget
 
 REPO = "AJ78607860/Caliber"
@@ -61,13 +61,16 @@ def test_the_tokens_that_read_and_comment_still_cannot_change_code():
 
 def test_the_push_token_is_for_git_alone_on_one_repository():
     app = App(perms=WRITER, repos=(REPO, OTHER))
-    token = push_token(app, app.installation(), REPO)
+    token = git_token(app, app.installation(), REPO, "write")
     assert app.asked == [{"permissions": {"contents": "write"}, "repositories": ["Caliber"]}]
     assert "ghs_" not in repr(token) and not hasattr(token, "write")
     for bad in (App(perms=WRITER, token_perms=WRITER), App(perms=WRITER, token_perms={"contents": "read"}),
                 App(perms=WRITER, token_repos=[REPO, OTHER])):
         with pytest.raises(AppAuthError):
-            push_token(bad, bad.installation(), REPO)
+            git_token(bad, bad.installation(), REPO, "write")
+    with pytest.raises(AppAuthError):       # asked for a token that can only read, given one that can push
+        too_wide = App(perms=WRITER, token_perms={"contents": "write"})
+        git_token(too_wide, too_wide.installation(), REPO, "read")
 
 
 def test_only_a_pinned_image_is_fetched_and_without_this_jobs_secrets(monkeypatch):
@@ -93,6 +96,10 @@ def test_the_checkout_is_isolated_guarded_and_its_token_is_redacted():
     tools = fix_tools(app, app.installation(), REPO, Fix(), DIGEST, redact=hidden.extend, clone=clone)
     ws = tools["make_ws"]("claude/x")
     assert asked[0][:2] == (f"https://github.com/{REPO}.git", "claude/x")
+    assert app.asked[-1]["permissions"] == {"contents": "write"}
+    checked = tools["check_ws"]("claude/x")
+    assert app.asked[-1]["permissions"] == {"contents": "read"}      # a check never needs to push
+    assert checked.test_image == DIGEST and checked.governance("AGENTS.md")
     assert ws.test_image == DIGEST
     assert ws.governance("AGENTS.md") and ws.governance(".github/workflows/x.yml")
     assert not ws.governance("app/main.py")
@@ -153,6 +160,44 @@ def test_a_long_lived_branch_is_never_pushed_to():
     assert "branch" not in made and "fixer" not in made
 
 
+def _reviewed():
+    """A private pull request reviewed as qa:changes and fixable, its fix left for a later pass."""
+    gh = GH([pr(branch="claude/trunk")])
+    c, made = _private(gh, private_fixes=True)
+    c.chain = 0
+    qa.run(c)
+    assert "branch" not in made
+    return c, made
+
+
+def test_a_fix_left_for_a_later_pass_is_made_when_still_allowed():
+    c, made = _reviewed()
+    assert qa.run(c)[0]["status"] == "fix pushed" and made["branch"] == "claude/trunk"
+
+
+def test_a_branch_protected_after_the_review_is_not_pushed_to():
+    c, made = _reviewed()
+    c.protected = frozenset({"claude/trunk"})
+    assert qa.run(c)[0]["status"] == "changes requested" and made == {}
+
+
+def test_a_repository_removed_from_the_setting_after_the_review_is_not_fixed():
+    c, made = _reviewed()
+    c.make_ws = c.make_agent = None
+    c.private_fixes = False
+    assert qa.run(c)[0]["status"] == "changes requested" and made == {}
+
+
+def test_the_mutation_check_uses_the_checkout_that_cannot_push(monkeypatch):
+    used = []
+    monkeypatch.setattr(qa, "mutation", lambda make_ws, *a: used.append(make_ws))
+    c, _ = _private(GH([pr(branch="claude/x")]), private_fixes=True, check_ws=lambda branch: None)
+    c.providers = [p for p in c.providers if p.vendor == "openai"]
+    c.providers[0].replies = [PASS]
+    qa.run(c)
+    assert used == [c.check_ws]
+
+
 def test_one_sweep_allows_fixes_only_on_the_repository_named(monkeypatch):
     seen = {}
 
@@ -173,6 +218,7 @@ def test_one_sweep_allows_fixes_only_on_the_repository_named(monkeypatch):
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out == {REPO: [], OTHER: []}
     assert seen[REPO].make_ws is None and seen[REPO].private_fixes is False and seen[REPO].chain == 0
+    assert seen[REPO].check_ws is None and seen[OTHER].check_ws
     assert seen[OTHER].make_ws and seen[OTHER].private_fixes and seen[OTHER].memory is None
     assert seen[OTHER].protected == {"release", "trunk"}
 
