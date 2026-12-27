@@ -1,0 +1,67 @@
+name: preflight
+
+# The free, read-only settings check (#276), started by hand from the Actions
+# tab. It lists every missing or wrong setting in one go and starts nothing: no
+# model call, no write, no QA, no agent. The qa job runs the same check first.
+# The settings below mirror that job's; tests/test_preflight.py keeps them equal.
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ledgerslab-paid-dispatch
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --require-hashes --only-binary=:all: -r .github/pilot-requirements.txt
+      - name: Check every setting
+        env:
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
+          LEDGERSLAB_QA: ${{ vars.LEDGERSLAB_QA }}
+          LEDGERSLAB_QA_STATUS: ${{ vars.LEDGERSLAB_QA_STATUS }}
+          LEDGERSLAB_QA_RANKING: ${{ vars.LEDGERSLAB_QA_RANKING }}
+          LEDGERSLAB_QA_PROVIDER: ${{ vars.LEDGERSLAB_QA_PROVIDER }}
+          LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
+          LEDGERSLAB_QA_TIER: ${{ vars.LEDGERSLAB_QA_TIER }}
+          LEDGERSLAB_QA_REPOS: ${{ vars.LEDGERSLAB_QA_REPOS }}
+          LEDGERSLAB_QA_REPO_USD: ${{ vars.LEDGERSLAB_QA_REPO_USD }}
+          LEDGERSLAB_QA_APP_ID: ${{ vars.LEDGERSLAB_QA_APP_ID }}
+          LEDGERSLAB_QA_INSTALLATION_ID: ${{ vars.LEDGERSLAB_QA_INSTALLATION_ID }}
+          LEDGERSLAB_QA_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_QA_APP_PRIVATE_KEY }}
+          AJ_LLM_LAYER_URL: ${{ vars.AJ_LLM_LAYER_URL }}
+          AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}
+          LEDGERSLAB_QA_MODELS: ${{ vars.LEDGERSLAB_QA_MODELS }}
+          LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
+          LEDGERSLAB_PILOT_MODELS: ${{ vars.LEDGERSLAB_PILOT_MODELS }}
+          LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS: ${{ vars.LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS }}
+          LEDGERSLAB_PILOT_KEY_LABEL: ${{ vars.LEDGERSLAB_PILOT_KEY_LABEL }}
+          LEDGERSLAB_REPOSITORY: ${{ github.repository }}
+          LEDGERSLAB_PILOT_APP_ID: ${{ vars.LEDGERSLAB_PILOT_APP_ID }}
+          LEDGERSLAB_PILOT_INSTALLATION_ID: ${{ vars.LEDGERSLAB_PILOT_INSTALLATION_ID }}
+          LEDGERSLAB_PILOT_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_PILOT_APP_PRIVATE_KEY }}
+          LEDGERSLAB_PILOT_HANDOVER_KEY: ${{ secrets.LEDGERSLAB_PILOT_HANDOVER_KEY }}
+          LEDGERSLAB_PILOT_OPENROUTER_KEY: ${{ secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY || secrets.OPENROUTER_API_KEY }}
+          LEDGERSLAB_CONTROL_ISSUE: ${{ vars.LEDGERSLAB_CONTROL_ISSUE }}
+          LEDGERSLAB_CONTROL_TRUSTED_IDS: ${{ vars.LEDGERSLAB_CONTROL_TRUSTED_IDS }}
+          LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
+          LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+        run: |
+          rc=0
+          python -m runtime preflight > preflight.json || rc=$?
+          cat preflight.json
+          { echo "## Preflight"; echo; echo '```json'; cat preflight.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc

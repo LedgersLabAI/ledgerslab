@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
 from .workspace import HUMAN_REVIEWED, needs_human_review
-from .control import FUNCTION_OF_STAGE, ControlBlocked, project_of
+from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
 from .github_app import AppAuthError
 from . import redteam
@@ -208,6 +209,17 @@ class PilotRunner(TaskRunner):
                 or (job and not self.store.owns_lease(job.key, job.peer_id, job.fence))):
             raise AppAuthError("pilot task stopped, held or lease expired")
 
+    def check_admin_stop(self, task):
+        """Refuse when an administrator's stop is on, read again now and never from
+        a cache. Unreadable controls refuse. A change to ``LEDGERSLAB_STOP`` reaches
+        only runs queued after it, never one already queued or running."""
+        if os.environ.get("LEDGERSLAB_STOP", "").strip().lower() in ("1", "true", "yes", "on"):
+            raise ControlBlocked("LEDGERSLAB_STOP is set")
+        gate = gate_from_env()
+        reason = gate and gate.execution_block(project_of(f"{self.gh.repo}#{task.issue}", gate.repos))
+        if reason:
+            raise ControlBlocked(reason)
+
     def _run_stage(self, provider, task, job):
         if job.stage == REDTEAM and self.attacks:
             replayed = self._replay(task, job, provider)
@@ -383,7 +395,8 @@ class PilotRunner(TaskRunner):
         """Squash-merge the exact verified head into staging, close the issue,
         and keep one staging-to-main promotion PR open for a human."""
         number = task.pr["number"]
-        self.check_live(task)
+        self.check_admin_stop(task)
+        self.check_live(task)      # last: nothing slow stands between it and the merge
         self.gh.write("PUT", f"/pulls/{number}/merge", {
             "sha": head, "merge_method": "squash", "commit_title": f"{task.title[:200]} (#{number})"})
         rounds = (" It won a competition against another vendor's build; its later reviews "
@@ -1050,8 +1063,13 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                 if held:
                     out["held_for_approval"] = held
                 elif out["ready_for_human_approver"] and runner.staging:
-                    runner.merge_to_staging(task, handoff.head)
-                    out["merged_to_staging"] = True
+                    try:
+                        runner.merge_to_staging(task, handoff.head)
+                    except ControlBlocked as exc:
+                        # Still verified: it merges in a later run, once the stop is cleared.
+                        out["paused_by_control"] = exc.reason
+                    else:
+                        out["merged_to_staging"] = True
                 elif out["ready_for_human_approver"]:
                     runner.handoff_to_human(task, handoff.head)
                 elif runner.staging and gate["checks"]["mergeable"] is False:
