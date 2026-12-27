@@ -489,21 +489,26 @@ def required_checks_passed(runs: list[dict], required=REQUIRED_CHECKS) -> bool:
 
 def all_check_runs(gh: WriteClient, sha: str) -> list[dict] | None:
     """Every check run on the commit, or None when the list is not known to be
-    complete: a malformed page, more pages than MAX_CHECK_PAGES, or fewer runs
-    than GitHub says there are. A caller must never read None as passing."""
-    runs, seen = [], set()
+    complete: a malformed page, run or total, more pages than MAX_CHECK_PAGES,
+    or fewer runs than the highest total GitHub stated on any page. A caller
+    must never read None as passing."""
+    runs: dict[int, dict] = {}
+    total = 0
     for page in range(1, MAX_CHECK_PAGES + 1):
         data = gh.get(f"{gh.base}/commits/{sha}/check-runs?per_page=100&page={page}")
-        batch = data.get("check_runs") if isinstance(data, dict) else None
-        if not isinstance(batch, list):
+        if not isinstance(data, dict):
             return None
+        batch, stated = data.get("check_runs"), data.get("total_count")
+        if not isinstance(batch, list) or type(stated) is not int or stated < 0:
+            return None
+        if any(not isinstance(run, dict) or type(run.get("id")) is not int for run in batch):
+            return None
+        total = max(total, stated)
         for run in batch:
             # A check that starts between two reads can shift a run onto both pages.
-            if run.get("id") is None or run["id"] not in seen:
-                seen.add(run.get("id"))
-                runs.append(run)
-        if len(batch) < 100:
-            return None if len(runs) < (data.get("total_count") or 0) else runs
+            runs.setdefault(run["id"], run)
+        if len(batch) < 100 or len(runs) >= total:
+            return list(runs.values()) if len(runs) >= total else None
     return None
 
 

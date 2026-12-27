@@ -78,7 +78,12 @@ def test_a_check_still_running_on_the_second_page_blocks():
     assert wait(Paged(checks)) == "pending"
 
 
-@pytest.mark.parametrize("page", [None, [], {}, {"check_runs": None}])
+@pytest.mark.parametrize("page", [
+    None, [], {}, {"check_runs": None},
+    *({"total_count": 101, "check_runs": [run]}
+      for run in (None, "x", {}, {**check(101), "id": None}, {**check(101), "id": [1]})),
+    *({"total_count": total, "check_runs": [check(101)]} for total in (None, -1, "101", True)),
+    {"check_runs": [check(101)]}])
 def test_a_page_that_cannot_be_read_blocks(page):
     gh = lambda: Paged([*PASSING, check(101)], pages={2: page})  # noqa: E731
     assert green(gh()) is False
@@ -109,3 +114,23 @@ def test_the_wait_reads_again_after_an_incomplete_list():
                                  sleep=lambda _: gh.pages.clear(), required={"tests"})
     assert result == "success"
     assert gh.asked == [1, 2, 1, 2]
+
+
+@pytest.mark.parametrize("last", [{"total_count": 100, "check_runs": []}, {"check_runs": []}])
+def test_a_later_page_cannot_lower_the_total_an_earlier_page_stated(last):
+    gh = lambda: Paged(PASSING, total=101, pages={2: last})  # noqa: E731
+    assert green(gh()) is False
+    assert wait(gh()) == "pending"
+
+
+def test_a_full_page_that_reaches_the_total_ends_the_list():
+    gh = Paged(PASSING, pages={2: None})
+    assert green(gh) is True and wait(gh) == "success"
+    assert set(gh.asked) == {1}
+
+
+def test_a_list_that_fills_every_allowed_page_is_complete():
+    gh = Paged([check(n) for n in range(1, 2001)])
+    assert len(caliber.all_check_runs(gh, SHA)) == 2000
+    assert gh.asked == list(range(1, 21))
+    assert caliber.all_check_runs(Paged([check(n) for n in range(1, 2002)]), SHA) is None
