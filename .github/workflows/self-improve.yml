@@ -1,0 +1,80 @@
+name: self-improve
+
+# The self-improvement loop (docs/rsi.md). OFF until the repository variable
+# LEDGERSLAB_SELF_IMPROVE is "on" (RSI-7): with it unset the job is skipped and
+# nothing is read, spent or written.
+#
+# Once a week the agents propose one change to their own definition (agents/).
+# It is scored against the current version on the held-out benchmark, and only a
+# win opens a pull request, which a person merges. The job starts every day, for
+# free, and does nothing until a week has passed since the last cycle.
+#
+# Stop: LEDGERSLAB_SELF_IMPROVE off, LEDGERSLAB_STOP=true, or a team:stop issue.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ledgerslab-self-improve
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    if: vars.LEDGERSLAB_SELF_IMPROVE == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    environment: ledgerslab-paid-dispatch
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0            # the benchmark's pins name the commits they were frozen at
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt
+      - name: Prepare reviewed test dependencies
+        id: test-image
+        run: |
+          context="$RUNNER_TEMP/test-image-context"
+          mkdir -p "$context/wheels"
+          python -m pip download --require-hashes --only-binary=:all: -r .github/pilot-requirements.txt -d "$context/wheels"
+          cp .github/pilot-requirements.txt "$context/requirements.txt"
+          docker build --network=none --iidfile "$RUNNER_TEMP/test-image" -f - "$context" <<'EOF'
+          FROM python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
+          COPY requirements.txt /tmp/requirements.txt
+          COPY wheels /tmp/wheels/
+          RUN python -m pip install --require-hashes --no-index --find-links=/tmp/wheels -r /tmp/requirements.txt
+          EOF
+          printf 'id=%s\n' "$(cat "$RUNNER_TEMP/test-image")" >> "$GITHUB_OUTPUT"
+      - name: Run one cycle
+        env:
+          LEDGERSLAB_SELF_IMPROVE: ${{ vars.LEDGERSLAB_SELF_IMPROVE }}
+          LEDGERSLAB_TEST_IMAGE: ${{ steps.test-image.outputs.id }}
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
+          LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
+          LEDGERSLAB_PILOT_MODELS: ${{ vars.LEDGERSLAB_PILOT_MODELS }}
+          LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS: ${{ vars.LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS }}
+          LEDGERSLAB_PILOT_KEY_LABEL: ${{ vars.LEDGERSLAB_PILOT_KEY_LABEL }}
+          LEDGERSLAB_PILOT_APP_ID: ${{ vars.LEDGERSLAB_PILOT_APP_ID }}
+          LEDGERSLAB_PILOT_INSTALLATION_ID: ${{ vars.LEDGERSLAB_PILOT_INSTALLATION_ID }}
+          LEDGERSLAB_PILOT_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_PILOT_APP_PRIVATE_KEY }}
+          LEDGERSLAB_PILOT_HANDOVER_KEY: ${{ secrets.LEDGERSLAB_PILOT_HANDOVER_KEY }}
+          LEDGERSLAB_PILOT_OPENROUTER_KEY: ${{ secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY || secrets.OPENROUTER_API_KEY }}
+          LEDGERSLAB_CONTROL_ISSUE: ${{ vars.LEDGERSLAB_CONTROL_ISSUE }}
+          LEDGERSLAB_CONTROL_TRUSTED_IDS: ${{ vars.LEDGERSLAB_CONTROL_TRUSTED_IDS }}
+          LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
+          LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
+          LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+          LEDGERSLAB_PAID_CALLS: enabled
+        run: |
+          rc=0
+          python -m runtime --state "$RUNNER_TEMP/self-improve.db" rsi cycle --issue 265 > cycle.json || rc=$?
+          { echo "## Self-improvement cycle"; echo; echo '```json'; cat cycle.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
