@@ -54,6 +54,54 @@ def test_adapters_send_key_only_to_own_host_and_account_cost(cls, model, body, h
     assert KEY not in repr(p)
 
 
+@pytest.mark.parametrize("cls,model,ok,names", [
+    (OpenAIProvider, "gpt-6.2-sol", OPENAI_OK, ("prompt_tokens", "completion_tokens")),
+    (AnthropicProvider, "claude-opus-5-5", ANTHROPIC_OK, ("input_tokens", "output_tokens")),
+    (OpenRouterProvider, "google/gemini-3.6-flash", OPENAI_OK, ("prompt_tokens", "completion_tokens")),
+])
+@pytest.mark.parametrize("counts", [(-5000, -8000), (-5000, 2), (20, -8000), (20, 2.5), (True, 2), ("20", 2),
+                                    (2**63, 2), (20, 10**30)])
+def test_an_impossible_token_count_is_unknown_and_never_lowers_the_spend(cls, model, ok, names, counts):
+    b = budget()
+    estimate = b.reserve(cls.name, model, "syshi", 64, "t0").reserved_usd
+    before = b.spent()
+    done = cls(model, b, api_key=KEY, transport=FakeTransport(
+        body={**ok, "usage": dict(zip(names, counts))})).complete("sys", "hi", 64)
+    assert done.cost_usd == pytest.approx(estimate) and estimate > 0
+    assert b.spent() == pytest.approx(before + estimate)
+    assert done.measured is False
+    known = [n if type(n) is int and 0 <= n < 100 else None for n in counts]
+    assert [done.input_tokens, done.output_tokens] == known
+    row = b.store.db.execute("SELECT input_tokens, output_tokens FROM spend WHERE status='settled'").fetchone()
+    assert list(row) == known
+
+
+def test_the_usage_report_tells_an_unknown_count_from_zero():
+    b = budget()
+    b.settle(b.reserve("openai", "gpt-6.2-sol", "hello", 64, "t1"), -5, 0)
+    row, = b.usage_report()["models"]
+    assert row["input_tokens"] is None and row["output_tokens"] == 0
+    b.settle(b.reserve("openai", "gpt-6.2-sol", "hello", 64, "t2"), 7, 3)
+    row, = b.usage_report()["models"]
+    assert (row["input_tokens"], row["output_tokens"]) == (7, 3)
+
+
+@pytest.mark.parametrize("count", [2**63, -1, "9", {"n": 1}])
+def test_impossible_cached_and_reasoning_counts_do_not_break_settlement(count):
+    b = budget()
+    b.settle(b.reserve("openai", "gpt-6.2-sol", "hello", 64, "t1"), 5, 5, usage={
+        "prompt_tokens_details": {"cached_tokens": count},
+        "completion_tokens_details": {"reasoning_tokens": count}})
+    row = b.store.db.execute("SELECT cached_input_tokens, reasoning_output_tokens FROM invocations").fetchone()
+    assert list(row) == [None, None]
+
+
+def test_a_negative_count_given_straight_to_the_budget_is_unknown():
+    b = budget()
+    res = b.reserve("openai", "gpt-6.2-sol", "hello", 64, "t1")
+    assert b.settle(res, -5000, -8000) == pytest.approx(res.reserved_usd)
+
+
 def test_anthropic_request_shape():
     t = FakeTransport(body=ANTHROPIC_OK)
     AnthropicProvider("claude-opus-5-5", budget(), api_key=KEY, transport=t).complete(

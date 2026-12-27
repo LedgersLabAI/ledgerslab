@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
 from .workspace import HUMAN_REVIEWED, needs_human_review
-from .control import FUNCTION_OF_STAGE, ControlBlocked, project_of
+from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
 from .github_app import AppAuthError
 from . import redteam
@@ -85,6 +86,7 @@ class PilotRunner(TaskRunner):
     rounds: int = 1
     attacks: list = []  # red-team tests that broke earlier versions (signed)
     memory = None             # collective memory (autonomous mode)
+    context_changes: list = []  # what moved since the task was planned (#192)
     history: list = []        # signed rejections of this task so far
     sleep = staticmethod(time.sleep)
     revision_branch: str | None = None
@@ -196,6 +198,9 @@ class PilotRunner(TaskRunner):
         if self.earlier_failures and mode == "build":
             # Runtime codes from the signed journal, never model text.
             brief += "\n\n" + fill(briefs["earlier_builders"], reasons=self.earlier_failures)
+        if self.context_changes:
+            from .context import brief as context_brief
+            brief += "\n\n" + model_text(context_brief(self.context_changes))
         if (ws.root / BIBLE).is_file():
             brief += "\n\n" + fill(briefs["strategic_reference"], bible=BIBLE)
         return brief
@@ -207,6 +212,17 @@ class PilotRunner(TaskRunner):
                 or not getattr(self, "mission_live", lambda: True)()
                 or (job and not self.store.owns_lease(job.key, job.peer_id, job.fence))):
             raise AppAuthError("pilot task stopped, held or lease expired")
+
+    def check_admin_stop(self, task):
+        """Refuse when an administrator's stop is on, read again now and never from
+        a cache. Unreadable controls refuse. A change to ``LEDGERSLAB_STOP`` reaches
+        only runs queued after it, never one already queued or running."""
+        if os.environ.get("LEDGERSLAB_STOP", "").strip().lower() in ("1", "true", "yes", "on"):
+            raise ControlBlocked("LEDGERSLAB_STOP is set")
+        gate = gate_from_env()
+        reason = gate and gate.execution_block(project_of(f"{self.gh.repo}#{task.issue}", gate.repos))
+        if reason:
+            raise ControlBlocked(reason)
 
     def _run_stage(self, provider, task, job):
         if job.stage == REDTEAM and self.attacks:
@@ -402,7 +418,8 @@ class PilotRunner(TaskRunner):
         """Squash-merge the exact verified head into staging, close the issue,
         and keep one staging-to-main promotion PR open for a human."""
         number = task.pr["number"]
-        self.check_live(task)
+        self.check_admin_stop(task)
+        self.check_live(task)      # last: nothing slow stands between it and the merge
         self.gh.write("PUT", f"/pulls/{number}/merge", {
             "sha": head, "merge_method": "squash", "commit_title": f"{task.title[:200]} (#{number})"})
         rounds = (" It won a competition against another vendor's build; its later reviews "
@@ -883,6 +900,18 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             task_usd = min(task_usd, float(mission_cap_usd))
         out["task_budget_usd"] = task_usd
 
+    context_log = None
+    if autonomous and runner.staging and not mission:
+        from .context import ContextError, ContextLog, refresh
+        context_log = ContextLog(gh, number, login, secret)
+
+    def refresh_context():
+        """Before anything is paid for: compare the task's context with the
+        repository as it is now (#192). A failure raises, with no attempt used."""
+        if context_log is not None:
+            runner.context_changes = refresh(gh, context_log, approved_issue(gh, number, digest, authors),
+                                             branch_head(gh, project.base_branch), task.branch)
+
     for _ in range(4 * MAX_ROUNDS):
         records = runner.journal.read()
         handoff = Handover(records)
@@ -898,6 +927,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             # Two vendors build separately; only the scored winner enters the cycle.
             if not providers:
                 providers = _team(load_providers, runner, task, number)
+            refresh_context()
             out.update(compete.run(gh, runner, store, project, task, key, providers, task_usd,
                                    runner.journal))
             if "paused_by_control" in out:
@@ -1070,8 +1100,13 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                 if held:
                     out["held_for_approval"] = held
                 elif out["ready_for_human_approver"] and runner.staging:
-                    runner.merge_to_staging(task, handoff.head)
-                    out["merged_to_staging"] = True
+                    try:
+                        runner.merge_to_staging(task, handoff.head)
+                    except ControlBlocked as exc:
+                        # Still verified: it merges in a later run, once the stop is cleared.
+                        out["paused_by_control"] = exc.reason
+                    else:
+                        out["merged_to_staging"] = True
                 elif out["ready_for_human_approver"]:
                     runner.handoff_to_human(task, handoff.head)
                 elif runner.staging and gate["checks"]["mergeable"] is False:
@@ -1149,6 +1184,11 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             out["task_spent_usd"] = round(handoff.charged_usd, 4)
             _limit_task(getattr(provider, "budget", None), key, task_usd, handoff.charged_usd,
                         handoff.stage)
+        refresh_context()
+        if context_log is not None and branch_head(gh, task.branch) != handoff.head:
+            # Someone pushed while this stage was being prepared.
+            raise ContextError("the task's branch moved before the stage started; "
+                               "human recovery required before retry")
         runner.intent = handoff.next_intent(peer.vendor, peer.id)
         claim = store.claim(peer.id, peer.vendor, {key: 0})
         if claim is None:

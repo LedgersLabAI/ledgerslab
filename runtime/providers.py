@@ -6,6 +6,7 @@ inject a fake ``Transport`` so no network or paid call is made.
 """
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import math
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .budget import Budget, BudgetRefused
+from .budget import Budget, BudgetRefused, token_count
 from .telemetry import numeric_usage
 
 log = logging.getLogger("ledgerslab.providers")
@@ -153,11 +154,15 @@ class Provider:
         """Underlying model vendor, which is what independence is judged on."""
         return self.name
 
+    def _encode(self, body: bytes) -> bytes:
+        """The request body as it goes on the wire."""
+        return body
+
     def _post(self, path: str, headers: dict, payload: dict) -> dict:
         url = self._url(path)
         if urlsplit(url).netloc != self.host:
             raise ProviderError("refusing to send credentials to an unexpected host")
-        data = json.dumps(payload).encode()
+        data = self._encode(json.dumps(payload).encode())
         for delay in (*RETRY_DELAYS, None):
             try:
                 status, body = self.transport("POST", url, headers, data, self.timeout)
@@ -217,6 +222,7 @@ class Provider:
                 exact_model = model
             usage = numeric_usage(data.get("usage"))
             text, tin, tout = self._parse(data)
+            tin, tout = token_count(tin), token_count(tout)
             truncated = self._truncated(data)
         except BaseException as exc:
             # Only an explicit pre-send failure can release the weekly hold.
@@ -349,12 +355,15 @@ class AJLayerProvider(Provider):
 
     def __init__(self, base_url: str, budget: Budget, tier: str = "standard",
                  data_class: str = "personal", purpose: str = "quadrahelm",
-                 pin: str | None = None, model_pin: str | None = None, **kw):
+                 pin: str | None = None, model_pin: str | None = None,
+                 encoded: bool = False, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
         from the author holds whatever the Layer would have chosen.
-        ``model_pin``: one exact model of that vendor, when wanted."""
+        ``model_pin``: one exact model of that vendor, when wanted.
+        ``encoded``: send the body base64-encoded, for requests that carry
+        source code (the Layer must be new enough to accept it)."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -363,7 +372,7 @@ class AJLayerProvider(Provider):
         if model_pin is not None and (pin is None
                                       or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}", model_pin)):
             raise ValueError("a model pin needs a vendor pin and a plain model ID")
-        self.pin, self.model_pin = pin, model_pin
+        self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
             raise ValueError("AJ_LLM_LAYER_URL must be an https:// address")
@@ -414,15 +423,20 @@ class AJLayerProvider(Provider):
             payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
                 payload["model"] = self.model_pin
-        return self._post("/v1/complete",
-                          {"Authorization": f"Bearer {self._key}",
-                           "Content-Type": "application/json"}, payload)
+        headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
+        if self.encoded:
+            headers["X-AJ-Body-Encoding"] = "base64"
+        return self._post("/v1/complete", headers, payload)
+
+    def _encode(self, body):
+        # The edge in front of the Layer refuses bodies that hold SQL or shell
+        # text as if they were attacks, and a code review often does.
+        return base64.b64encode(body) if self.encoded else body
 
     def _parse(self, data):
         usage = data.get("usage") or {}
         # A count that isn't a whole number of 0 or more is unknown, not zero (QA on #247, R6-F1).
-        tin, tout = (n if type(n) is int and n >= 0 else None
-                     for n in (usage.get("input_tokens"), usage.get("output_tokens")))
+        tin, tout = token_count(usage.get("input_tokens")), token_count(usage.get("output_tokens"))
         self._last.cost = _plausible_cost(data.get("cost_usd"), tin, tout)
         if self._last.cost is None and tin == 0 and tout == 0:
             tin = tout = None        # no believable cost and no usage: nothing to price, so unknown
