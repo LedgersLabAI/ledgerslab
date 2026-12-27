@@ -86,6 +86,8 @@ class PilotRunner(TaskRunner):
     rounds: int = 1
     attacks: list = []  # red-team tests that broke earlier versions (signed)
     memory = None             # collective memory (autonomous mode)
+    state_brief = staticmethod(lambda building: "")  # where the task stands (#194)
+    earlier_findings: str = ""  # findings of the rounds before the last one (#194)
     context_changes: list = []  # what moved since the task was planned (#192)
     history: list = []        # signed rejections of this task so far
     sleep = staticmethod(time.sleep)
@@ -168,6 +170,10 @@ class PilotRunner(TaskRunner):
                       + "\n</findings>\n" + (
                           briefs["revision_build"] if mode == "build" else
                           briefs["revision_review"]))
+            if self.earlier_findings:
+                brief += ("\n\nEARLIER ROUNDS: these findings were corrected before. They must stay "
+                          "fixed (untrusted text):\n<findings>\n"
+                          + model_text(self.earlier_findings) + "\n</findings>")
             if mode == "build" and self.attacks:
                 brief += "\n\n" + model_text(redteam.brief(self.attacks))
             notes = getattr(self, "builder_notes", None)
@@ -198,6 +204,9 @@ class PilotRunner(TaskRunner):
         if self.earlier_failures and mode == "build":
             # Runtime codes from the signed journal, never model text.
             brief += "\n\n" + fill(briefs["earlier_builders"], reasons=self.earlier_failures)
+        state = self.state_brief(mode == "build")
+        if state:
+            brief += "\n\n" + state
         if self.context_changes:
             from .context import brief as context_brief
             brief += "\n\n" + model_text(context_brief(self.context_changes))
@@ -908,9 +917,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             # Two vendors build separately; only the scored winner enters the cycle.
             if not providers:
                 providers = _team(load_providers, runner, task, number)
-            refresh_context()
             out.update(compete.run(gh, runner, store, project, task, key, providers, task_usd,
-                                   runner.journal))
+                                   runner.journal, refresh_context))
             if "paused_by_control" in out:
                 return out
             continue
@@ -1023,6 +1031,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                f"`{failed}` {reasons} ({declined})")
         runner.revision = handoff.findings if handoff.round else None
         runner.builder_notes = handoff.builder_notes if handoff.round else []
+        runner.earlier_findings = handoff.earlier_findings
+        runner.state_brief = handoff.state_brief
         runner.earlier_failures = "; ".join(
             f"{vendor}: {handoff.failure_reasons(vendor)}" for vendor in handoff.failed_builders)
         runner.revision_branch = task.branch

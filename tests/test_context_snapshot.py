@@ -20,7 +20,7 @@ class FakeGitHub:
         self.repo, self.base = repo, f"/repos/{repo}"
         self.files = files if files is not None else {
             "AGENTS.md": BLOB, "runtime/ledger.py": "c" * 40, "tests/test_ledger.py": "d" * 40}
-        self.truncated, self.comments, self.prs = truncated, [], {}
+        self.truncated, self.comments, self.prs, self.forks = truncated, [], {}, {}
 
     def get(self, path):
         if "/git/trees/" in path:
@@ -29,7 +29,7 @@ class FakeGitHub:
                 *({"path": p, "type": "blob", "sha": s} for p, s in self.files.items())]}
         page = int(path.rsplit("page=", 1)[1])
         if "/pulls?" in path:
-            return [{"number": n, "head": {"ref": f"b{n}"}} for n in self.prs][(page - 1) * 100:page * 100]
+            return [{"number": n, "head": {"ref": f"b{n}", "repo": {"full_name": self.forks.get(n, self.repo)}}} for n in self.prs][(page - 1) * 100:page * 100]
         if "/files?" in path:
             return [{"filename": f} for f in self.prs[int(path.split("/")[-2])]]
         return self.comments[(page - 1) * 100:page * 100]
@@ -200,6 +200,12 @@ def test_the_tasks_own_pull_request_is_not_an_overlap_and_later_pages_count():
     gh.prs = {n: ["README.md"] for n in range(100, 230)}
     gh.prs[229] = gh.prs[150] = ["runtime/new.py"]
     assert capture(gh, issue(), BASE, "b150").overlaps == [229]
+
+
+def test_a_forks_branch_with_the_same_name_is_not_the_tasks_own():
+    gh = FakeGitHub()
+    gh.prs, gh.forks = {9: ["runtime/new.py"]}, {9: "someone/books"}
+    assert capture(gh, issue(), BASE, "b9").overlaps == [9]
 
 
 @pytest.mark.parametrize("path", ["../secrets.py", "runtime/../../x.py", "/etc/passwd", 5])

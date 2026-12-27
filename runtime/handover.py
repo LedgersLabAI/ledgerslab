@@ -264,6 +264,7 @@ class Handover:
         self.round = 0
         self.findings: str | None = None  # None: first round, no review yet
         self.history: list[dict] = []  # rejections: stage, vendor, findings
+        self.passes: list[dict] = []  # every signed pass: round, stage, vendor, head
         self.builder_notes: list[str] = []  # the latest build's signed working notes
         # Unfinished work of a failed build attempt, saved by the runtime on a
         # separate branch: {"sha", "base", "vendor", "notes"}. Only the same
@@ -411,6 +412,8 @@ class Handover:
                 if stage == REDTEAM and result != self.head:
                     raise AppAuthError("pilot red team changed the head")
                 self.head = result
+                self.passes.append({"round": self.round, "stage": stage,
+                                    "vendor": event["vendor"], "head": result})
                 if stage == REDTEAM:
                     # Not a touch: the red team writes nothing into the change,
                     # so its vendor may still verify. It may never have authored.
@@ -430,6 +433,30 @@ class Handover:
                     self.stage = REDTEAM  # never to CI without a red team at this head
             else:
                 raise AppAuthError("pilot journal contains an unexpected event")
+
+    @property
+    def earlier_findings(self) -> str:
+        """The findings of every round before the last one, which ``findings``
+        leaves out. Empty when ``findings`` already holds the whole history."""
+        if len(self.history) < 2 or self.findings == consolidated(self.history):
+            return ""
+        return consolidated(self.history[:-1])
+
+    def state_brief(self, building: bool) -> str:
+        """Where the task stands, for the next agent, from signed records only.
+        A pass counts only at the commit it was signed for. A reviewer is told
+        the commit and round alone: who passed it before must not sway them."""
+        if self.head is None or self.fresh_start:
+            return ""
+        lines = [f"- current commit: {self.head}",
+                 f"- round {self.round + 1} of at most {self.round_limit}"]
+        if building:
+            for item in self.passes:
+                step = "build" if item["stage"] == READY else STAGE_WORDS[item["stage"]]
+                counts = ("passed at the current commit" if item["head"] == self.head
+                          else f"passed at {item['head'][:12]}, an earlier commit, so it no longer counts")
+                lines.append(f"- round {item['round'] + 1}, {step}: {counts}")
+        return "WHERE THIS TASK STANDS (the runtime's signed record):\n" + "\n".join(lines)
 
     @property
     def charged_usd(self) -> float:
@@ -457,6 +484,8 @@ class Handover:
         self.competition = event
         self._builder = event["vendor"]
         self.head = event["result"]
+        self.passes.append({"round": self.round, "stage": READY,
+                            "vendor": event["vendor"], "head": self.head})
         self.touches.append((event["peer"], event["vendor"], READY))
         self.builders.add(event["vendor"])  # the winner wrote this head: never its reviewer
         self.stage = STAGES[STAGES.index(READY) + 1]
