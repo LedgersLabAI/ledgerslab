@@ -54,6 +54,29 @@ def test_adapters_send_key_only_to_own_host_and_account_cost(cls, model, body, h
     assert KEY not in repr(p)
 
 
+@pytest.mark.parametrize("cls,model,ok,names", [
+    (OpenAIProvider, "gpt-6.2-sol", OPENAI_OK, ("prompt_tokens", "completion_tokens")),
+    (AnthropicProvider, "claude-opus-5-5", ANTHROPIC_OK, ("input_tokens", "output_tokens")),
+    (OpenRouterProvider, "google/gemini-3.6-flash", OPENAI_OK, ("prompt_tokens", "completion_tokens")),
+])
+@pytest.mark.parametrize("counts", [(-5000, -8000), (-5000, 2), (20, -8000), (20, 2.5), (True, 2), ("20", 2)])
+def test_an_impossible_token_count_is_unknown_and_never_lowers_the_spend(cls, model, ok, names, counts):
+    b = budget()
+    estimate = b.reserve(cls.name, model, "syshi", 64, "t0").reserved_usd
+    before = b.spent()
+    done = cls(model, b, api_key=KEY, transport=FakeTransport(
+        body={**ok, "usage": dict(zip(names, counts))})).complete("sys", "hi", 64)
+    assert done.cost_usd == pytest.approx(estimate) and estimate > 0
+    assert b.spent() == pytest.approx(before + estimate)
+    assert done.measured is False
+
+
+def test_a_negative_count_given_straight_to_the_budget_is_unknown():
+    b = budget()
+    res = b.reserve("openai", "gpt-6.2-sol", "hello", 64, "t1")
+    assert b.settle(res, -5000, -8000) == pytest.approx(res.reserved_usd)
+
+
 def test_anthropic_request_shape():
     t = FakeTransport(body=ANTHROPIC_OK)
     AnthropicProvider("claude-opus-5-5", budget(), api_key=KEY, transport=t).complete(

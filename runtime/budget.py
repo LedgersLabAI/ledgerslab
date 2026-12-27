@@ -139,6 +139,12 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / 3) + 32
 
 
+def token_count(value) -> int | None:
+    """A count a service reported, or None (unknown, never zero) when it is not
+    a whole number of 0 or more. A negative one would lower the recorded spend."""
+    return value if type(value) is int and value >= 0 else None
+
+
 def cost(prices: tuple[float, float], input_tokens: int, output_tokens: int) -> float:
     return (input_tokens * prices[0] + output_tokens * prices[1]) / 1_000_000
 
@@ -282,6 +288,7 @@ class Budget:
         """Record usage and estimated cost. A cost the service itself reported
         (``actual_usd``) wins; otherwise missing usage is charged at the
         reservation estimate (or left unpriced)."""
+        input_tokens, output_tokens = token_count(input_tokens), token_count(output_tokens)
         prices = self.price(res.provider, res.model)
         if actual_usd is not None:
             # The service's own figure: a success, or a reply that was billed and
