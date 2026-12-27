@@ -85,6 +85,7 @@ class PilotRunner(TaskRunner):
     rounds: int = 1
     attacks: list = []  # red-team tests that broke earlier versions (signed)
     memory = None             # collective memory (autonomous mode)
+    context_changes: list = []  # what moved since the task was planned (#192)
     history: list = []        # signed rejections of this task so far
     sleep = staticmethod(time.sleep)
     revision_branch: str | None = None
@@ -196,6 +197,9 @@ class PilotRunner(TaskRunner):
         if self.earlier_failures and mode == "build":
             # Runtime codes from the signed journal, never model text.
             brief += "\n\n" + fill(briefs["earlier_builders"], reasons=self.earlier_failures)
+        if self.context_changes:
+            from .context import brief as context_brief
+            brief += "\n\n" + model_text(context_brief(self.context_changes))
         if (ws.root / BIBLE).is_file():
             brief += "\n\n" + fill(briefs["strategic_reference"], bible=BIBLE)
         return brief
@@ -864,6 +868,18 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             task_usd = min(task_usd, float(mission_cap_usd))
         out["task_budget_usd"] = task_usd
 
+    context_log = None
+    if autonomous and runner.staging and not mission:
+        from .context import ContextError, ContextLog, refresh
+        context_log = ContextLog(gh, number, login, secret)
+
+    def refresh_context():
+        """Before anything is paid for: compare the task's context with the
+        repository as it is now (#192). A failure raises, with no attempt used."""
+        if context_log is not None:
+            runner.context_changes = refresh(gh, context_log, approved_issue(gh, number, digest, authors),
+                                             branch_head(gh, project.base_branch), task.branch)
+
     for _ in range(4 * MAX_ROUNDS):
         records = runner.journal.read()
         handoff = Handover(records)
@@ -879,6 +895,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             # Two vendors build separately; only the scored winner enters the cycle.
             if not providers:
                 providers = _team(load_providers, runner, task, number)
+            refresh_context()
             out.update(compete.run(gh, runner, store, project, task, key, providers, task_usd,
                                    runner.journal))
             if "paused_by_control" in out:
@@ -1129,6 +1146,11 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             out["task_spent_usd"] = round(handoff.charged_usd, 4)
             _limit_task(getattr(provider, "budget", None), key, task_usd, handoff.charged_usd,
                         handoff.stage)
+        refresh_context()
+        if context_log is not None and branch_head(gh, task.branch) != handoff.head:
+            # Someone pushed while this stage was being prepared.
+            raise ContextError("the task's branch moved before the stage started; "
+                               "human recovery required before retry")
         runner.intent = handoff.next_intent(peer.vendor, peer.id)
         claim = store.claim(peer.id, peer.vendor, {key: 0})
         if claim is None:

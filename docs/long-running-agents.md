@@ -46,10 +46,14 @@ it comes from. Part 2 sets out proposals.
 - **The context snapshot** (`runtime/context.py`, #191). A signed comment on
   the task's issue records what the task was planned against: the base commit,
   the issue's digest, the version of the repository's rules, the revisions of
-  the files and tests it names, and the issues it refers to.
+  the files and tests it names, the issues it refers to, and the other open
+  pull requests that change the same files.
   - It holds digests, ids and paths only, never the issue's words or code.
   - A signed snapshot with a missing field, or from another project, is refused.
-  - No stage reads it yet. Checking it before each stage is #192.
+  - Before every paid stage of Ledger's Lab's own tasks it is compared with
+    the repository as it is now (#192). The agent is told what changed since the
+    task was planned. If the comparison fails, nothing is paid for and no
+    attempt is used. Missions do not have this check yet.
 - **Spend.** Each record carries its cost (`usd`) and an `econ` block of
   calls, tokens, exact models, steps and unreadable replies
   (`stage_numbers` in `runtime/live_pilot.py`). Budgets are therefore checked

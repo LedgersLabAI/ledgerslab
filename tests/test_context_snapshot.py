@@ -4,7 +4,7 @@ from dataclasses import asdict
 
 import pytest
 
-from runtime.context import ContextError, ContextLog, capture, parse
+from runtime.context import ContextError, ContextLog, brief, capture, parse, refresh
 from runtime.handover import canonical
 
 SECRET = b"s" * 32
@@ -19,7 +19,7 @@ class FakeGitHub:
         self.repo, self.base = repo, f"/repos/{repo}"
         self.files = files if files is not None else {
             "AGENTS.md": BLOB, "runtime/ledger.py": "c" * 40, "tests/test_ledger.py": "d" * 40}
-        self.truncated, self.comments = truncated, []
+        self.truncated, self.comments, self.prs = truncated, [], {}
 
     def get(self, path):
         if "/git/trees/" in path:
@@ -27,6 +27,10 @@ class FakeGitHub:
                 {"path": "runtime", "type": "tree", "sha": BLOB},
                 *({"path": p, "type": "blob", "sha": s} for p, s in self.files.items())]}
         page = int(path.rsplit("page=", 1)[1])
+        if "/pulls?" in path:
+            return [{"number": n, "head": {"ref": f"b{n}"}} for n in self.prs][(page - 1) * 100:page * 100]
+        if "/files?" in path:
+            return [{"filename": f} for f in self.prs[int(path.split("/")[-2])]]
         return self.comments[(page - 1) * 100:page * 100]
 
     def write(self, method, path, body):
@@ -85,7 +89,7 @@ def test_a_removed_rule_file_changes_the_policy_version():
 
 
 @pytest.mark.parametrize("field", ["version", "repo", "issue", "base", "issue_digest",
-                                   "policy_version", "files", "tests", "decisions"])
+                                   "policy_version", "files", "tests", "decisions", "overlaps"])
 def test_a_signed_snapshot_with_a_missing_field_is_refused(field):
     gh = FakeGitHub()
     good = asdict(capture(gh, issue(), BASE))
@@ -159,3 +163,39 @@ def test_too_many_references_are_refused():
 def test_a_short_secret_is_refused():
     with pytest.raises(ValueError):
         ContextLog(FakeGitHub(), 7, LOGIN, b"short")
+
+
+# -- refresh before each stage (#192) ------------------------------------------
+
+def test_refresh_reports_everything_that_moved_since_the_task_was_planned():
+    gh = FakeGitHub()
+    log = ContextLog(gh, 7, LOGIN, SECRET)
+    assert refresh(gh, log, issue(), BASE, "own") == []
+    gh.files["runtime/ledger.py"] = "e" * 40
+    gh.files["AGENTS.md"] = "f" * 40
+    gh.prs = {31: ["runtime/ledger.py"], 32: ["README.md"]}
+    moved = refresh(gh, log, issue(), "1" * 40, "own")
+    assert moved == ["the repository's rules changed: read AGENTS.md again",
+                     f"the base branch moved from {BASE[:12]} to {'1' * 12}",
+                     "runtime/ledger.py changed on the base branch",
+                     "open pull request #31 now changes the same files"]
+    # An agent that joins later hears the same, from a restarted runtime.
+    assert refresh(gh, ContextLog(gh, 7, LOGIN, SECRET), issue(), "1" * 40, "own") == moved
+    assert len(gh.comments) == 2  # nothing new to sign the second time
+    assert all(line in brief(moved) for line in moved) and brief([]) == ""
+
+
+def test_a_stale_snapshot_never_stands_in_for_a_failed_read():
+    gh = FakeGitHub()
+    log = ContextLog(gh, 7, LOGIN, SECRET)
+    refresh(gh, log, issue(), BASE)
+    gh.truncated = True
+    with pytest.raises(ContextError):
+        refresh(gh, log, issue(), BASE)
+
+
+def test_the_tasks_own_pull_request_is_not_an_overlap_and_later_pages_count():
+    gh = FakeGitHub()
+    gh.prs = {n: ["README.md"] for n in range(100, 230)}
+    gh.prs[229] = gh.prs[150] = ["runtime/new.py"]
+    assert capture(gh, issue(), BASE, "b150").overlaps == [229]
