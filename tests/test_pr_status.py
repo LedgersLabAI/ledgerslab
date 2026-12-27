@@ -1351,7 +1351,9 @@ def test_279_the_free_status_job_needs_no_test_image(monkeypatch, capsys):
     import json
     from runtime import __main__ as cli
     from runtime.projects import dispatch_project
-    assert "LEDGERSLAB_TEST_IMAGE" not in workflow_jobs()[1]["qa-pending"]
+    # Both are text, so this covers env at the workflow, job and step.
+    workflow, jobs = workflow_jobs()
+    assert "LEDGERSLAB_TEST_IMAGE" not in workflow + jobs["qa-pending"]
     # The last four are set by the command itself: listed so that they are restored.
     for name in ("LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS", "LEDGERSLAB_STOP", "LEDGERSLAB_QA_STATUS",
                  "LEDGERSLAB_BUDGET", "LEDGERSLAB_PILOT_MODELS", "LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS",
@@ -1376,4 +1378,6 @@ def test_279_the_free_status_job_needs_no_test_image(monkeypatch, capsys):
     with pytest.raises(ValueError, match="needs a test image"):
         dispatch_project("ledgerslab")
     monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    capsys.readouterr()
     assert cli.main(["--state", ":memory:", "qa"]) == 2
+    assert "needs a test image" in capsys.readouterr().out
