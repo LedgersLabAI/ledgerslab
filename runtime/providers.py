@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlsplit
 
-from .budget import Budget, BudgetRefused
+from .budget import Budget, BudgetRefused, token_count
 from .telemetry import numeric_usage
 
 log = logging.getLogger("ledgerslab.providers")
@@ -222,6 +222,7 @@ class Provider:
                 exact_model = model
             usage = numeric_usage(data.get("usage"))
             text, tin, tout = self._parse(data)
+            tin, tout = token_count(tin), token_count(tout)
             truncated = self._truncated(data)
         except BaseException as exc:
             # Only an explicit pre-send failure can release the weekly hold.
@@ -435,8 +436,7 @@ class AJLayerProvider(Provider):
     def _parse(self, data):
         usage = data.get("usage") or {}
         # A count that isn't a whole number of 0 or more is unknown, not zero (QA on #247, R6-F1).
-        tin, tout = (n if type(n) is int and n >= 0 else None
-                     for n in (usage.get("input_tokens"), usage.get("output_tokens")))
+        tin, tout = token_count(usage.get("input_tokens")), token_count(usage.get("output_tokens"))
         self._last.cost = _plausible_cost(data.get("cost_usd"), tin, tout)
         if self._last.cost is None and tin == 0 and tout == 0:
             tin = tout = None        # no believable cost and no usage: nothing to price, so unknown

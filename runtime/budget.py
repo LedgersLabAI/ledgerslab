@@ -139,6 +139,18 @@ def estimate_tokens(text: str) -> int:
     return math.ceil(len(text) / 3) + 32
 
 
+# No single call comes near this. It also keeps every count, and a sum of them,
+# inside what the ledger can store.
+MAX_CALL_TOKENS = 1_000_000_000
+
+
+def token_count(value) -> int | None:
+    """A count a service reported, or None (unknown, never zero) when it is not
+    a whole number from 0 to ``MAX_CALL_TOKENS``. A negative one would lower the
+    recorded spend, and an enormous one could not be recorded at all."""
+    return value if type(value) is int and 0 <= value <= MAX_CALL_TOKENS else None
+
+
 def cost(prices: tuple[float, float], input_tokens: int, output_tokens: int) -> float:
     return (input_tokens * prices[0] + output_tokens * prices[1]) / 1_000_000
 
@@ -282,6 +294,7 @@ class Budget:
         """Record usage and estimated cost. A cost the service itself reported
         (``actual_usd``) wins; otherwise missing usage is charged at the
         reservation estimate (or left unpriced)."""
+        input_tokens, output_tokens = token_count(input_tokens), token_count(output_tokens)
         prices = self.price(res.provider, res.model)
         if actual_usd is not None:
             # The service's own figure: a success, or a reply that was billed and
@@ -312,7 +325,8 @@ class Budget:
         reasoning = usage.get("completion_tokens_details", {})
         cached = cached.get("cached_tokens") if isinstance(cached, dict) else None
         reasoning = reasoning.get("reasoning_tokens") if isinstance(reasoning, dict) else None
-        cached = usage.get("cache_read_input_tokens", cached)
+        cached = token_count(usage.get("cache_read_input_tokens", cached))
+        reasoning = token_count(reasoning)
 
         def fn(db):
             db.execute("UPDATE spend SET actual_usd=?, input_tokens=?, output_tokens=?,"
@@ -333,11 +347,12 @@ class Budget:
             "UPDATE spend SET actual_usd=0, status='released' WHERE id=?", (res.id,)))
 
     def usage_report(self) -> dict:
-        """Calls, tokens and estimated cost per provider/model, plus totals."""
+        """Calls, tokens and estimated cost per provider/model, plus totals.
+        A token total is None when no call reported a count, never zero."""
         with self.store._lock:
             rows = self.store.db.execute(
                 "SELECT provider, model, COUNT(*) AS calls,"
-                " COALESCE(SUM(input_tokens),0) AS tin, COALESCE(SUM(output_tokens),0) AS tout,"
+                " SUM(input_tokens) AS tin, SUM(output_tokens) AS tout,"
                 " SUM(CASE WHEN actual_usd IS NULL THEN 1 ELSE 0 END) AS unpriced,"
                 " COALESCE(SUM(actual_usd),0) AS usd, MIN(day) AS first, MAX(day) AS last"
                 " FROM spend WHERE status='settled' GROUP BY provider, model"
