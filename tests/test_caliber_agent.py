@@ -147,7 +147,8 @@ class FakeRepoAPI:
         return 404, b"{}"
 
     def _pr(self, p):
-        return {**p, "head": {"ref": p["head"]["ref"], "sha": self.sha(p["head"]["ref"])},
+        return {**p, "head": {"ref": p["head"]["ref"], "sha": self.sha(p["head"]["ref"]),
+                                  "repo": {"full_name": REPO}},
                 "mergeable": True}
 
 

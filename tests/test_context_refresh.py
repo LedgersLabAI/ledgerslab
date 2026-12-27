@@ -31,21 +31,31 @@ class Cycle:
         self.gh = writer(self.api)
         self.gh.merge_base = STAGING
         ensure_staging(self.gh, "ledger/core")
-        self.store, self.seen = Store(), []
+        self.store, self.seen, self.on_call = Store(), [], on_call
         self.providers = team(Budget(self.store, None, enabled=True, env={}))
         scripts = {"anthropic": [{"action": "write", "path": "docs/notes.md", "content": "X = 1\n"},
                                  TESTS, {"action": "finish", "summary": "Done"}],
                    "google": [TESTS, PASSED], "openai": [TESTS, PASSED]}
+        self.script(scripts)
+        monkeypatch.setattr(PilotRunner, "_test_command",
+                            lambda *_: f'{sys.executable} -B -c "open(\'docs/notes.md\').read()"')
+
+    def restart(self):
+        """A new process: nothing is left but what is on GitHub."""
+        self.store = Store()
+        budget = Budget(self.store, None, enabled=True, env={})
+        for provider in self.providers:
+            provider.budget = budget
+
+    def script(self, scripts):
         for provider in self.providers:
             inner = Scripted(provider.vendor, provider.vendor != "anthropic",
                              scripts[provider.vendor], self.seen)
 
             def transport(*args, inner=inner, vendor=provider.vendor, **kwargs):
-                on_call(vendor)
+                self.on_call(vendor)
                 return inner(*args, **kwargs)
             provider.transport = transport
-        monkeypatch.setattr(PilotRunner, "_test_command",
-                            lambda *_: f'{sys.executable} -B -c "open(\'docs/notes.md\').read()"')
 
     def run(self):
         return advance_pilot(self.gh, lambda *, workforce: self.providers, self.store, LOGIN,
@@ -140,9 +150,7 @@ def test_a_force_push_during_a_review_never_reaches_the_next_stage(remote, monke
             base = git("rev-parse", f"refs/heads/{STAGING}", cwd=cycle.api.bare)
             git("update-ref", "refs/heads/agent/issue-7", base, cwd=cycle.api.bare)
     cycle = Cycle(remote, monkeypatch, on_call)
-    try:
-        out = cycle.run()
-    except AppAuthError:
-        out = {}
-    assert not out.get("merged_to_staging")
+    out = cycle.run()
+    assert out["stage_failed"] == "review:1" and "merged_to_staging" not in out
+    assert [r["action"] for r in cycle.records()] == ["start", "passed", "start", "failed"]
     assert set(cycle.vendors()) == {"anthropic", pushed[0]}

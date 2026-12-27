@@ -102,6 +102,11 @@ def test_a_negative_count_given_straight_to_the_budget_is_unknown():
     assert b.settle(res, -5000, -8000) == pytest.approx(res.reserved_usd)
 
 
+def test_the_largest_count_a_call_may_report():
+    from runtime.budget import MAX_CALL_TOKENS, token_count
+    assert token_count(MAX_CALL_TOKENS) == MAX_CALL_TOKENS and token_count(MAX_CALL_TOKENS + 1) is None
+
+
 def test_anthropic_request_shape():
     t = FakeTransport(body=ANTHROPIC_OK)
     AnthropicProvider("claude-opus-5-5", budget(), api_key=KEY, transport=t).complete(
