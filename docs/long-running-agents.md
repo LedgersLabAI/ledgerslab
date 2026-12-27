@@ -43,6 +43,13 @@ it comes from. Part 2 sets out proposals.
   - A new job or worker process therefore continues at the recorded stage.
   - Work that is already signed is not redone, and attempts already counted
     stay counted (`MAX_ATTEMPTS = 3` per stage).
+- **The context snapshot** (`runtime/context.py`, #191). A signed comment on
+  the task's issue records what the task was planned against: the base commit,
+  the issue's digest, the version of the repository's rules, the revisions of
+  the files and tests it names, and the issues it refers to.
+  - It holds digests, ids and paths only, never the issue's words or code.
+  - A signed snapshot with a missing field, or from another project, is refused.
+  - No stage reads it yet. Checking it before each stage is #192.
 - **Spend.** Each record carries its cost (`usd`) and an `econ` block of
   calls, tokens, exact models, steps and unreadable replies
   (`stage_numbers` in `runtime/live_pilot.py`). Budgets are therefore checked
