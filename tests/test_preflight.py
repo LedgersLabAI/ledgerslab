@@ -268,3 +268,11 @@ def test_the_check_can_be_started_by_hand_without_starting_anything_else():
     paid = {k: v for k, v in _env(qa).items()
             if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS")}
     assert _env(code) == paid and len(paid) > 20
+
+
+def test_the_layer_model_is_checked_for_other_repositories_too(control_issue):
+    control_issue["models"] = []
+    env = dict(GOOD, **CONTROLS, LEDGERSLAB_QA_PROVIDER="openrouter", LEDGERSLAB_QA_MODELS="openai/gpt-6.2-sol")
+    found = preflight.problems(env)
+    for model in ("ajllm/standard", "openrouter/openai/gpt-6.2-sol"):
+        assert any(f"model {model} is not in" in p for p in found)

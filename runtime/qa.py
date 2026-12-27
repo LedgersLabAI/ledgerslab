@@ -1038,6 +1038,13 @@ def fixable(pr: dict, repo: str, trusted: set, protected: frozenset = frozenset(
             and branch not in {"main", "staging", *protected} and not pr.get("draft"))
 
 
+def may_fix(ctx: Context, pr: dict) -> bool:
+    """Whether QA may push to this pull request's branch now. Asked again before
+    every fix: the settings or the protected branches may have changed since the
+    review (independent review of #316)."""
+    return ctx.make_ws is not None and fixable(pr, ctx.gh.repo, ctx.trusted, ctx.protected)
+
+
 # -------------------------------------------------------------- the loop ---
 
 @dataclass
@@ -1048,6 +1055,7 @@ class Context:
     providers: list
     trusted: set
     make_ws: object = None        # (branch) -> Workspace, isolated, tests in the container
+    check_ws: object = None       # the same without push access, for checks only (default: make_ws)
     make_agent: object = None     # (provider, ws) -> Agent
     memory: object = None
     stopped: object = None        # () -> bool
@@ -1380,7 +1388,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _signoff(ctx, pr, done[-1], history)
     if done:
         last = done[-1]
-        if not last.get("fixable"):
+        if not last.get("fixable") or not may_fix(ctx, pr):
             return {"pr": n, "status": "changes requested"}
         tried = [f for f in fixes if f.get("from_head") == head]
         ok = [f for f in tried if f.get("ok")]
@@ -1436,10 +1444,10 @@ def step(ctx: Context, pr: dict) -> dict:
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
     mut = None
-    can_fix = fixable(pr, ctx.gh.repo, ctx.trusted, ctx.protected) and ctx.make_ws is not None
+    can_fix = may_fix(ctx, pr)
     if result.verdict == "pass":
         try:
-            mut = mutation(ctx.make_ws, pr, m)
+            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m)
         except Exception as exc:  # noqa: BLE001  the check could not run: said, never assumed
             mut = {"tests": [], "caught": None, "error": f"{type(exc).__name__} while preparing it"}
         if mut is not None and mut.get("error"):
@@ -1799,7 +1807,7 @@ def private_route(ctx: Context) -> None:
                       "one pinned vendor per reviewer, as private code")
     if ctx.memory is not None:
         raise QAError("a private repository shares no memory with Ledger's Lab")
-    if not ctx.private_fixes and (ctx.make_ws is not None or ctx.make_agent is not None):
+    if not ctx.private_fixes and any(t is not None for t in (ctx.make_ws, ctx.check_ws, ctx.make_agent)):
         raise QAError("a private repository is reviewed and commented on only, unless LEDGERSLAB_QA_FIXES names it")
 
 

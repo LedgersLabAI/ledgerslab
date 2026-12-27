@@ -108,9 +108,10 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
     slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     layer = []
-    if qa_mode(env) == "ajllm":
+    if qa_mode(env) == "ajllm" or (env.get("LEDGERSLAB_QA_REPOS") or "").strip():
+        # Other repositories always use the Layer, whatever Ledger's Lab uses.
         layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
-    else:
+    if qa_mode(env) != "ajllm":
         slugs += listed("LEDGERSLAB_QA_MODELS")
     return list(dict.fromkeys([f"openrouter/{m}" for m in slugs] + layer))
 
