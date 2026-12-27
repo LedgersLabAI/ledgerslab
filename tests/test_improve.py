@@ -23,9 +23,10 @@ class Hub:
 
     def __init__(self, checkout):
         self.agents = git(checkout, "rev-parse", "HEAD:agents")
-        self.comments, self.pulls, self.branches, self.labels = [], [], {}, {}
+        self.comments, self.pulls, self.branches, self.labels, self.reads = [], [], {}, {}, []
 
     def get(self, path):
+        self.reads.append(path)
         rel = path.removeprefix(self.base)
         if rel.startswith("/issues/265/comments"):
             return self.comments if rel.endswith("page=1") else []
@@ -149,7 +150,7 @@ def test_a_losing_proposal_is_recorded_and_the_next_proposer_is_told(world):
 @pytest.mark.rule("RSI-7")
 def test_the_loop_is_off_unless_switched_on(world):
     refused("RSI-7", world, env={})
-    assert not world.hub.comments and not world.models.asked
+    assert not world.hub.reads and not world.hub.comments and not world.models.asked
 
 
 def test_one_improvement_at_a_time_and_never_a_fourth_pull_request(world):
@@ -308,6 +309,22 @@ def test_the_command_refuses_off_and_outside_the_workflow(monkeypatch, capsys):
     monkeypatch.setenv(rsi.SWITCH, "on")
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     assert main(command) == 2 and "workflow on main" in capsys.readouterr().out
+
+
+@pytest.mark.rule("RSI-1")
+def test_agents_cannot_change_the_loop_itself():
+    from runtime.workspace import in_protected_zone, is_fixer_safeguard
+    for name in ("runtime/improve.py", "runtime/rollback.py", "tests/test_improve.py", "tests/test_rollback.py"):
+        assert in_protected_zone(name) and is_fixer_safeguard(name)
+
+
+def test_a_cycle_without_the_isolated_container_is_refused_first(monkeypatch, capsys):
+    from runtime.__main__ import main
+    for name, value in ((rsi.SWITCH, "on"), ("GITHUB_ACTIONS", "true"), ("GITHUB_REF", "refs/heads/main")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LEDGERSLAB_TEST_IMAGE", raising=False)
+    assert main(["--state", "x.db", "rsi", "cycle", "--issue", "265"]) == 2
+    assert "LEDGERSLAB_TEST_IMAGE" in capsys.readouterr().out
 
 
 def test_the_workflow_does_nothing_unless_switched_on():

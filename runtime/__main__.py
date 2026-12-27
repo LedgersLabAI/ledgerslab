@@ -1618,6 +1618,10 @@ def cmd_rsi_loop(args) -> int:
             raise ValueError("this runs only from the workflow on main")
         if paid and args.state == ":memory:":
             raise ValueError("a paid evaluation requires a filesystem ledger")
+        image = os.environ.get("LEDGERSLAB_TEST_IMAGE")
+        if paid and not image:
+            raise ValueError("model-written code runs only in the isolated test container: "
+                             "set LEDGERSLAB_TEST_IMAGE")
         if paid:
             bench.verify_freeze()      # held-out tasks, and the commits their pins name
             apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
@@ -1643,7 +1647,7 @@ def cmd_rsi_loop(args) -> int:
             budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
             out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
                                 push=improve.push_branch(), stopped=stopped,
-                                test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
+                                test_image=image)
     except improve.Skipped as exc:
         out = {"skipped": str(exc)}
     except rollback.NoRoom as exc:
