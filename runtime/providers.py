@@ -378,8 +378,8 @@ class AJLayerProvider(Provider):
             raise ValueError("AJ_LLM_LAYER_URL must be an https:// address")
         if tier not in self.TIERS:
             raise ValueError(f"tier must be one of {', '.join(self.TIERS)}")
-        if data_class not in ("personal", "non_personal"):
-            raise ValueError("data_class must be personal or non_personal")
+        if data_class not in ("personal", "non_personal", "code"):
+            raise ValueError("data_class must be personal, non_personal or code")
         try:
             port = parts.port
         except ValueError:

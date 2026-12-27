@@ -86,8 +86,6 @@ def _qa_app(env, out: list) -> None:
     from . import qa_repos
     if not (env.get("LEDGERSLAB_QA_REPOS") or "").strip():
         return
-    if qa_repos.provider_mode(env) != "ajllm":
-        out.append("qa-app: other repositories are reviewed only with LEDGERSLAB_QA_PROVIDER=ajllm")
     try:
         targets = qa_repos.parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
     except Exception as exc:  # noqa: BLE001
@@ -98,7 +96,8 @@ def _qa_app(env, out: list) -> None:
             out.append(f"qa-app: {name} is not set")
     def verify():
         app, installation = qa_repos.review_app(env)
-        qa_repos.verify_qa_installation(app, installation, targets)
+        fixes = qa_repos.parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets)
+        qa_repos.verify_qa_installation(app, installation, targets, fixes)
     _check(out, "qa-app", verify)
 
 
@@ -109,9 +108,10 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
     slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     layer = []
-    if qa_mode(env) == "ajllm":
+    if qa_mode(env) == "ajllm" or (env.get("LEDGERSLAB_QA_REPOS") or "").strip():
+        # Other repositories always use the Layer, whatever Ledger's Lab uses.
         layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
-    else:
+    if qa_mode(env) != "ajllm":
         slugs += listed("LEDGERSLAB_QA_MODELS")
     return list(dict.fromkeys([f"openrouter/{m}" for m in slugs] + layer))
 
@@ -156,14 +156,14 @@ def problems(env) -> list[str]:
     share = (resolved or {}).get("agents_weekly_usd")
     weekly = (resolved or {}).get("weekly_usd")
     repos = (env.get("LEDGERSLAB_QA_REPOS") or "").strip()
-    if resolved is not None and repos and qa_mode(env) == "ajllm":
+    if resolved is not None and repos:
         if weekly is None:
             out.append("settings: weekly_usd is not stated (LEDGERSLAB or LEDGERSLAB_PILOT_BUDGET)")
         if share is None:
             out.append("settings: QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB, "
                        "the agents' fixed share of the weekly budget")
     _check(out, "openrouter", lambda: _openrouter_key(env, out, share))
-    if qa_mode(env) == "ajllm":
+    if repos or qa_mode(env) == "ajllm":      # other repositories always use the Layer
         _layer(env, out)
     _qa_app(env, out)
     _check(out, "controls", lambda: _controls(env, out, (resolved or {}).get("models") or []))

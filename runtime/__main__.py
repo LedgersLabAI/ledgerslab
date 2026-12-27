@@ -1215,11 +1215,13 @@ def cmd_qa(args) -> int:
         report = qa.run(ctx, only=args.pr or None)
         others = {}
         if sweeps_other_repositories(args, os.environ):
-            # AJ's other repositories: review and comment only, through the AJ LLM Layer only.
-            others = qa_repos.run_others(
-                os.environ, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
-                stopped=lambda: _env_stop() or open_flag(gh, "team:stop"), gate=budget.control,
-                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)))
+            # AJ's other repositories, through the AJ LLM Layer only: review and comment,
+            # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
+            others = sweep_others(
+                os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
+                stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
+                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
+                max_steps=args.max_steps)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1254,7 +1256,32 @@ def qa_budget(state, policy):
     return Budget(Store(state), policy, prices={})
 
 
-def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None) -> float:
+def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict:
+    """The other repositories' pass. Ledger's Lab's own results stand whatever
+    happens here, so a budget that can't be set up is reported, not raised."""
+    from . import qa_repos
+    try:
+        if qa_repos.provider_mode(env) != "ajllm":
+            qa_repos.require_layer(env)
+            budget = private_qa_budget(env, state, policy, gh, login, secret)
+        return qa_repos.run_others(env, budget=budget, secret=secret, gate=budget.control, **kw)
+    except (ValueError, AppAuthError, ProviderError, OSError) as exc:
+        return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
+
+
+def private_qa_budget(env, state, policy, gh, login, secret):
+    """The budget for AJ's other repositories when Ledger's Lab itself is on
+    OpenRouter: a ledger of its own, held to Layer QA's share of the week. What
+    OpenRouter spends is bounded by the agents' share, which is carried here
+    whole, so only Layer spend is counted on top of it."""
+    from . import qa_repos
+    budget = qa_budget(f"{state}.layer", policy)
+    qa_carry(env, budget, gh, login, secret, route="ajllm")
+    qa_repos.carry_others(env, budget, secret)
+    return budget
+
+
+def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=None) -> float:
     """Count what already spent this week against QA's weekly limit before
     anything new is spent: QA's own signed records on Ledger's Lab (earlier
     runs, whatever their runner) and the most the agents can spend this week.
@@ -1295,7 +1322,7 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None) -> flo
     # Layer QA's week: the key's week when it resets weekly, else 7 days.
     budget.week_start = layer_week_start((data or {}).get("limit_reset"), now)
     try:
-        earlier = qa.weekly_spent(gh, login, secret, now, budget.week_start)
+        earlier = qa.weekly_spent(gh, login, secret, now, budget.week_start, **({"route": route} if route else {}))
     except qa.QAError as exc:
         raise ValueError(f"QA's weekly spend could not be read: {exc}") from None
     budget.carry(earlier, "qa:ledgerslab")

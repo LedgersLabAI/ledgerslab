@@ -146,6 +146,28 @@ def test_a_network_failure_on_the_key_check_is_listed_and_does_not_end_the_pass(
     assert any(f.startswith("layer: OSError") for f in found)      # the later checks still ran
 
 
+def test_other_repositories_need_the_layer_whatever_route_ledgers_lab_uses(monkeypatch):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
+    app = Installed()
+    monkeypatch.setattr(qa_repos, "review_app", lambda e: (app, app.installation()))
+    mixed = dict(GOOD, LEDGERSLAB_QA_PROVIDER="openrouter")
+    assert preflight.problems(mixed) == []
+    del mixed["AJ_LLM_LAYER_KEY"]
+    assert any("AJ_LLM_LAYER_KEY is not set" in p for p in preflight.problems(mixed))
+
+
+def test_allowed_fixes_are_checked_against_the_apps_permissions(monkeypatch):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
+    fixes = dict(GOOD, LEDGERSLAB_QA_FIXES=json.dumps({"Caliber-AI-Work/Caliber": {}}))
+    app = Installed()
+    monkeypatch.setattr(qa_repos, "review_app", lambda e: (app, app.installation()))
+    assert any("write access to contents" in p for p in preflight.problems(fixes))
+    app.perms = dict(app.perms, contents="write")
+    assert preflight.problems(fixes) == []
+
+
 # --------------------------------------------- administrator controls (#293) ---
 
 KEY = "k" * 32
@@ -246,3 +268,11 @@ def test_the_check_can_be_started_by_hand_without_starting_anything_else():
     paid = {k: v for k, v in _env(qa).items()
             if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS")}
     assert _env(code) == paid and len(paid) > 20
+
+
+def test_the_layer_model_is_checked_for_other_repositories_too(control_issue):
+    control_issue["models"] = []
+    env = dict(GOOD, **CONTROLS, LEDGERSLAB_QA_PROVIDER="openrouter", LEDGERSLAB_QA_MODELS="openai/gpt-6.2-sol")
+    found = preflight.problems(env)
+    for model in ("ajllm/standard", "openrouter/openai/gpt-6.2-sol"):
+        assert any(f"model {model} is not in" in p for p in found)
