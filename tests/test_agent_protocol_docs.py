@@ -405,7 +405,7 @@ def _gate_result(broken=None):
 
     def get(path):
         if "/check-runs" in path:
-            return {"check_runs": runs}
+            return {"total_count": len(runs), "check_runs": [{"id": n, **r} for n, r in enumerate(runs, 1)]}
         if "/issues?labels=" in path:
             return [{"number": 1}] if flag and f"labels={flag}&" in path else []
         return pr if path.endswith("/pulls/15") else _issue(labels=[{"name": "agent-task"}, {"name": "ready"}])
