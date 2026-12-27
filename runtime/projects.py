@@ -57,7 +57,9 @@ def configured_projects(env=os.environ) -> dict[str, str | None]:
     return result
 
 
-def dispatch_project(slug: str, env=os.environ) -> Project:
+def dispatch_project(slug: str, env=os.environ, *, require_image: bool = True) -> Project:
+    """``require_image=False`` is only for a job that runs no repository code
+    (QA's free status update): it builds no test image to name."""
     label, prefix, branch, checks = {
         "ledgerslab": ("Ledger’s Lab", "LEDGERSLAB", "main", frozenset({"tests"})),
         "caliber": ("Caliber", "CALIBER", "ledger/core", CALIBER_CHECKS),
@@ -67,8 +69,12 @@ def dispatch_project(slug: str, env=os.environ) -> Project:
     }[slug]
     repo = configured_projects(env)[label]
     image = env.get(f"{prefix}_TEST_IMAGE")
-    if not repo or not branch or not checks or not image:
-        raise ValueError(f"{slug} needs repository access, a base branch, required CI and a test image")
+    if not repo or not branch or not checks:
+        raise ValueError(f"{slug} needs repository access, a base branch and required CI")
+    if not image and not require_image:
+        return Project(repo, branch, checks, None)
+    if not image:
+        raise ValueError(f"{slug} needs a test image ({prefix}_TEST_IMAGE)")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError(f"{prefix}_TEST_IMAGE must be a local immutable Docker image ID")
     return Project(repo, branch, checks, image)

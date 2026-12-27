@@ -416,6 +416,16 @@ def author_vendors(gh, pr: dict, login: str, secret: bytes) -> tuple[set[str], b
 ELASTIC_BRANCH = re.compile(r"elastic/issue-(\d+)(?:-[0-9a-f]{12})?/combined$")
 
 
+def fixed_by(fixes: list) -> set[str]:
+    """Vendors whose fix may be in the change, so none of them may judge it. A
+    vendor is left out only when the signed record says its work was dropped
+    before any push was tried: it then wrote none of what is reviewed. A push
+    that failed may still have landed, so it counts as a fix."""
+    return {f["fixer_vendor"] for f in fixes if f.get("fixer_vendor")
+            and not (f.get("ok") is False and not f.get("pushed")
+                     and (f.get("limit") or f.get("stopped") or f.get("dropped")))}
+
+
 def elastic_authors(gh, issue: int, pr: dict, login: str, secret: bytes) -> set[str]:
     """Who wrote a combined elastic branch: every vendor that built or improved
     a part, from the runtime's signed record of the combined commit. That record
@@ -1402,7 +1412,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _stop(ctx, n, head, "a person decides", str(exc), "too many commits to prove authorship")
     except AuthorshipUnproven as exc:
         return _stop(ctx, n, head, "a person decides", str(exc), "authorship not proven")
-    fixers = {f.get("fixer_vendor") for f in fixes if f.get("fixer_vendor")}
+    fixers = fixed_by(fixes)
     silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"}
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
@@ -1479,7 +1489,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     models disagreeing is not settled by another round."""
     n, head = pr["number"], pr["head"]["sha"]
     reviewers = {r.get("qa_vendor") for r in history if r.get("kind") == "review"}
-    fixers = {r.get("fixer_vendor") for r in history if r.get("kind") == "fix"}
+    fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
@@ -1625,7 +1635,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             ctx.say(n, note_comment("fix not pushed", f"the fixer (`{provider.vendor}`) did not finish with "
                                     f"passing tests ({safe(outcome.failure or outcome.status)}). Another "
                                     "vendor may try; the checklist above stands.", ctx.secret,
-                                    {**base_record, "pushed": None, **charged(), "ok": False}))
+                                    {**base_record, "pushed": None, **charged(), "ok": False,
+                                     "dropped": True}))
             return {"pr": n, "status": "fix failed", "vendor": provider.vendor}
         ctx.check(provider, "build")       # a stop pressed during the fix wins over the push
         try:

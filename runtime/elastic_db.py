@@ -67,6 +67,15 @@ CREATE TABLE IF NOT EXISTS worker_runs (
 );
 """
 
+# Append-only audit, as in runtime/store.py. Statements, not a script: the
+# function's body holds semicolons, which ``executescript`` splits on.
+PG_AUDIT_GUARD = (
+    """CREATE OR REPLACE FUNCTION ll_audit_append_only() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'audit is append-only'; END $$""",
+    """CREATE TRIGGER audit_append_only BEFORE UPDATE OR DELETE OR TRUNCATE ON audit
+    FOR EACH STATEMENT EXECUTE FUNCTION ll_audit_append_only()""",
+)
+
 LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS elastic_week (
   week TEXT PRIMARY KEY, cap_usd REAL NOT NULL CHECK (cap_usd > 0),
@@ -192,6 +201,15 @@ class PgStore:
         self._pg = connect(url, autocommit=True)
         self.db = _Conn(self._pg, self)
         self.db.executescript(PG_BASE_SCHEMA)
+        self._tx(self._guard_audit)
+
+    @staticmethod
+    def _guard_audit(db) -> None:
+        """Make the audit table append-only, once: also on a database from before the guard."""
+        if db.execute("SELECT 1 FROM pg_trigger WHERE tgname = 'audit_append_only' "
+                      "AND tgrelid = 'audit'::regclass").fetchone() is None:
+            for statement in PG_AUDIT_GUARD:
+                db.execute(statement)
 
     def _tx(self, fn):
         """One transaction under the queue's advisory lock. Re-entrant on the

@@ -142,7 +142,8 @@ class FakeRepoAPI:
             pr["state"], pr["merged_at"] = "closed", self.ts()
             return 200, b'{"merged": true}'
         if rel.endswith("/check-runs"):
-            return 200, json.dumps({"check_runs": self.checks}).encode()
+            runs = [{"id": n, **run} for n, run in enumerate(self.checks, 1)]
+            return 200, json.dumps({"total_count": len(runs), "check_runs": runs}).encode()
         return 404, b"{}"
 
     def _pr(self, p):
