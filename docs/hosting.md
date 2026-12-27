@@ -57,6 +57,17 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 | Host | `LEDGERSLAB_GITHUB_CLIENT_ID` | setting | the Ledger's Lab GitHub App's client ID |
 | Host | `LEDGERSLAB_GITHUB_CLIENT_SECRET` | secret | a client secret generated in the App's settings; entered by AJ in Render only |
 
+### Switching the administrator controls on safely
+
+Do these in order. AJ changes the settings; no code does. Once a hosted run is told to use the controls, it refuses every paid call that it can't check against them.
+
+1. **Register the models.** In the Control Centre, register and enable every model the hosted runs use. The registry names a model as `openrouter/<model id>`, for example `openrouter/openai/gpt-6.2-sol`, and QA on the AJ LLM Layer as `ajllm/<tier>`. Check that the newest signed record on the control issue lists them.
+2. **Set the control issue.** On GitHub, set the secret `LEDGERSLAB_CONTROL_KEY` (the same value as on the host) and the variable `LEDGERSLAB_CONTROL_TRUSTED_IDS`. Then set the variable `LEDGERSLAB_CONTROL_ISSUE`. The issue must be locked. From here on, a hosted run obeys the controls and stops paid work when it can't read them.
+3. **Check it.** Read the preflight result of the next QA run. It is free, and it lists controls that can't be read and each configured model that isn't registered.
+4. **Require it.** When preflight reports no problem, set `LEDGERSLAB_CONTROL_REQUIRED` to `true`. A run then refuses paid work also if the control issue setting is ever removed.
+
+To undo it, remove `LEDGERSLAB_CONTROL_REQUIRED` first, then `LEDGERSLAB_CONTROL_ISSUE`.
+
 ### Team sign-in with GitHub (invite only, #166)
 
 People invited by an administrator sign in with their GitHub account. It uses the existing Ledger's Lab GitHub App's user sign-in (OAuth with a one-time `state` bound to the browser, and PKCE).

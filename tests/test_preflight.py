@@ -144,3 +144,84 @@ def test_a_network_failure_on_the_key_check_is_listed_and_does_not_end_the_pass(
     found = preflight.problems(dict(GOOD))
     assert any(f.startswith("openrouter: OSError") for f in found)
     assert any(f.startswith("layer: OSError") for f in found)      # the later checks still ran
+
+
+# --------------------------------------------- administrator controls (#293) ---
+
+KEY = "k" * 32
+CONTROLS = {"LEDGERSLAB_CONTROL_ISSUE": "23", "LEDGERSLAB_CONTROL_TRUSTED_IDS": "9",
+            "LEDGERSLAB_CONTROL_KEY": KEY, "LEDGERSLAB_CONTROL_REQUIRED": "true"}
+
+
+@pytest.fixture
+def control_issue(wired, monkeypatch):
+    """The control issue as GitHub serves it, holding one signed record."""
+    from runtime import providers
+    from runtime.control import control_comment, default_state, validate
+    issue = {"locked": True, "models": ["ajllm/standard"], "unlisted_models": "deny", "requests": []}
+
+    def github(method, url, headers, body, timeout):
+        issue["requests"].append(method)
+        if "/comments" not in url:
+            return 200, json.dumps({"locked": issue["locked"]}).encode()
+        state = {**default_state(), "unlisted_models": issue["unlisted_models"],
+                 "master_stop": issue.get("master_stop", False),
+                 "models": {m: {"enabled": True} for m in issue["models"]}}
+        comment = control_comment(validate(state), 1, KEY.encode(), "models")
+        return 200, json.dumps([{"user": {"id": 9}, "body": comment}]).encode()
+    monkeypatch.setattr(providers, "urllib_transport", github)
+    return issue
+
+
+def test_readable_controls_that_name_every_model_are_clean_and_only_read(control_issue):
+    env = dict(GOOD, **CONTROLS)
+    before = dict(env)
+    assert preflight.problems(env) == []
+    assert env == before and set(control_issue["requests"]) == {"GET"}
+
+
+def test_required_controls_with_no_source_name_every_missing_setting(wired):
+    found = preflight.problems(dict(GOOD, LEDGERSLAB_CONTROL_REQUIRED="true"))
+    assert len(found) == 1 and "docs/hosting.md" in found[0]
+    for name in ("LEDGERSLAB_CONTROL_ISSUE", "LEDGERSLAB_CONTROL_TRUSTED_IDS", "LEDGERSLAB_CONTROL_KEY"):
+        assert name in found[0]
+
+
+@pytest.mark.parametrize("required", ["true", ""])
+def test_controls_that_cannot_be_read_are_named_with_the_reason(control_issue, required):
+    control_issue["locked"] = False
+    found = preflight.problems(dict(GOOD, **{**CONTROLS, "LEDGERSLAB_CONTROL_REQUIRED": required}))
+    assert len(found) == 1 and "must be locked" in found[0] and "docs/hosting.md" in found[0]
+
+
+def test_a_network_failure_on_the_controls_is_listed(control_issue, monkeypatch):
+    from runtime import providers
+
+    def offline(*_):
+        raise OSError("network unreachable")
+    monkeypatch.setattr(providers, "urllib_transport", offline)
+    found = preflight.problems(dict(GOOD, **CONTROLS))
+    assert len(found) == 1 and found[0].startswith("controls: can't be read")
+
+
+def test_every_unregistered_model_is_named(control_issue):
+    control_issue["models"] = ["openrouter/openai/gpt-6.2-sol"]
+    control = {**json.loads(GOOD["LEDGERSLAB"]), "models": ["openai/gpt-6.2-sol", "google/gemini-x"]}
+    env = dict(GOOD, **CONTROLS, LEDGERSLAB=json.dumps(control), LEDGERSLAB_WORKFORCE_MODELS="x-ai/grok-x")
+    found = preflight.problems(env)
+    assert [f.split(" is not in ")[0] for f in found] == [
+        "controls: model openrouter/google/gemini-x", "controls: model openrouter/x-ai/grok-x",
+        "controls: model ajllm/standard"]
+    control_issue["unlisted_models"] = "allow"
+    assert preflight.problems(env) == []
+
+
+def test_qa_models_are_checked_when_qa_runs_on_openrouter(control_issue):
+    control_issue["models"] = []
+    env = {**CONTROLS, "LEDGERSLAB_QA_MODELS": "openai/gpt-6.2-sol"}
+    assert any("openrouter/openai/gpt-6.2-sol is not in" in p for p in preflight.problems(env))
+
+
+def test_a_stop_that_is_on_is_not_a_wrong_setting(control_issue):
+    control_issue["master_stop"] = True
+    assert preflight.problems(dict(GOOD, **CONTROLS)) == []
