@@ -17,6 +17,7 @@ import binascii
 import hmac
 import json
 
+from .projects import history_name
 from .handover import ENVELOPE
 from .policy import STAGE_ORDER, broken_model
 
@@ -26,7 +27,7 @@ TOKENS = ("calls", "input", "cached", "cache_write", "reasoning", "output", "unr
 
 def read_records(gh, issue: int, login: str, secret: bytes) -> list[dict]:
     """Verified main-lane records of one task, oldest first, whatever its digest."""
-    context_repo = gh.repo.lower()
+    context_repo = history_name(gh.repo)
     mac = lambda payload: hmac.new(secret, b"ledgerslab-pilot-v1\0" + payload,  # noqa: E731
                                    "sha256").hexdigest()
     records = []
@@ -46,7 +47,7 @@ def read_records(gh, issue: int, login: str, secret: bytes) -> list[dict]:
             if not hmac.compare_digest(signature, mac(payload)):
                 continue
             data = json.loads(payload)
-            if data.get("repo") == context_repo and data.get("issue") == issue \
+            if history_name(data.get("repo")) == context_repo and data.get("issue") == issue \
                     and data.get("lane") is None:
                 records.append(data)
         if len(comments) < 100:

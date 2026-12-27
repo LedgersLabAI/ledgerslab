@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
+from .projects import history_name
 from .control import ControlError
 from .hosting import MAX_INGEST_BYTES, SESSION_COOKIE, verify_body
 from .store import AWAITING_CI, DONE, MERGE_READY, READY
@@ -162,10 +163,10 @@ class Tower:
         if not {"tasks", "spend", "audit"} <= tables:
             return result
         result = dict(result, status="connected")
-        repos = {repo.lower() for repo in self.projects.values() if repo}
+        repos = {history_name(repo) for repo in self.projects.values() if repo}
         def scope(key):
             match = KEY.fullmatch(key or "")
-            return bool(match and match[1].lower() in repos)
+            return bool(match and history_name(match[1]) in repos)
         def select(query):
             return (dict(row) for row in db.execute(query))
         result["tasks"] = {r["key"]: r for r in select(

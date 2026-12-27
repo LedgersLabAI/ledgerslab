@@ -38,6 +38,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from .projects import same_repo
 from .budget import BudgetRefused
 
 FUNCTIONS = ("build", "improve", "verify")
@@ -187,11 +188,11 @@ def project_of(task: str | None, repos: dict[str, str]) -> str | None:
     if task.startswith(("issue#", "pr#")):
         return "caliber"
     repo = task.split("#", 1)[0].lower()
-    return next((slug for slug, r in repos.items() if r and r.lower() == repo), None)
+    return next((slug for slug, r in repos.items() if r and same_repo(r, repo)), None)
 
 
 def configured_repos(env=os.environ) -> dict[str, str]:
-    out = {"ledgerslab": env.get("LEDGERSLAB_REPOSITORY") or "AJ78607860/ledgerslab"}
+    out = {"ledgerslab": env.get("LEDGERSLAB_REPOSITORY") or "LedgersLabAI/ledgerslab"}
     if env.get("CALIBER_REPOSITORY"):
         out["caliber"] = env["CALIBER_REPOSITORY"]
     if env.get("ARENA_AUTHORISED") == "true" and env.get("ARENA_REPOSITORY"):

@@ -1,6 +1,7 @@
 """Authenticated, durable handoff records for the paid Ledger's Lab pilot."""
 from __future__ import annotations
 
+from .projects import history_name
 import base64
 import binascii
 import functools
@@ -67,7 +68,7 @@ def canonical(data: dict) -> bytes:
 
 def task_digest(repository: str, issue: dict) -> str:
     """Approval binds the exact title and body, author, issue and repository."""
-    identity = {"repo": repository.lower(), "number": issue["number"], "id": issue["id"],
+    identity = {"repo": history_name(repository), "number": issue["number"], "id": issue["id"],
                 "author": issue["user"]["id"], "title": issue["title"],
                 "body": issue.get("body") or ""}
     return hashlib.sha256(canonical(identity)).hexdigest()
@@ -91,7 +92,7 @@ def task_scope(repository: str, issue: dict) -> str:
     and the spend so far all still count. Any other edit to the title or body
     is a new task, with a new journal, as before. Approval is unchanged: it
     still binds the exact text, budget included (``task_digest``)."""
-    identity = {"repo": repository.lower(), "number": issue["number"], "id": issue["id"],
+    identity = {"repo": history_name(repository), "number": issue["number"], "id": issue["id"],
                 "author": issue["user"]["id"], "title": issue["title"],
                 "body": BUDGET_LINE.sub(_SET_ASIDE, issue.get("body") or ""),
                 "scope": "instructions-without-budget-v2"}
@@ -155,7 +156,7 @@ class Journal:
             raise ValueError("journal task does not match its issue")
         self.gh, self.login, self.secret, self.lane = gh, login, secret, lane
         self.task = task
-        self.context = {"repo": gh.repo.lower(), "issue": issue, "digest": digest}
+        self.context = {"repo": history_name(gh.repo), "issue": issue, "digest": digest}
         if lane is not None:
             self.context["lane"] = lane
         self.scope = task_scope(gh.repo, task) if task is not None else None
@@ -175,7 +176,7 @@ class Journal:
             return data["scope"] == self.scope
         task = self.task
         return data.get("digest") in _legacy_digests(
-            self.gh.repo.lower(), task["number"], task["id"], task["user"]["id"], task["title"],
+            history_name(self.gh.repo), task["number"], task["id"], task["user"]["id"], task["title"],
             task.get("body") or "")
 
     def _mac(self, payload: bytes) -> str:

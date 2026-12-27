@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 
+from .projects import history_name
 from .missions import ACTIVE, PLANNED, MissionStore
 from .project_settings import SettingsError, ready_to_start, settings_for, validate
 from .tenancy import CredentialBroker, TenantError, tenant_dir, tenant_paths
@@ -174,10 +175,10 @@ class Missions:
                                 if e.get("kind") == "approved"), None)
                 found["progress"] = self.progress(installation, repo, issues, found["state"],
                                                   digests)
-                led = self._ledger([f"{repo}#{int(n)}" for n in issues])["tasks"]
+                led = self._ledger([f"{history_name(repo)}#{int(n)}" for n in issues])["tasks"]
                 for p in found["progress"]:
-                    p.update(steps_for(p, led.get(f"{repo}#{p['issue']}") or {}))
-                found["spend_usd"] = round(sum((led.get(f"{repo}#{int(n)}") or {}).get("spend_usd", 0)
+                    p.update(steps_for(p, led.get(f"{history_name(repo)}#{p['issue']}") or {}))
+                found["spend_usd"] = round(sum((led.get(f"{history_name(repo)}#{int(n)}") or {}).get("spend_usd", 0)
                                                for n in issues), 4)
                 found["report"] = report(found["progress"])
                 if found["report"]["finished"]:
@@ -462,7 +463,7 @@ class Missions:
             for repo in t.repositories:
                 s = settings.get(repo)
                 mine = [m for m in missions if m["repository"] == repo]
-                keys = [f"{repo}#{int(n)}" for m in mine if m["state"] == ACTIVE
+                keys = [f"{history_name(repo)}#{int(n)}" for m in mine if m["state"] == ACTIVE
                         for n in (self._approved_issues(t.installation_id, m["id"]) or [])]
                 led = self._ledger(keys, repo)
                 waiting = sum(1 for v in led["tasks"].values()

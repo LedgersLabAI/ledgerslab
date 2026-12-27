@@ -22,6 +22,7 @@ else (GitHub snapshot, runtime ledger, administrator controls):
 """
 from __future__ import annotations
 
+from .projects import same_repo
 import base64
 import binascii
 import hashlib
@@ -234,7 +235,7 @@ def decode_journal(comments, key: bytes | None = None, issue: int | None = None,
             continue
         if issue is not None and data.get("issue") != issue:
             continue
-        if repo and str(data.get("repo") or "").lower() != repo.lower():
+        if repo and not same_repo(str(data.get("repo") or ""), repo):
             continue
         verified = None
         if key:
