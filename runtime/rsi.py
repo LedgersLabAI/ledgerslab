@@ -568,6 +568,24 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
     total = 2 * plan.runs * len(plan.tasks) * allowance
     check_caps([judge_model, *builders], total)
     name = evaluation or secrets.token_hex(6)
+    folder = Path(tempfile.mkdtemp(prefix="rsi-"))
+    try:
+        # What runs is what the card names, whatever happens to the checkout meanwhile.
+        try:
+            tasks = bench.snapshot(plan.tasks, folder)
+        except (OSError, ValueError):       # their text can hold a path, and so a task's name
+            raise Refused("RSI-2", "the held-out tasks do not match bench/manifest.json") from None
+        ran = benchmark(tasks)
+        return _evaluate(dataclasses.replace(plan, tasks=tasks), ran, name, builders, judge_model, rule,
+                         total, budget, secret, test_image, clock)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _evaluate(plan: Plan, ran: dict, name: str, builders: list, judge_model, rule: dict, total: float,
+              budget: EvaluationBudget, secret: bytes, test_image: str | None, clock) -> dict:
+    """The paid part of ``evaluate``, on its own copy of the tasks (``ran``)."""
+    allowance = rule["cell_allowance_usd"]
     budget.open(name, total, rule["weekly_share_usd"], allowance)
     cells: dict[str, list[Cell]] = {"baseline": [], "candidate": []}
     keys: dict[str, list[str]] = {"baseline": [], "candidate": []}
@@ -584,6 +602,12 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
                         clock=clock))
     finally:
         budget.close()
+    try:
+        intact = benchmark(plan.tasks) == ran
+    except (OSError, ValueError):
+        intact = False
+    if not intact:
+        raise Refused("RSI-2", "the benchmark's files changed while it ran")
     old, new = summarise(cells["baseline"]), summarise(cells["candidate"])
     verdict, reasons = judge(old, new, plan.target, rule)
 
@@ -601,7 +625,7 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
                          "digest": plan.baseline.digest},
             "candidate": {"tag": plan.candidate.version, "commit": plan.candidate_commit,
                           "digest": plan.candidate.digest}},
-        "benchmark": benchmark(plan.tasks),
+        "benchmark": ran,
         "runs": {"baseline": plan.runs, "candidate": plan.runs},
         "vendors": {"proposer": plan.proposer, "build": [b.vendor for b in builders],
                     "review": judge_model.vendor, "evaluation": judge_model.vendor},

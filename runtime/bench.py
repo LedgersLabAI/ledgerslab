@@ -24,6 +24,7 @@ credential-looking environment variables.
 """
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import json
@@ -286,6 +287,20 @@ def frozen_tasks(split: str, only: list[str] | None = None) -> list[BenchTask]:
     if only and not set(only) <= set(names):
         raise ValueError("a requested task is not in the public benchmark set")
     return load_tasks(BENCH_DIR, only or names)
+
+
+def snapshot(tasks: list[BenchTask], folder: Path) -> list[BenchTask]:
+    """The tasks, copied to ``folder`` and checked there against their pins, so a
+    long run uses the same files from start to end. Errors never name a task."""
+    pinned = manifest()["held_out"]["tasks"]
+    copies = []
+    for i, task in enumerate(tasks):
+        root = folder / str(i) / task.id
+        copy_tree(task.root, root)
+        if not _holds(root, "tasks", pinned.get(id_hash(task.id), {"source_commit": ""})):
+            raise ValueError("a held-out task does not match bench/manifest.json")
+        copies.append(dataclasses.replace(task, root=root))
+    return copies
 
 
 def public_reviews(only: list[str] | None = None) -> list[ReviewCase]:
@@ -596,10 +611,11 @@ def compare(base: dict, candidate: dict, max_cost_rise: float = 0.2,
                    if m.get("unpriced") or _known_usd(m.get("usd")) is None]
         if unknown:
             problems.append(f"{model}: the cost is unknown in the {' and the '.join(unknown)} run")
-        elif b["usd_per_pass"] is not None and c["usd_per_pass"] is not None \
-                and c["usd_per_pass"] > b["usd_per_pass"] * (1 + max_cost_rise):
-            problems.append(f"{model}: cost per pass rose from ${b['usd_per_pass']:.4g} "
-                            f"to ${c['usd_per_pass']:.4g}")
+        elif b["accepted"] and c["accepted"]:
+            # Worked out here: a stored ratio can be missing or wrong.
+            was, now = b["usd"] / b["accepted"], c["usd"] / c["accepted"]
+            if now > was * (1 + max_cost_rise):
+                problems.append(f"{model}: cost per pass rose from ${was:.4g} to ${now:.4g}")
         if b["accepted"] and not c["accepted"]:
             problems.append(f"{model}: no task passed (was {b['accepted']})")
     if sorted(base.get("reviews") or []) != sorted(candidate.get("reviews") or []):

@@ -42,7 +42,8 @@ the last cycle.
 
 An accepted version that finds no free place waits, and is opened by a later run
 without paying again, as long as the current version and the benchmark, down to
-the content of its tasks, have not changed. Otherwise it is recorded as `stale` and
+the content of its tasks, have not changed. An evaluation runs on its own checked
+copy of the tasks, so its scorecard names exactly what ran. Otherwise it is recorded as `stale` and
 the next cycle starts afresh.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`

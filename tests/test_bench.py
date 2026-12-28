@@ -162,6 +162,14 @@ def test_summary_and_gate():
     assert bench.compare(base, {"format": "x"}) == (False, ["not benchmark results"])
 
 
+def test_the_cost_gate_does_not_trust_a_stored_ratio():
+    base, dear = _run([True, True, False], 0.5), _run([True, True, False], 5.0)
+    for stored in (None, 0, 0.1):
+        dear["models"]["m"]["usd_per_pass"] = stored
+        ok, why = bench.compare(base, dear)
+        assert not ok and "cost per pass rose from $0.75 to $7.5" in why[0]
+
+
 def test_a_very_cheap_base_does_not_hide_a_cost_rise():
     base = _run([True] * 4, 0.00004)
     ok, why = bench.compare(base, _run([True] * 4, 0.001))

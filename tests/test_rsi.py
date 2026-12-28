@@ -370,6 +370,47 @@ def test_changed_task_content_is_another_benchmark(tmp_path):
 
 
 @pytest.mark.rule("RSI-2")
+def test_the_card_names_the_tasks_that_ran_not_what_the_checkout_holds_later(repo, tmp_path):
+    task = held_out()[0]
+    task = dataclasses.replace(task, root=Path(shutil.copytree(task.root, tmp_path / task.id)))
+    plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=[task])
+    before = rsi.benchmark([task])
+    hidden = next(p for p in sorted((task.root / "accept").rglob("*.*")) if p.is_file())
+
+    class Edits(FakeModels):
+        def __call__(self, *a):
+            hidden.write_text("raise SystemExit(1)\n")     # the source changes under the run
+            return super().__call__(*a)
+    fake, budget = Edits([task], usd=lambda candidate: 0.01 if candidate else 0.02), ledger()
+    card = rsi.evaluate(plan, team(budget, fake), budget, SECRET, env=ON)
+    assert card["verdict"] == "accept" and card["benchmark"] == before
+    with pytest.raises(rsi.Refused, match="another benchmark"):
+        rsi.require_card_for(card, SECRET, evaluation=card["evaluation"], baseline=plan.baseline.digest,
+                             commit=plan.candidate_commit, candidate=plan.candidate.digest, tasks=[task])
+    # A source that no longer matches its pins is refused before anything is paid.
+    fake.calls.clear()
+    with pytest.raises(rsi.Refused, match="do not match") as caught:
+        rsi.evaluate(plan, team(budget, fake), budget, SECRET, env=ON)
+    assert not fake.calls and task.id not in str(caught.value)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_copy_changed_during_the_run_earns_no_card(repo, monkeypatch):
+    plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=held_out()[:1])
+    copies, real = [], bench.snapshot
+    monkeypatch.setattr(bench, "snapshot", lambda *a: copies.extend(real(*a)) or copies)
+
+    class Edits(FakeModels):
+        def __call__(self, *a):
+            (copies[0].root / "accept" / "extra.py").write_text("")
+            return super().__call__(*a)
+    budget = ledger()
+    with pytest.raises(rsi.Refused, match="changed while it ran"):
+        rsi.evaluate(plan, team(budget, Edits(plan.tasks)), budget, SECRET, env=ON)
+    assert not copies[0].root.exists()
+
+
+@pytest.mark.rule("RSI-2")
 def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
     plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=held_out()[:1])
     fake = FakeModels(plan.tasks, usd=lambda candidate: 0.01 if candidate else 0.02)
