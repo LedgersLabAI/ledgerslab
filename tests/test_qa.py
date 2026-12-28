@@ -545,6 +545,36 @@ def test_tests_that_do_not_detect_the_change_are_a_finding():
     assert "Mutation check: failed" in gh.bodies()[0] and "do not detect the change" in gh.bodies()[0]
 
 
+def _long(n):
+    return [{"filename": "runtime/big.py", "status": "added", "patch": "+" + "x" * n}]
+
+
+def test_a_long_diff_is_reviewed_whole_up_to_the_limit():
+    gh, m = GH([pr()], files=_long(290_000)), Model("openai", [PASS])
+    assert qa.run(ctx(gh, [Model("anthropic"), m]))[0]["status"].startswith("reviewed")
+    assert "x" * 290_000 in m.calls[0][1]
+    gh, m = GH([pr()], files=_long(300_000)), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])
+    assert qa.run(c)[0]["status"] == "too large" and m.calls == []
+    assert qa.run(c)[0]["status"] == "waiting for a person" and len(gh.bodies()) == 1
+
+
+def test_a_head_left_out_under_a_smaller_limit_is_looked_at_again(monkeypatch):
+    gh, m = GH([pr()], files=_long(200_000)), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])
+    monkeypatch.setattr(qa, "MAX_PATCH_CHARS", 120_000)
+    assert qa.run(c)[0]["status"] == "too large"
+    monkeypatch.undo()
+    assert qa.run(c)[0]["status"].startswith("reviewed") and len(m.calls) == 1
+
+
+def test_only_an_outgrown_length_limit_reopens_a_skipped_head():
+    assert qa._outgrown({"reason": "the diff is 271,889 characters; the limit is 120,000"})
+    assert not qa._outgrown({"reason": "61 files changed; the limit is 60"})
+    assert not qa._outgrown({"reason": "the diff is 9", "patch_limit": qa.MAX_PATCH_CHARS})
+    assert not qa._outgrown({"patch_limit": True}) and not qa._outgrown({})
+
+
 def test_never_reviewed_in_part():
     many = [{"filename": f"f{i}.py", "status": "added", "patch": "+x"} for i in range(qa.MAX_FILES + 1)]
     huge = [{"filename": "runtime/big.py", "status": "modified", "changes": 5000}]   # GitHub sent no patch

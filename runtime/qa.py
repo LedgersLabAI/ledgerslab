@@ -85,7 +85,8 @@ CONTINUE = ("reviewed: qa:changes", "reviewed: qa:pass")
 MAX_CHAIN = 2               # extra steps per pull request per pass (the live command)
 PER_PR_USD = 3.0            # all reviews, fixes and sign-offs on one pull request
 MAX_FILES = 60
-MAX_PATCH_CHARS = 120_000
+MAX_PATCH_CHARS = 300_000   # about 75,000 to 100,000 tokens; larger is left to a person
+OLD_PATCH_CHARS = 120_000   # the limit in force when a skip record names none
 MAX_CONTEXT_CHARS = 60_000
 MAX_FINDINGS = 25
 REFIX_AFTER_S = 3600        # a pushed fix that vanished (force-push) may be redone after this
@@ -130,6 +131,10 @@ LINKED = re.compile(r"(?:\bfor|\bfix(?:es|ed)?|\bclose[sd]?|\bresolve[sd]?|\bref
 
 class QAError(Exception):
     """A step that could not be taken. Messages never contain secrets."""
+
+
+class DiffTooLong(QAError):
+    """The diff is longer than one review takes."""
 
 
 class AuthorshipUnproven(QAError):
@@ -630,7 +635,7 @@ def material(gh, pr: dict, head: str, trusted: set = frozenset()) -> dict:
         patches.append(f"--- {f['filename']} ({f.get('status')})\n{patch}")
     diff = "\n\n".join(patches)
     if len(diff) > MAX_PATCH_CHARS:
-        raise QAError(f"the diff is {len(diff):,} characters; the limit is {MAX_PATCH_CHARS:,}")
+        raise DiffTooLong(f"the diff is {len(diff):,} characters; the limit is {MAX_PATCH_CHARS:,}")
     context, used = [], 0
     for f in files:
         if f.get("status") == "removed" or not f.get("patch"):
@@ -1368,6 +1373,15 @@ def _limit(ctx: Context, n: int, head: str, history: list, spend: Spend | None, 
                  + (f" {safe(why)}." if why else "") + " A person takes it from here.", "limit", extra)
 
 
+def _outgrown(record: dict) -> bool:
+    """A head left out only for its diff's length, under a smaller limit than today's: it
+    is looked at again. Any other reason, and the same limit, still leave it to a person."""
+    limit = record.get("patch_limit")
+    if limit is None and str(record.get("reason") or "").startswith("the diff is "):
+        limit = OLD_PATCH_CHARS
+    return type(limit) is int and limit < MAX_PATCH_CHARS
+
+
 def step(ctx: Context, pr: dict) -> dict:
     """Take one pull request one step. Returns what happened."""
     n, head = pr["number"], pr["head"]["sha"]
@@ -1383,7 +1397,7 @@ def step(ctx: Context, pr: dict) -> dict:
               - {r.get("reserve") for r in history if r.get("kind") == "attempt"})
     if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
         return {"pr": n, "status": "reviewed once in this round"}
-    if any(r.get("kind") in ("stop", "skip") for r in here):
+    if any(r.get("kind") == "stop" or (r.get("kind") == "skip" and not _outgrown(r)) for r in here):
         return {"pr": n, "status": "waiting for a person"}
     signoffs = [r for r in here if r.get("kind") == "signoff"]
     if signoffs:
@@ -1427,7 +1441,8 @@ def step(ctx: Context, pr: dict) -> dict:
     except QAError as exc:
         ctx.say(n, note_comment(f"not reviewed {head[:7]}", f"{safe(exc)}. A person reviews this head; the "
                                 "change is never reviewed in part.", ctx.secret,
-                                {**rec, "kind": "skip", "reason": str(exc)[:200]}))
+                                {**rec, "kind": "skip", "reason": str(exc)[:200],
+                                 **({"patch_limit": MAX_PATCH_CHARS} if isinstance(exc, DiffTooLong) else {})}))
         return {"pr": n, "status": "too large"}
     try:
         authors, known = author_vendors(ctx.gh, pr, ctx.login, ctx.secret)
