@@ -42,6 +42,8 @@ def repo(tmp_path):
     bench.copy_tree(AGENTS_DIR, root / "agents")
     (root / "runtime").mkdir()
     (root / "runtime" / "budget.py").write_text("LIMIT = 1\n")
+    (root / "bench").mkdir()
+    (root / "bench" / "README.md").write_text("The benchmark\n")
     git(tmp_path, "init", "-q", "-b", "staging", str(root))
     git(root, "add", "-A")
     git(root, "commit", "-qm", "v1")

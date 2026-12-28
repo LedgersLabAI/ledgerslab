@@ -22,7 +22,7 @@ class Hub:
     repo, base = "LedgersLabAI/ledgerslab", "/repos/LedgersLabAI/ledgerslab"
 
     def __init__(self, checkout):
-        self.agents = git(checkout, "rev-parse", "HEAD:agents")
+        self.agents, self.bench = (git(checkout, "rev-parse", f"HEAD:{p}") for p in ("agents", "bench"))
         self.comments, self.pulls, self.branches, self.labels = [], [], {}, {}
 
     def get(self, path):
@@ -32,7 +32,7 @@ class Hub:
         if rel.startswith("/pulls?"):
             return self.pulls
         if rel == "/git/trees/staging":
-            return {"tree": [{"path": "agents", "sha": self.agents}]}
+            return {"tree": [{"path": "agents", "sha": self.agents}, {"path": "bench", "sha": self.bench}]}
         if rel.startswith("/git/ref/heads/"):
             return {"object": {"sha": self.branches[rel.removeprefix("/git/ref/heads/")]}}
         if rel.startswith("/issues?"):
@@ -177,8 +177,33 @@ def test_a_cycle_runs_once_a_week(world):
 
 def test_a_stop_or_another_version_on_staging_starts_nothing(world):
     assert "stopped" in skipped(world, stopped=lambda: True)
-    world.hub.agents = "0" * 40
-    assert "promote" in skipped(world)
+    agents, world.hub.agents = world.hub.agents, "0" * 40
+    assert "another agent version" in skipped(world)
+    world.hub.agents, world.hub.bench = agents, "0" * 40
+    assert "another benchmark" in skipped(world)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_grows_during_the_evaluation_makes_the_result_stale(world, monkeypatch):
+    more = bench.frozen_tasks("held_out") + held_out()
+
+    def push(gh, sha, branch):                      # the last step before publication
+        world.hub.branches[branch] = sha
+        monkeypatch.setattr(bench, "frozen_tasks", lambda *a: more)
+    with pytest.raises(improve.Skipped, match="benchmark changed"):
+        world(push=push)
+    assert not world.hub.pulls and improve.pending(world.records()) is None
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_changes_on_staging_during_the_evaluation_waits(world):
+    bench_sha = world.hub.bench
+    with pytest.raises(improve.Skipped, match="another benchmark"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            setattr(world.hub, "bench", "0" * 40)))
+    assert not world.hub.pulls and improve.pending(world.records())
+    world.hub.bench = bench_sha
+    assert world(now=NOW + 60)["opened"] and not world.models.calls
 
 
 @pytest.mark.rule("QH-6")

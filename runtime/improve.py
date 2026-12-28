@@ -108,6 +108,11 @@ def still_current(result: dict, baseline: str, tasks: list) -> bool:
                 and card["benchmark"] == rsi.benchmark(tasks))
 
 
+def retire(records: Journal, result: dict, at: float) -> None:
+    """It needs a fresh evaluation, so it no longer waits: a cycle starts again when due."""
+    records.write({"kind": "stale", "cycle": result["cycle"], "at": at})
+
+
 def tried(records: list[dict]) -> list[dict]:
     """Earlier proposals for the proposer: which files, which metric and the
     outcome. Never their wording, so nothing accumulates unreviewed."""
@@ -141,12 +146,12 @@ def check_due(records: list[dict], now: float) -> None:
 
 
 def check_same_version(gh, repo: Path) -> None:
-    """The version tested must be the one the change would replace."""
-    tree = gh.get(f"{gh.base}/git/trees/{BASE}")
-    theirs = next((e.get("sha") for e in tree.get("tree") or [] if e.get("path") == "agents"), None)
-    ours = git(repo, "rev-parse", "HEAD:agents").decode().strip()
-    if theirs != ours:
-        raise Skipped(f"{BASE} has another agent version than this checkout: promote it first")
+    """The version tested must be the one the change would replace, and the
+    benchmark the one in use there."""
+    tree = {e.get("path"): e.get("sha") for e in gh.get(f"{gh.base}/git/trees/{BASE}").get("tree") or []}
+    for path, what in (("agents", "agent version"), ("bench", "benchmark")):
+        if tree.get(path) != git(repo, "rev-parse", f"HEAD:{path}").decode().strip():
+            raise Skipped(f"{BASE} has another {what} than this checkout: promote it first")
 
 
 # -- the proposal ----------------------------------------------------------------------
@@ -349,8 +354,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     if waiting:
         if still_current(waiting, old.digest, tasks):
             return publish(client(), records, waiting, secret, old.digest, tasks)
-        # It needs a fresh evaluation, so it no longer waits: start again when one is due.
-        records.write({"kind": "stale", "cycle": waiting["cycle"], "at": now()})
+        retire(records, waiting, now())
     check_due(past, now())
     files = files_at(repo, head)
     rule = policy("evaluation")
@@ -406,6 +410,13 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     records.write(result)
     if result["verdict"] != "accept":
         return {k: v for k, v in result.items() if k not in ("kind", "card", "reason")}
+    # An evaluation takes hours: look again at the benchmark here and on staging.
+    bench.manifest.cache_clear()
+    tasks = bench.frozen_tasks("held_out")
+    if not still_current(result, old.digest, tasks):
+        retire(records, result, now())
+        raise Skipped("the benchmark changed during the evaluation: the result is out of date")
+    check_same_version(client(), repo)
     return publish(client(), records, result, secret, old.digest, tasks)
 
 

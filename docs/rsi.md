@@ -23,8 +23,8 @@ It starts every day for free, and does nothing until seven days have passed sinc
 the last cycle.
 
 1. **Checks.** It stops here, unpaid, if an improvement is already open, if three
-   pull requests are open (QH-1), if `staging` has another agent version than
-   `main`, or if the week's share cannot cover a whole cycle.
+   pull requests are open (QH-1), if `staging` has another agent version or
+   benchmark than `main`, or if the week's share cannot cover a whole cycle.
 2. **Reservation.** The full cost is signed on issue 265 before the first paid
    call: up to $19, which is $1 for the proposal and $18 for the test. A run that
    dies counts in full, so a new runner is never a new allowance (QH-6).
@@ -43,7 +43,8 @@ the last cycle.
 An accepted version that finds no free place waits, and is opened by a later run
 without paying again, as long as the current version and the benchmark, down to
 the content of its tasks, have not changed. An evaluation runs on its own checked
-copy of the tasks, so its scorecard names exactly what ran. Otherwise it is recorded as `stale` and
+copy of the tasks, so its scorecard names exactly what ran. The benchmark is read
+again before the pull request opens, here and on `staging`. Otherwise it is recorded as `stale` and
 the next cycle starts afresh.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
