@@ -128,6 +128,11 @@ jobs:
           LEDGERSLAB_CONTROL_TRUSTED_IDS: ${{ vars.LEDGERSLAB_CONTROL_TRUSTED_IDS }}
           LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
           LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
+          # Private repositories: their code goes to models only through the AJ LLM Layer.
+          AJ_LLM_LAYER_URL: ${{ vars.AJ_LLM_LAYER_URL }}
+          AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}
+          LEDGERSLAB_MISSION_VENDORS: ${{ vars.LEDGERSLAB_MISSION_VENDORS }}
+          LEDGERSLAB_MISSION_TIER: ${{ vars.LEDGERSLAB_MISSION_TIER }}
           GITHUB_TOKEN: ${{ github.token }}
           LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
           LEDGERSLAB_PAID_CALLS: enabled

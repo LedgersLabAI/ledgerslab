@@ -135,7 +135,7 @@ def comment(payload: dict, key: bytes, issued_at: float | None = None) -> str:
 def read(comments, key: bytes, trusted: set[int]) -> dict[str, dict]:
     """Verified records by mission: the approval, and ``stopped`` when a stop
     record follows it. Untrusted authors and bad signatures are ignored."""
-    approved, stopped = {}, set()
+    approved, stopped = {}, {}
     for c in comments:
         if (c.get("user") or {}).get("id") not in trusted:
             continue
@@ -148,12 +148,12 @@ def read(comments, key: bytes, trusted: set[int]) -> dict[str, dict]:
             if not hmac.compare_digest(str(rec.get("sig", "")), sign(payload, key)):
                 continue
             if payload["kind"] == "stopped":
-                stopped.add(payload["mission"])
+                stopped.setdefault(payload["mission"], payload["issued_at"])
             elif payload["mission"] not in approved:
                 approved[payload["mission"]] = payload   # the first approval stands
     out = {}
     for mid, rec in approved.items():
-        out[mid] = dict(rec, stopped=mid in stopped)
+        out[mid] = dict(rec, stopped=mid in stopped, stopped_at=stopped.get(mid))
     return out
 
 

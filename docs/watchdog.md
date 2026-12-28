@@ -22,6 +22,7 @@ Code: [`runtime/watchdog.py`](../runtime/watchdog.py). Tests: `tests/test_watchd
 | `watchdog-error` | critical | The watchdog could not read GitHub |
 | `queue-empty` | warning | No eligible agent task (`agent-task` + `ready`, trusted author, not held, no open `depends on`) for 6 hours: the agents are idle |
 | `not-picked-up` | warning | An eligible task untouched for 3 hours: sweeps are not reaching it |
+| `overdue` | warning | A task handed to the agents 24 hours ago or more that is neither finished nor waiting for a person. It counts from when `ready` was added or a person last took a hold off, not from the last activity, so a task that keeps retrying is caught. It says why, if the task can't be taken |
 | `needs-human` | decision | An open issue labelled `needs-human` |
 | `daily` | ok | At 08:00 UTC, only when nothing at all is wrong (not merely nothing due), a one-line all-clear. If it stops arriving, the watchdog itself has stopped |
 
@@ -87,6 +88,7 @@ too. The recommended host is a Render cron job:
 | `LEDGERSLAB_ALERT_WEBHOOK` | secret | Optional Slack incoming-webhook URL (https only). Email, Slack or both may be set; with neither, every run exits 1, so the cron job shows as failed until one is set. With both, a failure on either fails the run and the other still delivers |
 | `LEDGERSLAB_WATCHDOG_TOKEN` | secret | Fine-grained, read-only GitHub token for this repository: Actions read, Checks read (for the failed jobs' messages), Issues read, Metadata read. Falls back to `LEDGERSLAB_TOWER_TOKEN` |
 | `LEDGERSLAB_WATCHDOG_TRUSTED_IDS` | setting | Trusted author ids, as for autonomous runs. Falls back to `LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS` |
+| `LEDGERSLAB_WATCHDOG_DEADLINE_HOURS` | setting | Hours an agent task may take before it is `overdue` (1 to 720, default 24) |
 | `LEDGERSLAB_WATCHDOG_INTERVAL_MIN` | setting | Minutes between runs (default 15) |
 | `LEDGERSLAB_WATCHDOG_REPO` | setting | Repository to watch (default `AJ78607860/ledgerslab`) |
 
