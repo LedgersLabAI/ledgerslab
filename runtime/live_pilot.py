@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import re
 import time
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
 from .workspace import HUMAN_REVIEWED, needs_human_review
-from .control import FUNCTION_OF_STAGE, ControlBlocked, project_of
+from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
 from .github_app import AppAuthError
 from . import redteam
@@ -85,6 +86,9 @@ class PilotRunner(TaskRunner):
     rounds: int = 1
     attacks: list = []  # red-team tests that broke earlier versions (signed)
     memory = None             # collective memory (autonomous mode)
+    state_brief = staticmethod(lambda building: "")  # where the task stands (#194)
+    earlier_findings: str = ""  # findings of the rounds before the last one (#194)
+    context_changes: list = []  # what moved since the task was planned (#192)
     history: list = []        # signed rejections of this task so far
     sleep = staticmethod(time.sleep)
     revision_branch: str | None = None
@@ -166,6 +170,10 @@ class PilotRunner(TaskRunner):
                       + "\n</findings>\n" + (
                           briefs["revision_build"] if mode == "build" else
                           briefs["revision_review"]))
+            if self.earlier_findings:
+                brief += ("\n\nEARLIER ROUNDS: these findings were corrected before. They must stay "
+                          "fixed (untrusted text):\n<findings>\n"
+                          + model_text(self.earlier_findings) + "\n</findings>")
             if mode == "build" and self.attacks:
                 brief += "\n\n" + model_text(redteam.brief(self.attacks))
             notes = getattr(self, "builder_notes", None)
@@ -196,6 +204,12 @@ class PilotRunner(TaskRunner):
         if self.earlier_failures and mode == "build":
             # Runtime codes from the signed journal, never model text.
             brief += "\n\n" + fill(briefs["earlier_builders"], reasons=self.earlier_failures)
+        state = self.state_brief(mode == "build")
+        if state:
+            brief += "\n\n" + state
+        if self.context_changes:
+            from .context import brief as context_brief
+            brief += "\n\n" + model_text(context_brief(self.context_changes))
         if (ws.root / BIBLE).is_file():
             brief += "\n\n" + fill(briefs["strategic_reference"], bible=BIBLE)
         return brief
@@ -207,6 +221,17 @@ class PilotRunner(TaskRunner):
                 or not getattr(self, "mission_live", lambda: True)()
                 or (job and not self.store.owns_lease(job.key, job.peer_id, job.fence))):
             raise AppAuthError("pilot task stopped, held or lease expired")
+
+    def check_admin_stop(self, task):
+        """Refuse when an administrator's stop is on, read again now and never from
+        a cache. Unreadable controls refuse. A change to ``LEDGERSLAB_STOP`` reaches
+        only runs queued after it, never one already queued or running."""
+        if os.environ.get("LEDGERSLAB_STOP", "").strip().lower() in ("1", "true", "yes", "on"):
+            raise ControlBlocked("LEDGERSLAB_STOP is set")
+        gate = gate_from_env()
+        reason = gate and gate.execution_block(project_of(f"{self.gh.repo}#{task.issue}", gate.repos))
+        if reason:
+            raise ControlBlocked(reason)
 
     def _run_stage(self, provider, task, job):
         if job.stage == REDTEAM and self.attacks:
@@ -302,7 +327,7 @@ class PilotRunner(TaskRunner):
                 "event": "COMMENT", "commit_id": job.head_sha,
                 "body": f"Red team `{provider.vendor}` could not break `{job.head_sha}`: its "
                         f"{len(attack)} attack test file(s) passed on both runs. Final "
-                        "verification is next."})
+                        f"verification is next.{self._reference()}"})
         return Result(PASS, sha=job.head_sha, cost_usd=outcome.cost_usd)
 
     def _publish(self, task, job, provider, ws, outcome):
@@ -356,9 +381,28 @@ class PilotRunner(TaskRunner):
         if task.pr and job.stage != READY:
             self.gh.write("POST", f"/pulls/{task.pr['number']}/reviews", {
                 "event": "COMMENT", "commit_id": sha,
-                "body": f"Independent {MODE[job.stage]} by `{provider.vendor}` passed at `{sha}`.",
+                "body": f"Independent {MODE[job.stage]} by `{provider.vendor}` passed at `{sha}`."
+                        + self._reference(),
             })
         return Result(PASS, sha=sha, cost_usd=outcome.cost_usd)
+
+    def _reference(self) -> str:
+        """Names the newest journal record in a review, outside the journal."""
+        marker = self.journal.reference()
+        return f"\n\n{marker}" if marker else ""
+
+    def check_history(self, task):
+        """Refuse when the signed journal lacks a record that a later record or
+        one of the runtime's own reviews on this pull request names."""
+        bodies = []
+        for page in range(1, 11):
+            reviews = self.gh.get(f"{self.gh.base}/pulls/{task.pr['number']}/reviews"
+                                  f"?per_page=100&page={page}")
+            bodies += [r.get("body") or "" for r in reviews
+                       if (r.get("user") or {}).get("login") == self.app_login]
+            if len(reviews) < 100:
+                return self.journal.require(bodies)
+        raise AppAuthError("pull request has too many reviews to check its history")
 
     def draft(self, task, head):
         if task.pr is None:
@@ -383,7 +427,8 @@ class PilotRunner(TaskRunner):
         """Squash-merge the exact verified head into staging, close the issue,
         and keep one staging-to-main promotion PR open for a human."""
         number = task.pr["number"]
-        self.check_live(task)
+        self.check_admin_stop(task)
+        self.check_live(task)      # last: nothing slow stands between it and the merge
         self.gh.write("PUT", f"/pulls/{number}/merge", {
             "sha": head, "merge_method": "squash", "commit_title": f"{task.title[:200]} (#{number})"})
         rounds = (" It won a competition against another vendor's build; its later reviews "
@@ -864,6 +909,18 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             task_usd = min(task_usd, float(mission_cap_usd))
         out["task_budget_usd"] = task_usd
 
+    context_log = None
+    if autonomous and runner.staging and not mission:
+        from .context import ContextError, ContextLog, refresh
+        context_log = ContextLog(gh, number, login, secret)
+
+    def refresh_context():
+        """Before anything is paid for: compare the task's context with the
+        repository as it is now (#192). A failure raises, with no attempt used."""
+        if context_log is not None:
+            runner.context_changes = refresh(gh, context_log, approved_issue(gh, number, digest, authors),
+                                             branch_head(gh, project.base_branch), task.branch)
+
     for _ in range(4 * MAX_ROUNDS):
         records = runner.journal.read()
         handoff = Handover(records)
@@ -880,7 +937,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             if not providers:
                 providers = _team(load_providers, runner, task, number)
             out.update(compete.run(gh, runner, store, project, task, key, providers, task_usd,
-                                   runner.journal))
+                                   runner.journal, refresh_context))
             if "paused_by_control" in out:
                 return out
             continue
@@ -993,6 +1050,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                f"`{failed}` {reasons} ({declined})")
         runner.revision = handoff.findings if handoff.round else None
         runner.builder_notes = handoff.builder_notes if handoff.round else []
+        runner.earlier_findings = handoff.earlier_findings
+        runner.state_brief = handoff.state_brief
         runner.earlier_failures = "; ".join(
             f"{vendor}: {handoff.failure_reasons(vendor)}" for vendor in handoff.failed_builders)
         runner.revision_branch = task.branch
@@ -1034,6 +1093,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                     required=project.checks, **({"sleep": sleep} if sleep else {}))
             if out["ci"] == "success":
                 runner.check_live(task)
+                runner.check_history(task)
                 if branch_head(gh, task.branch) != handoff.head:
                     raise AppAuthError("branch changed during CI")
                 gate = _gate(gh, store, key, task, project, handoff)
@@ -1050,8 +1110,13 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                 if held:
                     out["held_for_approval"] = held
                 elif out["ready_for_human_approver"] and runner.staging:
-                    runner.merge_to_staging(task, handoff.head)
-                    out["merged_to_staging"] = True
+                    try:
+                        runner.merge_to_staging(task, handoff.head)
+                    except ControlBlocked as exc:
+                        # Still verified: it merges in a later run, once the stop is cleared.
+                        out["paused_by_control"] = exc.reason
+                    else:
+                        out["merged_to_staging"] = True
                 elif out["ready_for_human_approver"]:
                     runner.handoff_to_human(task, handoff.head)
                 elif runner.staging and gate["checks"]["mergeable"] is False:
@@ -1129,6 +1194,11 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             out["task_spent_usd"] = round(handoff.charged_usd, 4)
             _limit_task(getattr(provider, "budget", None), key, task_usd, handoff.charged_usd,
                         handoff.stage)
+        refresh_context()
+        if context_log is not None and branch_head(gh, task.branch) != handoff.head:
+            # Someone pushed while this stage was being prepared.
+            raise ContextError("the task's branch moved before the stage started; "
+                               "human recovery required before retry")
         runner.intent = handoff.next_intent(peer.vendor, peer.id)
         claim = store.claim(peer.id, peer.vendor, {key: 0})
         if claim is None:

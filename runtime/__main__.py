@@ -1119,7 +1119,8 @@ def cmd_qa(args) -> int:
         return 0
     try:
         from .autonomous import SettingsError, apply, settings
-        project = dispatch_project("ledgerslab")
+        project = (dispatch_project("ledgerslab", require_image=False) if pending_only
+                   else dispatch_project("ledgerslab"))
         verify_workflow_context(os.environ, project.repository, autonomous=True)
         try:
             apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
@@ -1214,11 +1215,13 @@ def cmd_qa(args) -> int:
         report = qa.run(ctx, only=args.pr or None)
         others = {}
         if sweeps_other_repositories(args, os.environ):
-            # AJ's other repositories: review and comment only, through the AJ LLM Layer only.
-            others = qa_repos.run_others(
-                os.environ, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
-                stopped=lambda: _env_stop() or open_flag(gh, "team:stop"), gate=budget.control,
-                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)))
+            # AJ's other repositories, through the AJ LLM Layer only: review and comment,
+            # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
+            others = sweep_others(
+                os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
+                stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
+                redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
+                max_steps=args.max_steps)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1253,7 +1256,32 @@ def qa_budget(state, policy):
     return Budget(Store(state), policy, prices={})
 
 
-def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None) -> float:
+def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict:
+    """The other repositories' pass. Ledger's Lab's own results stand whatever
+    happens here, so a budget that can't be set up is reported, not raised."""
+    from . import qa_repos
+    try:
+        if qa_repos.provider_mode(env) != "ajllm":
+            qa_repos.require_layer(env)
+            budget = private_qa_budget(env, state, policy, gh, login, secret)
+        return qa_repos.run_others(env, budget=budget, secret=secret, gate=budget.control, **kw)
+    except (ValueError, AppAuthError, ProviderError, OSError) as exc:
+        return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
+
+
+def private_qa_budget(env, state, policy, gh, login, secret):
+    """The budget for AJ's other repositories when Ledger's Lab itself is on
+    OpenRouter: a ledger of its own, held to Layer QA's share of the week. What
+    OpenRouter spends is bounded by the agents' share, which is carried here
+    whole, so only Layer spend is counted on top of it."""
+    from . import qa_repos
+    budget = qa_budget(f"{state}.layer", policy)
+    qa_carry(env, budget, gh, login, secret, route="ajllm")
+    qa_repos.carry_others(env, budget, secret)
+    return budget
+
+
+def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=None) -> float:
     """Count what already spent this week against QA's weekly limit before
     anything new is spent: QA's own signed records on Ledger's Lab (earlier
     runs, whatever their runner) and the most the agents can spend this week.
@@ -1294,7 +1322,7 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None) -> flo
     # Layer QA's week: the key's week when it resets weekly, else 7 days.
     budget.week_start = layer_week_start((data or {}).get("limit_reset"), now)
     try:
-        earlier = qa.weekly_spent(gh, login, secret, now, budget.week_start)
+        earlier = qa.weekly_spent(gh, login, secret, now, budget.week_start, **({"route": route} if route else {}))
     except qa.QAError as exc:
         raise ValueError(f"QA's weekly spend could not be read: {exc}") from None
     budget.carry(earlier, "qa:ledgerslab")
@@ -1571,6 +1599,47 @@ def cmd_rsi(args) -> int:
     return 0 if card["verdict"] == "accept" else 1
 
 
+def cmd_rsi_cycle(args) -> int:
+    """One self-improvement cycle (docs/rsi.md). Exit 0: done, or nothing to do."""
+    from . import bench, elastic_cli, improve, rsi
+    from .autonomous import SettingsError, apply, settings
+    from .caliber import open_flag
+    from .elastic_run import ElasticRefused
+    from .pilot_spend import pilot_providers
+    try:
+        rsi.require_enabled()          # before anything else is read or called
+        if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("a cycle runs only from the workflow on main")
+        if args.state == ":memory:":
+            raise ValueError("a paid evaluation requires a filesystem ledger")
+        bench.verify_freeze()          # held-out tasks, and the commits their pins name
+        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        login = []
+
+        def connect():
+            ctx = elastic_cli.setup(switch=rsi.require_enabled)
+            logging.getLogger().handlers[0].addFilter(Redactor(ctx.gh.secret_values()))
+            login[:] = [ctx.login, ctx.secret]
+            return ctx.gh
+        client = improve.Client(connect)
+        client()
+        budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
+        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+                            push=improve.push_branch(),
+                            stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
+                            test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
+    except improve.Skipped as exc:
+        out = {"skipped": str(exc)}
+    except rsi.Refused as exc:
+        _emit({"refused": exc.reason, "rule": exc.rule})
+        return 2
+    except (AppAuthError, BudgetRefused, ElasticRefused, ProviderError, SettingsError, ValueError) as exc:
+        _emit({"error": str(exc)[:200]})
+        return 2
+    _emit(out)
+    return 0
+
+
 def cmd_stop(args) -> int:
     _store(args).stop(args.scope, args.reason)
     _emit({"stopped": args.scope})
@@ -1744,6 +1813,10 @@ def main(argv=None) -> int:
     r.add_argument("--target", default="cost_per_success_usd", help="the metric that must improve")
     r.add_argument("--out", default="", help="also write the signed scorecard here (JSON)")
     s.set_defaults(fn=cmd_rsi)
+    r = rsub.add_parser("cycle", help="propose one improvement, score it, and open a pull request "
+                                      "if it won (paid; the weekly workflow runs this)")
+    r.add_argument("--issue", type=int, required=True, help="the issue that keeps the loop's signed records")
+    r.set_defaults(fn=cmd_rsi_cycle)
     s = sub.add_parser("worker", help="durable worker: run autonomous tasks continuously "
                                       "(LEDGERSLAB_EXECUTOR=worker; docs/worker.md)")
     s.add_argument("--state-dir", default=os.environ.get("LEDGERSLAB_WORKER_STATE",

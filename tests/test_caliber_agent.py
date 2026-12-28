@@ -97,6 +97,14 @@ class FakeRepoAPI:
             ref = "refs/heads/" + unquote(rel.split("/heads/", 1)[1])
             sha = git("for-each-ref", "--format=%(objectname)", ref, cwd=self.bare)
             return 200, json.dumps([{"ref": ref, "object": {"sha": sha}}] if sha else []).encode()
+        if rel.startswith("/git/trees/"):
+            lines = git("ls-tree", "-r", rel.rsplit("/", 1)[1], cwd=self.bare).splitlines()
+            return 200, json.dumps({"truncated": False, "tree": [
+                {"path": line.split("\t")[1], "type": "blob", "sha": line.split()[2]}
+                for line in lines]}).encode()
+        if rel == "/pulls" and method == "GET" and "head" not in q:
+            return 200, json.dumps([self._pr(p) for p in self.prs.values()
+                                    if p["state"] == "open"]).encode()
         if rel == "/pulls" and method == "GET":
             head = q.get("head", [""])[0].split(":")[-1]
             return 200, json.dumps([self._pr(p) for p in self.prs.values()
@@ -134,11 +142,13 @@ class FakeRepoAPI:
             pr["state"], pr["merged_at"] = "closed", self.ts()
             return 200, b'{"merged": true}'
         if rel.endswith("/check-runs"):
-            return 200, json.dumps({"check_runs": self.checks}).encode()
+            runs = [{"id": n, **run} for n, run in enumerate(self.checks, 1)]
+            return 200, json.dumps({"total_count": len(runs), "check_runs": runs}).encode()
         return 404, b"{}"
 
     def _pr(self, p):
-        return {**p, "head": {"ref": p["head"]["ref"], "sha": self.sha(p["head"]["ref"])},
+        return {**p, "head": {"ref": p["head"]["ref"], "sha": self.sha(p["head"]["ref"]),
+                                  "repo": {"full_name": REPO}},
                 "mergeable": True}
 
 

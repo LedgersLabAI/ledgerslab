@@ -43,6 +43,22 @@ it comes from. Part 2 sets out proposals.
   - A new job or worker process therefore continues at the recorded stage.
   - Work that is already signed is not redone, and attempts already counted
     stay counted (`MAX_ATTEMPTS = 3` per stage).
+- **The context snapshot** (`runtime/context.py`, #191). A signed comment on
+  the task's issue records what the task was planned against: the base commit,
+  the issue's digest, the version of the repository's rules, the revisions of
+  the files it names, the paths of the tests that belong to them, the issues it
+  refers to, and the other open pull requests that change the same files.
+  - It holds digests, ids and paths only, never the issue's words or code.
+  - A signed snapshot with a missing field, or from another project, is refused.
+  - Before every paid stage of Ledger's Lab's own tasks it is compared with
+    the repository as it is now (#192). The agent is told what changed since the
+    task was planned. If the comparison fails, nothing is paid for and no
+    attempt is used. Competing builds are checked before each of their steps. Missions do not have this check yet.
+- **The handoff** (#194). Every agent is told, from the signed journal, the
+  current commit and the round. A builder is also told which stages passed, and
+  that a pass at an earlier commit no longer counts. From the third round on,
+  the findings of every earlier round are given too, so that a corrected defect
+  is not brought back. Reviewers are not told who passed the change before.
 - **Spend.** Each record carries its cost (`usd`) and an `econ` block of
   calls, tokens, exact models, steps and unreadable replies
   (`stage_numbers` in `runtime/live_pilot.py`). Budgets are therefore checked

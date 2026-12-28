@@ -263,3 +263,43 @@ def test_unlabelled_tasks_keep_the_normal_cycle(remote, monkeypatch):  # noqa: F
     out = advance()
     assert out["merged_to_staging"] is True and "competition" not in out
     assert not any("compete" in ref for ref in git("branch", "--list", cwd=api.bare).split())
+
+
+def _on_first(monkeypatch, seen_vendor, act):
+    """Run ``act`` once, just after ``seen_vendor`` is first called."""
+    done, call = [], Scripted.__call__
+
+    def wrapped(self, *args, **kwargs):
+        reply = call(self, *args, **kwargs)
+        if self.vendor == seen_vendor and not done:
+            done.append(True)
+            act()
+        return reply
+    monkeypatch.setattr(Scripted, "__call__", wrapped)
+
+
+def test_the_judge_is_told_when_the_base_moved_during_the_builds(remote, monkeypatch):  # noqa: F811
+    scripts = {"anthropic": write("X = 1\nY = 2\n") + [TESTS, PASSED], "google": write("X = 1\n"),
+               "openai": [TESTS, PASSED] * 3}
+    api, advance, seen = setup(remote, monkeypatch, scripts)
+
+    def move():
+        tree = git("rev-parse", f"{STAGING}^{{tree}}", cwd=api.bare)
+        new = git("-c", "user.name=x", "-c", "user.email=x@example.com", "commit-tree", tree, "-p", STAGING,
+                  "-m", "outside", cwd=api.bare)
+        git("update-ref", f"refs/heads/{STAGING}", new, cwd=api.bare)
+    _on_first(monkeypatch, "google", move)
+    advance()
+    first = {vendor: next(body for v, body in seen if v == vendor) for vendor in scripts}
+    assert "CONTEXT CHANGED" not in first["anthropic"] and "CONTEXT CHANGED" not in first["google"]
+    assert "the base branch moved" in first["openai"]
+
+
+def test_an_entrant_whose_branch_moved_is_not_judged(remote, monkeypatch):  # noqa: F811
+    scripts = {"anthropic": write("X = 1\nY = 2\n"), "google": write("X = 1\n"), "openai": [TESTS, PASSED]}
+    api, advance, seen = setup(remote, monkeypatch, scripts)
+    _on_first(monkeypatch, "google", lambda: git(
+        "update-ref", f"refs/heads/{lane_branch(7, 'anthropic', 1)}", STAGING, cwd=api.bare))
+    with pytest.raises(AppAuthError, match="branch moved before it was judged"):
+        advance()
+    assert not any(vendor == "openai" for vendor, _ in seen)      # nothing was paid for

@@ -239,10 +239,11 @@ def place_winner(gh, task, handoff, sleep=time.sleep) -> None:
 
 
 def run(gh, runner, store, project, task, key: str, providers: list, task_usd: float,
-        journal) -> dict:
+        journal, refresh=lambda: None) -> dict:
     """Advance the competition to a signed decision. Returns a report; a
-    control pause returns early and the next pass resumes from the journal."""
-    from .live_pilot import _limit_task
+    control pause returns early and the next pass resumes from the journal.
+    ``refresh`` checks the task's context before every paid step (#192)."""
+    from .live_pilot import _limit_task, branch_head
     number = task.issue
     builders, judge = providers[:2], providers[2]
     peers = {p.vendor: p for p in runner.peers}
@@ -266,6 +267,10 @@ def run(gh, runner, store, project, task, key: str, providers: list, task_usd: f
                 lane, stage = todo
                 entrant = entrants[lane]
                 provider = judge if stage == JUDGE else builders[LANES.index(lane)]
+                refresh()
+                if stage == JUDGE and branch_head(gh, entrant.branch) != entrant.head:
+                    raise AppAuthError("an entrant's branch moved before it was judged; "
+                                       "human recovery required before retry")
                 paused = _stage(gh, runner, store, project, task, key, lane, lanes[lane],
                                 entrant, stage, provider, peers[provider.vendor], cap, spent,
                                 _limit_task)

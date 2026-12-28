@@ -416,6 +416,16 @@ def author_vendors(gh, pr: dict, login: str, secret: bytes) -> tuple[set[str], b
 ELASTIC_BRANCH = re.compile(r"elastic/issue-(\d+)(?:-[0-9a-f]{12})?/combined$")
 
 
+def fixed_by(fixes: list) -> set[str]:
+    """Vendors whose fix may be in the change, so none of them may judge it. A
+    vendor is left out only when the signed record says its work was dropped
+    before any push was tried: it then wrote none of what is reviewed. A push
+    that failed may still have landed, so it counts as a fix."""
+    return {f["fixer_vendor"] for f in fixes if f.get("fixer_vendor")
+            and not (f.get("ok") is False and not f.get("pushed")
+                     and (f.get("limit") or f.get("stopped") or f.get("dropped")))}
+
+
 def elastic_authors(gh, issue: int, pr: dict, login: str, secret: bytes) -> set[str]:
     """Who wrote a combined elastic branch: every vendor that built or improved
     a part, from the runtime's signed record of the combined commit. That record
@@ -1021,11 +1031,18 @@ def trusted_pr(pr: dict, repo: str, trusted: set) -> bool:
             and int((pr.get("user") or {}).get("id") or 0) in trusted)
 
 
-def fixable(pr: dict, repo: str, trusted: set) -> bool:
+def fixable(pr: dict, repo: str, trusted: set, protected: frozenset = frozenset()) -> bool:
     """Same repository, a trusted author, not an agent task's or long-lived branch."""
     branch = (pr.get("head") or {}).get("ref") or ""
     return (trusted_pr(pr, repo, trusted) and not AGENT_BRANCH.fullmatch(branch)
-            and branch not in ("main", "staging") and not pr.get("draft"))
+            and branch not in {"main", "staging", *protected} and not pr.get("draft"))
+
+
+def may_fix(ctx: Context, pr: dict) -> bool:
+    """Whether QA may push to this pull request's branch now. Asked again before
+    every fix: the settings or the protected branches may have changed since the
+    review (independent review of #316)."""
+    return ctx.make_ws is not None and fixable(pr, ctx.gh.repo, ctx.trusted, ctx.protected)
 
 
 # -------------------------------------------------------------- the loop ---
@@ -1038,6 +1055,7 @@ class Context:
     providers: list
     trusted: set
     make_ws: object = None        # (branch) -> Workspace, isolated, tests in the container
+    check_ws: object = None       # the same without push access, for checks only (default: make_ws)
     make_agent: object = None     # (provider, ws) -> Agent
     memory: object = None
     stopped: object = None        # () -> bool
@@ -1058,6 +1076,8 @@ class Context:
     required_check: str = REQUIRED_CHECK
     check_app: str = CI_APP      # the App that publishes the required check (its slug)
     private: bool = False
+    private_fixes: bool = False  # AJ listed this repository in LEDGERSLAB_QA_FIXES: QA may push a fix to it
+    protected: frozenset = frozenset()  # that repository's long-lived branches, never pushed to
     max_prs: int | None = None    # pull requests given paid work per pass (the repository's dollar limit)
     # Pull requests that already took one of this pass's paid slots. A slot is
     # taken only when a paid step is reserved, never for a pull request that
@@ -1368,7 +1388,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _signoff(ctx, pr, done[-1], history)
     if done:
         last = done[-1]
-        if not last.get("fixable"):
+        if not last.get("fixable") or not may_fix(ctx, pr):
             return {"pr": n, "status": "changes requested"}
         tried = [f for f in fixes if f.get("from_head") == head]
         ok = [f for f in tried if f.get("ok")]
@@ -1402,7 +1422,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _stop(ctx, n, head, "a person decides", str(exc), "too many commits to prove authorship")
     except AuthorshipUnproven as exc:
         return _stop(ctx, n, head, "a person decides", str(exc), "authorship not proven")
-    fixers = {f.get("fixer_vendor") for f in fixes if f.get("fixer_vendor")}
+    fixers = fixed_by(fixes)
     silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"}
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
@@ -1424,10 +1444,10 @@ def step(ctx: Context, pr: dict) -> dict:
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
     mut = None
-    can_fix = fixable(pr, ctx.gh.repo, ctx.trusted) and ctx.make_ws is not None
+    can_fix = may_fix(ctx, pr)
     if result.verdict == "pass":
         try:
-            mut = mutation(ctx.make_ws, pr, m)
+            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m)
         except Exception as exc:  # noqa: BLE001  the check could not run: said, never assumed
             mut = {"tests": [], "caught": None, "error": f"{type(exc).__name__} while preparing it"}
         if mut is not None and mut.get("error"):
@@ -1479,7 +1499,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     models disagreeing is not settled by another round."""
     n, head = pr["number"], pr["head"]["sha"]
     reviewers = {r.get("qa_vendor") for r in history if r.get("kind") == "review"}
-    fixers = {r.get("fixer_vendor") for r in history if r.get("kind") == "fix"}
+    fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
@@ -1625,7 +1645,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             ctx.say(n, note_comment("fix not pushed", f"the fixer (`{provider.vendor}`) did not finish with "
                                     f"passing tests ({safe(outcome.failure or outcome.status)}). Another "
                                     "vendor may try; the checklist above stands.", ctx.secret,
-                                    {**base_record, "pushed": None, **charged(), "ok": False}))
+                                    {**base_record, "pushed": None, **charged(), "ok": False,
+                                     "dropped": True}))
             return {"pr": n, "status": "fix failed", "vendor": provider.vendor}
         ctx.check(provider, "build")       # a stop pressed during the fix wins over the push
         try:
@@ -1776,16 +1797,18 @@ def _learn(ctx: Context, pr: dict, reviews: list, fixes: list) -> None:
 def private_route(ctx: Context) -> None:
     """Another of AJ's repositories (Caliber, AJ Assistant, ...) is private: its
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
-    one vendor, as personal data. Nothing from it is pushed, fixed or written
-    to Ledger's Lab's memory. Raises QAError otherwise: refused, never degraded."""
+    one vendor, as private code. Nothing from it is written to Ledger's Lab's
+    memory, and QA pushes a fix only where AJ said it may. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
-                                or getattr(p, "data_class", "") != "personal" for p in ctx.providers):
+                                or getattr(p, "data_class", "") != "code" for p in ctx.providers):
         raise QAError("a private repository is reviewed only through the AJ LLM Layer, "
-                      "one pinned vendor per reviewer, as personal data")
-    if ctx.make_ws is not None or ctx.make_agent is not None or ctx.memory is not None:
-        raise QAError("a private repository is reviewed and commented on only: no fixes, no shared memory")
+                      "one pinned vendor per reviewer, as private code")
+    if ctx.memory is not None:
+        raise QAError("a private repository shares no memory with Ledger's Lab")
+    if not ctx.private_fixes and any(t is not None for t in (ctx.make_ws, ctx.check_ws, ctx.make_agent)):
+        raise QAError("a private repository is reviewed and commented on only, unless LEDGERSLAB_QA_FIXES names it")
 
 
 def _head_moved(ctx: Context, pr: dict) -> bool:

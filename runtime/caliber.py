@@ -38,6 +38,7 @@ MARKER = re.compile(r"<!-- ledgerslab (\{.*?\}) -->")
 MODE = {READY: "build", REVIEW1: "improve", REDTEAM: "redteam", REVIEW2: "verify"}
 OK_CHECKS = {"success", "neutral", "skipped"}
 REQUIRED_CHECKS = CALIBER_CHECKS
+MAX_CHECK_PAGES = 20  # 2,000 checks on one commit; more than that blocks
 BLOCKED_LABELS = {"hold", "needs-aj", "needs-human", "design:needed"}
 
 
@@ -486,15 +487,45 @@ def required_checks_passed(runs: list[dict], required=REQUIRED_CHECKS) -> bool:
     return required <= passed
 
 
+def all_check_runs(gh: WriteClient, sha: str) -> list[dict] | None:
+    """Every check run on the commit, or None when the list is not known to be
+    complete: a malformed page, run or total, more pages than MAX_CHECK_PAGES,
+    or fewer runs than the highest total GitHub stated on any page. A caller
+    must never read None as passing."""
+    runs: dict[int, dict] = {}
+    total = 0
+    for page in range(1, MAX_CHECK_PAGES + 1):
+        data = gh.get(f"{gh.base}/commits/{sha}/check-runs?per_page=100&page={page}")
+        if not isinstance(data, dict):
+            return None
+        batch, stated = data.get("check_runs"), data.get("total_count")
+        if not isinstance(batch, list) or type(stated) is not int or stated < 0:
+            return None
+        if any(not isinstance(run, dict) or type(run.get("id")) is not int for run in batch):
+            return None
+        total = max(total, stated)
+        for run in batch:
+            # A check that starts between two reads can shift a run onto both pages.
+            runs.setdefault(run["id"], run)
+        if len(batch) < 100 or len(runs) >= total:
+            return list(runs.values()) if len(runs) >= total else None
+    return None
+
+
 def wait_for_ci(gh: WriteClient, store: Store, sha: str, timeout: float = 1200,
                 grace: float = 180, poll: float = 20, sleep=time.sleep, required=REQUIRED_CHECKS) -> str:
     """Wait for the configured repository CI on the verified commit."""
     start = time.monotonic()
     while True:
-        runs = gh.get(f"{gh.base}/commits/{sha}/check-runs?per_page=100").get("check_runs", [])
-        runs = [r for r in runs if r.get("app", {}).get("slug") != "ledgerslab"]
+        found = all_check_runs(gh, sha)
+        runs = [r for r in found or [] if r.get("app", {}).get("slug") != "ledgerslab"]
         pending = [r for r in runs if r.get("status") != "completed"]
         elapsed = time.monotonic() - start
+        if found is None:  # incomplete: read again, and never decide on part of the list
+            if elapsed > timeout:
+                return "pending"
+            sleep(poll)
+            continue
         if runs and not pending:
             for r in runs:
                 store.record_ci(sha, f"check:{r['name']}", r.get("conclusion") or "failure")
@@ -524,8 +555,8 @@ def merge_gate(gh: WriteClient, store: Store, key: str, task: TaskRef, project: 
     sha = pr["head"]["sha"]
     t = store.task(key)
     vendors = {v for _, v, _ in store.touches(key)}
-    runs = gh.get(f"{gh.base}/commits/{sha}/check-runs?per_page=100").get("check_runs", [])
-    checks_green = required_checks_passed(runs, project.checks if project else REQUIRED_CHECKS) and all(
+    runs = all_check_runs(gh, sha)
+    checks_green = runs is not None and required_checks_passed(runs, project.checks if project else REQUIRED_CHECKS) and all(
                        r.get("status") == "completed" and r.get("conclusion") in OK_CHECKS
                        for r in runs)
     checks = {
