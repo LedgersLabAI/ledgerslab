@@ -77,11 +77,17 @@ def refused(rule, fn, *args, **kw):
     return caught.value.reason
 
 
+@pytest.fixture(autouse=True)
+def this_interpreter(monkeypatch):
+    """The tasks' commands say ``python``; use this interpreter, wherever they are read."""
+    load = bench.load_tasks
+    monkeypatch.setattr(bench, "load_tasks", lambda *a: [
+        dataclasses.replace(t, test=t.test.replace("python", sys.executable, 1),
+                            accept=t.accept.replace("python", sys.executable, 1)) for t in load(*a)])
+
+
 def held_out():
-    """The held-out tasks, with their commands run by this interpreter."""
-    return [dataclasses.replace(t, test=t.test.replace("python", sys.executable, 1),
-                                accept=t.accept.replace("python", sys.executable, 1))
-            for t in bench.frozen_tasks("held_out")]
+    return bench.frozen_tasks("held_out")
 
 
 def solution(task):
@@ -392,6 +398,20 @@ def test_the_card_names_the_tasks_that_ran_not_what_the_checkout_holds_later(rep
     with pytest.raises(rsi.Refused, match="do not match") as caught:
         rsi.evaluate(plan, team(budget, fake), budget, SECRET, env=ON)
     assert not fake.calls and task.id not in str(caught.value)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_run_reads_its_tasks_from_the_checked_copy_without_caches(tmp_path):
+    task = held_out()[0]
+    source = Path(shutil.copytree(task.root, tmp_path / "source" / task.id))
+    for part in ("repo", "accept"):
+        for cache in bench.CACHES:
+            (source / part / cache).mkdir(exist_ok=True)
+            (source / part / cache / "planted.pyc").write_bytes(b"other code")
+    stale = dataclasses.replace(task, root=source, brief="other", test="other", accept="other")
+    [copy] = bench.snapshot([stale], tmp_path / "copy")
+    assert copy == dataclasses.replace(task, root=copy.root) and copy.root != source
+    assert not [p for p in copy.root.rglob("*") if p.name in (*bench.CACHES, "planted.pyc")]
 
 
 @pytest.mark.rule("RSI-2")

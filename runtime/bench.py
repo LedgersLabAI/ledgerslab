@@ -24,7 +24,6 @@ credential-looking environment variables.
 """
 from __future__ import annotations
 
-import dataclasses
 import functools
 import hashlib
 import json
@@ -90,6 +89,9 @@ def load_tasks(root: Path = BENCH_DIR, only: list[str] | None = None) -> list[Be
     return tasks
 
 
+CACHES = ("__pycache__", ".pytest_cache")
+
+
 def copy_tree(src: Path, dst: Path) -> None:
     """Copy a task's files to a working folder the caller can change.
 
@@ -97,8 +99,10 @@ def copy_tree(src: Path, dst: Path) -> None:
     of a read-only checkout stays read-only. Agents run the test suite on
     exactly such a checkout (a read-only mount, as an unprivileged user), so
     the copy is made writable by its owner: otherwise every benchmark test
-    fails there, and with it every agent build of this repository."""
-    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    fails there, and with it every agent build of this repository. Caches stay
+    behind: ``tree_digest`` does not cover them, and Python would run them."""
+    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=shutil.copyfile,
+                    ignore=shutil.ignore_patterns(*CACHES))
     for path in (dst, *dst.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
@@ -145,7 +149,7 @@ def tree_digest(root: Path) -> str:
         rel = path.relative_to(root)
         if path.is_symlink():
             raise ValueError("a benchmark task may not hold links")
-        if path.is_file() and not {"__pycache__", ".pytest_cache"} & set(rel.parts):
+        if path.is_file() and not set(CACHES) & set(rel.parts):
             content = path.read_bytes()
             digest.update(f"{rel.as_posix()}\0{len(content)}\0".encode() + content)
     return digest.hexdigest()[:40]
@@ -290,8 +294,9 @@ def frozen_tasks(split: str, only: list[str] | None = None) -> list[BenchTask]:
 
 
 def snapshot(tasks: list[BenchTask], folder: Path) -> list[BenchTask]:
-    """The tasks, copied to ``folder`` and checked there against their pins, so a
-    long run uses the same files from start to end. Errors never name a task."""
+    """The tasks, copied to ``folder``, checked there against their pins and read
+    from there, so a long run uses the same files and commands from start to end.
+    Errors never name a task."""
     pinned = manifest()["held_out"]["tasks"]
     copies = []
     for i, task in enumerate(tasks):
@@ -299,7 +304,7 @@ def snapshot(tasks: list[BenchTask], folder: Path) -> list[BenchTask]:
         copy_tree(task.root, root)
         if not _holds(root, "tasks", pinned.get(id_hash(task.id), {"source_commit": ""})):
             raise ValueError("a held-out task does not match bench/manifest.json")
-        copies.append(dataclasses.replace(task, root=root))
+        copies += load_tasks(root.parent, [task.id])
     return copies
 
 

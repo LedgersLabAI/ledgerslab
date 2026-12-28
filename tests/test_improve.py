@@ -11,7 +11,7 @@ from runtime import bench, improve, rsi
 from runtime.agent_definition import at_commit
 from runtime.budget import WEEK_SECONDS
 from tests.test_rsi import (MARK, MODELS, ON, SECRET, FakeModels, git, held_out, ledger, refused,  # noqa: F401
-                            repo, team)
+                            repo, team, this_interpreter)
 
 LOGIN, NOW = "quadrahelm[bot]", 2_000_000_000.0
 ROOT = Path(__file__).resolve().parents[1]
