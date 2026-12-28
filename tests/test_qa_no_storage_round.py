@@ -22,7 +22,7 @@ NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc).timestamp()
 REPO = "AJ78607860/Caliber"
 MODELS = "openai/m,z-ai/glm,moonshotai/kimi"
 ENV = {**pilot_env(), "LEDGERSLAB_QA_MODELS": MODELS, "LEDGERSLAB_QA_REPOS": REPO,
-       "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30"}
+       "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30:zdr-only"}
 
 
 class OpenRouter:
@@ -33,7 +33,7 @@ class OpenRouter:
         if url.endswith("/key"):
             return 200, json.dumps({"data": SAFE_KEY}).encode()
         if url.endswith("/endpoints/zdr"):
-            return 200, json.dumps({"data": [{"model_id": m, "tag": self.tag} for m in self.quiet.split(",")]}).encode()
+            return 200, json.dumps({"data": [{"model_id": m, "tag": self.tag} for m in self.quiet.split(",") if m]}).encode()
         if url.endswith("/models"):
             return 200, json.dumps({"data": [{"id": m, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
                                              for m in self.priced.split(",")]}).encode()
@@ -77,8 +77,10 @@ def test_the_round_names_one_listed_repository_and_a_last_day():
 
 
 @pytest.mark.parametrize("value", [
-    REPO, f"{REPO}:", f"{REPO}:soon", f"{REPO}:20261230", f"{REPO}:2026-13-01", "other/repo:2026-12-30",
-    "2026-12-30", f"{REPO}:2027-01-12", f"{REPO}:2026-12-30,other/repo:2026-12-30"])
+    REPO, f"{REPO}:", f"{REPO}::zdr-only", f"{REPO}:soon:zdr-only", f"{REPO}:20261230:zdr-only",
+    f"{REPO}:2026-13-01:zdr-only", "other/repo:2026-12-30:zdr-only", "2026-12-30:zdr-only",
+    f"{REPO}:2027-01-12:zdr-only", f"{REPO}:2026-12-30:zdr-only,other/repo:2026-12-30:zdr-only",
+    f"{REPO}:2026-12-30:zdr-only:x"])
 def test_an_unclear_or_open_ended_round_is_refused(value):
     with pytest.raises(ValueError):
         qa_repos.parse_round({**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": value}, targets(), NOW)
@@ -90,6 +92,16 @@ def test_an_unclear_or_open_ended_round_is_refused(value):
 def test_a_round_never_fixes_and_spends_only_from_the_agents_key(extra):
     with pytest.raises(ValueError):
         qa_repos.parse_round({**ENV, **extra}, targets(), NOW)
+
+
+@pytest.mark.parametrize("ending", ["", ":", ":yes", ":ZDR-only"])
+def test_without_the_administrators_word_on_retention_nothing_is_sent(ending):
+    """No key can read the account's retention setting, so an unconfirmed one is refused."""
+    t, api = OpenRouter(), API()
+    env = {**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30{ending}"}
+    with pytest.raises(ValueError, match="ZDR only"):
+        run(env, app=App(transport=api), transport=t, round_budget=budget())
+    assert t.sent == [] and api.paths == []
 
 
 # ------------------------------------------------------------ the request ---
@@ -137,6 +149,9 @@ def test_each_pull_request_is_reviewed_once_even_after_a_new_push():
     assert qa.run(round_ctx(gh, ps))[0]["status"] == "reviewed: qa:pass"
     gh.prs[7]["head"]["sha"] = HEAD2
     assert qa.run(round_ctx(gh, ps))[0]["status"] == "reviewed once in this round"
+    later = round_ctx(gh, ps)
+    later.once = "2027-01-05"                    # the administrator moved the last day
+    assert qa.run(later)[0]["status"] == "reviewed once in this round"
     assert sum(len(p.calls) for p in ps) == 1
     record = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review"][0]
     assert record["once"] == "2026-12-30" and record["seconds"] >= 0 and record["cost_usd"] == 0.2
@@ -183,6 +198,18 @@ def test_a_round_needs_two_companies_on_quiet_hosts(listed):
     out = run(ENV, transport=t, round_budget=budget())
     assert out[REPO][0]["status"] == "error" and "fewer than two" in out[REPO][0]["detail"] and t.sent == []
     assert out[REPO][1]["models"] == [m for m in MODELS.split(",") if m != listed]     # named here too
+
+
+@pytest.mark.parametrize("data", [None, {}, "x", [None], [{"id": "openai/m", "tag": "x"}]])
+def test_a_list_that_cannot_be_read_is_an_error_and_blames_no_model(data):
+    t = OpenRouter()
+
+    def odd(method, url, headers, body, timeout):
+        if url.endswith("/endpoints/zdr"):
+            return 200, json.dumps({"data": data}).encode()
+        return t(method, url, headers, body, timeout)
+    out = run(ENV, transport=odd, round_budget=budget())
+    assert len(out[REPO]) == 1 and "could not be read" in out[REPO][0]["detail"] and t.sent == []
 
 
 def test_a_model_left_out_needs_no_price(monkeypatch):

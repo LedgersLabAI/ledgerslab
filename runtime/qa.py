@@ -1375,7 +1375,8 @@ def step(ctx: Context, pr: dict) -> dict:
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
     here = [r for r in history if r.get("head") == head]
-    if ctx.once and any(r.get("once") == ctx.once for r in reviews):
+    # Any round's review counts: a changed last day must not send the code out again.
+    if ctx.once and any(r.get("once") for r in reviews):
         return {"pr": n, "status": "reviewed once in this round"}
     if any(r.get("kind") in ("stop", "skip") for r in here):
         return {"pr": n, "status": "waiting for a person"}

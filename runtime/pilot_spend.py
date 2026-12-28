@@ -220,12 +220,16 @@ def quiet_hosts(providers, left_out: list) -> list:
     host. The names of the others go in ``left_out``, also when this refuses: asking
     those would only be refused, pull request after pull request. Free: OpenRouter's
     public list. It is a filter, not the protection: every request carries its own
-    limits, and a host that keeps nothing cannot collect either. Two companies must
+    limits. The list has no separate mark for data collection, and needs none: "an
+    endpoint that doesn't retain your data can't later use that data for training"
+    (openrouter.ai/blog/insights/zero-data-retention). Two companies must
     remain, or a change by one of them could have no independent reviewer."""
     entries = providers[0].metadata("/api/v1/endpoints/zdr")
-    listed = {e.get("model_id") for e in entries if isinstance(e, dict)
-              and str(e.get("tag") or "").split("/")[0] not in SAFETY_RETENTION_HOSTS
-              } if isinstance(entries, list) else set()
+    if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and isinstance(e.get("model_id"), str) for e in entries):
+        raise ProviderError("OpenRouter's list of zero-retention hosts could not be read")
+    listed = {e["model_id"] for e in entries
+              if str(e.get("tag") or "").split("/")[0] not in SAFETY_RETENTION_HOSTS}
     left_out += [p.model for p in providers if p.model not in listed]
     kept = [p for p in providers if p.model in listed]
     if len(kept) < 2:

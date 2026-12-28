@@ -31,7 +31,7 @@ repositories"):
   "image": "registry/name@sha256:..."}}``. Both keys are optional. Only then may
   the review App hold contents:write, and only a token used for git carries it.
 - ``LEDGERSLAB_QA_REPO_USD``: the most one pass may spend on one repository.
-- ``LEDGERSLAB_QA_NO_STORAGE_ROUND`` (AJ, 28 Dec 2026): ``owner/name:YYYY-MM-DD``,
+- ``LEDGERSLAB_QA_NO_STORAGE_ROUND`` (AJ, 28 Dec 2026): ``owner/name:YYYY-MM-DD:zdr-only``,
   one review round of one listed repository by models from any company, through
   OpenRouter and only on hosts that neither keep nor train on what they are sent.
   Each pull request is reviewed once, and nothing after that date (UTC). Every
@@ -205,6 +205,10 @@ def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:
 
 ROUND = "LEDGERSLAB_QA_NO_STORAGE_ROUND"
 MAX_ROUND_DAYS = 14
+# The administrator's word that the OpenRouter account allows no host that keeps
+# prompts, not even for abuse checks. No key can read that setting, so without this
+# word the round is refused and nothing is sent.
+ZDR_ONLY = "zdr-only"
 
 
 @dataclass(frozen=True)
@@ -223,15 +227,18 @@ def parse_round(env, targets: list[Target], now: float | None = None) -> Round |
     raw = (env.get(ROUND) or "").strip()
     if not raw:
         return None
-    repo, _, until = raw.rpartition(":")
+    repo, until, confirmed = (*raw.split(":"), "", "")[:3] if raw.count(":") <= 2 else ("", "", "")
     if repo.lower() not in {t.repo.lower() for t in targets}:
-        raise ValueError(f"{ROUND}: owner/name:YYYY-MM-DD, for one repository in LEDGERSLAB_QA_REPOS")
+        raise ValueError(f"{ROUND}: owner/name:YYYY-MM-DD:{ZDR_ONLY}, for one repository in LEDGERSLAB_QA_REPOS")
     try:
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", until):
             raise ValueError
         last = datetime.date.fromisoformat(until)
     except ValueError:
         raise ValueError(f"{ROUND}: the last day must be a date, YYYY-MM-DD") from None
+    if confirmed != ZDR_ONLY:
+        raise ValueError(f"{ROUND}: set the OpenRouter account to 'ZDR only' first, then end the value "
+                         f"with :{ZDR_ONLY}. By default the account also allows hosts that may keep prompts")
     today = datetime.datetime.fromtimestamp(time.time() if now is None else now, datetime.timezone.utc).date()
     if last > today + datetime.timedelta(days=MAX_ROUND_DAYS):
         raise ValueError(f"{ROUND}: a round lasts at most {MAX_ROUND_DAYS} days")
