@@ -25,12 +25,14 @@ ENV = {**pilot_env(), "LEDGERSLAB_QA_MODELS": MODELS, "LEDGERSLAB_QA_REPOS": REP
 
 
 class OpenRouter:
-    def __init__(self):
-        self.sent = []
+    def __init__(self, quiet=MODELS):
+        self.sent, self.quiet = [], quiet
 
     def __call__(self, method, url, headers, body, timeout):
         if url.endswith("/key"):
             return 200, json.dumps({"data": SAFE_KEY}).encode()
+        if url.endswith("/endpoints/zdr"):
+            return 200, json.dumps({"data": [{"model_id": m} for m in self.quiet.split(",")]}).encode()
         if url.endswith("/models"):
             return 200, json.dumps({"data": [{"id": m, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
                                              for m in MODELS.split(",")]}).encode()
@@ -164,6 +166,21 @@ def test_the_pass_uses_no_layer_and_the_openrouter_budget(monkeypatch):
     assert all(p.no_storage and p.budget is ledger for p in ctx.providers)
 
 
+def test_a_model_on_no_quiet_host_is_left_out_and_named(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(qa, "run", lambda ctx, base: seen.update(ctx=ctx) or [])
+    out = run(ENV, transport=OpenRouter("z-ai/glm,moonshotai/kimi"), round_budget=budget())
+    assert {p.vendor for p in seen["ctx"].providers} == {"z-ai", "moonshotai"}
+    assert out[REPO] == [{"status": "left out: no host that keeps nothing", "models": ["openai/m"]}]
+
+
+@pytest.mark.parametrize("listed", ["z-ai/glm", ""])
+def test_a_round_needs_two_companies_on_quiet_hosts(listed):
+    t = OpenRouter(listed)
+    out = run(ENV, transport=t, round_budget=budget())
+    assert out[REPO][0]["status"] == "error" and "fewer than two" in out[REPO][0]["detail"] and t.sent == []
+
+
 def test_after_the_last_day_nothing_is_sent_and_nothing_falls_back_to_the_layer():
     t, api = OpenRouter(), API()
     late = datetime(2026, 12, 31, 0, 1, tzinfo=timezone.utc).timestamp()
@@ -187,6 +204,7 @@ def test_other_repositories_are_reviewed_on_the_layer_beside_a_round(monkeypatch
     seen = {}
     monkeypatch.setattr(qa, "run", lambda ctx, base: seen.setdefault(ctx.gh.repo, ctx) and [])
     monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda *a, **kw: [quiet("openai")])
+    monkeypatch.setattr("runtime.pilot_spend.quiet_hosts", lambda ps: (ps, []))
     env = {**ENV, "LEDGERSLAB_QA_REPOS": f"{REPO},AJ78607860/other", "AJ_LLM_LAYER_URL": "https://l.example",
            "AJ_LLM_LAYER_KEY": "k" * 40}
 

@@ -480,9 +480,10 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             if in_round:
                 if round_budget is None:
                     raise ValueError("a no-storage round needs the OpenRouter budget")
-                from .pilot_spend import pilot_providers
+                from .pilot_spend import pilot_providers, quiet_hosts
                 kw = {} if transport is None else {"transport": transport}
-                providers = pilot_providers(env, round_budget, qa=True, no_storage=True, **kw)
+                providers, left_out = quiet_hosts(
+                    pilot_providers(env, round_budget, qa=True, no_storage=True, **kw))
             else:
                 providers = layer_providers(env, budget, "code", transport)
             gh = review_client(app, installation, t.repo)
@@ -500,6 +501,8 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
                              protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
+            if in_round and left_out:
+                out[t.repo].append({"status": "left out: no host that keeps nothing", "models": left_out})
         except Exception as exc:  # noqa: BLE001  one repository never stops the others
             out[t.repo] = [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:160]}]
     return out

@@ -204,3 +204,16 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
             raise ProviderError("pilot model pricing missing or invalid") from None
         budget.prices[("openrouter", model)] = rate
     return providers
+
+
+def quiet_hosts(providers) -> tuple[list, list]:
+    """The no-storage providers whose model OpenRouter now lists on a zero-retention
+    host, and the names of the others: asking those would only be refused, pull
+    request after pull request. Free: OpenRouter's public list. Two companies must
+    remain, or a change by one of them could have no independent reviewer."""
+    entries = providers[0].metadata("/api/v1/endpoints/zdr")
+    listed = {e.get("model_id") for e in entries if isinstance(e, dict)} if isinstance(entries, list) else set()
+    kept = [p for p in providers if p.model in listed]
+    if len(kept) < 2:
+        raise ProviderError("fewer than two configured models have a host that keeps nothing")
+    return kept, [p.model for p in providers if p.model not in listed]
