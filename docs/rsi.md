@@ -1,8 +1,9 @@
-# Self-improvement, phase 0
+# Self-improvement
 
 How the [RSI Bible](quadrahelm-rsi-bible.md)'s foundations are built: a versioned
-agent definition, a frozen benchmark and an evaluator that signs a scorecard.
-Nothing here proposes, merges or releases a change; those are phases 1 to 3.
+agent definition, a frozen benchmark, an evaluator that signs a scorecard, and a
+weekly cycle in which the agents propose one change to themselves. Nothing here
+merges or releases a change: a person does.
 
 **Status:** implemented and tested with fake models. No paid evaluation has been
 run, so there is no baseline scorecard yet.
@@ -11,6 +12,38 @@ run, so there is no baseline scorecard yet.
 
 `LEDGERSLAB_SELF_IMPROVE` must be exactly `on`. Unset, `off` or any other value
 disables every `rsi` command (RSI-7). The default is off.
+
+As a repository variable it also starts the weekly cycle, which spends money. The
+workflow runs from `main`, so the code must be promoted there first.
+
+## The weekly cycle
+
+`.github/workflows/self-improve.yml` runs `python -m runtime rsi cycle --issue 265`.
+It starts every day for free, and does nothing until seven days have passed since
+the last cycle.
+
+1. **Checks.** It stops here, unpaid, if an improvement is already open, if three
+   pull requests are open (QH-1), if `staging` has another agent version than
+   `main`, or if the week's share cannot cover a whole cycle.
+2. **Reservation.** The full cost is signed on issue 265 before the first paid
+   call: up to $19, which is $1 for the proposal and $18 for the test. A run that
+   dies counts in full, so a new runner is never a new allowance (QH-6).
+3. **Proposal.** One model, a different company each time, gets the current
+   definition, numbers from the agents' signed records and the outcome of earlier
+   proposals. It gets no issue, pull request or lesson text, and no held-out task
+   (RSI-4). It may change prompts, tool descriptions and settings within the
+   limits, never the policy or the version (RSI-1).
+4. **Test.** The evaluator below scores it, judged by another company (RSI-3).
+5. **Pull request.** Only an accepted version gets one, into `staging`, with the
+   signed scorecard and the `self-improvement` label. A person merges it. A
+   rejected one is only recorded.
+
+An accepted version that finds no free place waits, and is opened by a later run
+without paying again, as long as the current version has not changed.
+
+To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
+issue or cancel the workflow run. `team:stop` is read before every paid call. A
+changed variable reaches only the next run, so cancel this one as well.
 
 ## Evaluating a candidate
 
@@ -31,7 +64,7 @@ python -m runtime --state ledger.db rsi evaluate --baseline agents-v1 --candidat
 It exits 0 for `accept`, 1 for `reject` and 2 when it refuses to run. It needs
 the agents' own settings (weekly budget, models, OpenRouter key and label,
 `LEDGERSLAB_PILOT_HANDOVER_KEY` to sign with), `LEDGERSLAB_PAID_CALLS=enabled`, the
-isolated test image and a ledger on disk. There is no GitHub workflow for it yet.
+isolated test image and a ledger on disk. The weekly cycle sets all of these.
 
 Run it from a clean, merged checkout that does not contain the candidate, on the
 branch the candidate started from. The evaluator uses that checkout's code and

@@ -54,9 +54,10 @@ class Context:
     policy: object
 
 
-def setup(env=os.environ, *, paid: bool = True) -> Context:
-    """The existing paid runtime's checks, in the same order."""
-    require_enabled(env)
+def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Context:
+    """The existing paid runtime's checks, in the same order. ``switch`` refuses
+    when the feature that asks is off."""
+    switch(env)
     if paid and env.get("LEDGERSLAB_PAID_CALLS") != "enabled":
         raise ElasticRefused("paid calls are disabled (LEDGERSLAB_PAID_CALLS)")
     from .budget import BudgetPolicy
@@ -67,7 +68,7 @@ def setup(env=os.environ, *, paid: bool = True) -> Context:
     from .qa_repos import LEDGERSLAB_REPOS
     project = dispatch_project("ledgerslab")
     if project.repository.lower() not in LEDGERSLAB_REPOS:
-        raise ElasticRefused("elastic runs are restricted to Ledger's Lab")
+        raise ElasticRefused("this work is restricted to Ledger's Lab")
     policy = BudgetPolicy.from_env(env)
     if not policy or not policy.weekly_cap:
         raise ElasticRefused("a weekly budget (LEDGERSLAB_PILOT_BUDGET) is required")

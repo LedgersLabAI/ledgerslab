@@ -1599,6 +1599,47 @@ def cmd_rsi(args) -> int:
     return 0 if card["verdict"] == "accept" else 1
 
 
+def cmd_rsi_cycle(args) -> int:
+    """One self-improvement cycle (docs/rsi.md). Exit 0: done, or nothing to do."""
+    from . import bench, elastic_cli, improve, rsi
+    from .autonomous import SettingsError, apply, settings
+    from .caliber import open_flag
+    from .elastic_run import ElasticRefused
+    from .pilot_spend import pilot_providers
+    try:
+        rsi.require_enabled()          # before anything else is read or called
+        if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("a cycle runs only from the workflow on main")
+        if args.state == ":memory:":
+            raise ValueError("a paid evaluation requires a filesystem ledger")
+        bench.verify_freeze()          # held-out tasks, and the commits their pins name
+        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        login = []
+
+        def connect():
+            ctx = elastic_cli.setup(switch=rsi.require_enabled)
+            logging.getLogger().handlers[0].addFilter(Redactor(ctx.gh.secret_values()))
+            login[:] = [ctx.login, ctx.secret]
+            return ctx.gh
+        client = improve.Client(connect)
+        client()
+        budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
+        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+                            push=improve.push_branch(),
+                            stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
+                            test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
+    except improve.Skipped as exc:
+        out = {"skipped": str(exc)}
+    except rsi.Refused as exc:
+        _emit({"refused": exc.reason, "rule": exc.rule})
+        return 2
+    except (AppAuthError, BudgetRefused, ElasticRefused, ProviderError, SettingsError, ValueError) as exc:
+        _emit({"error": str(exc)[:200]})
+        return 2
+    _emit(out)
+    return 0
+
+
 def cmd_stop(args) -> int:
     _store(args).stop(args.scope, args.reason)
     _emit({"stopped": args.scope})
@@ -1772,6 +1813,10 @@ def main(argv=None) -> int:
     r.add_argument("--target", default="cost_per_success_usd", help="the metric that must improve")
     r.add_argument("--out", default="", help="also write the signed scorecard here (JSON)")
     s.set_defaults(fn=cmd_rsi)
+    r = rsub.add_parser("cycle", help="propose one improvement, score it, and open a pull request "
+                                      "if it won (paid; the weekly workflow runs this)")
+    r.add_argument("--issue", type=int, required=True, help="the issue that keeps the loop's signed records")
+    r.set_defaults(fn=cmd_rsi_cycle)
     s = sub.add_parser("worker", help="durable worker: run autonomous tasks continuously "
                                       "(LEDGERSLAB_EXECUTOR=worker; docs/worker.md)")
     s.add_argument("--state-dir", default=os.environ.get("LEDGERSLAB_WORKER_STATE",
