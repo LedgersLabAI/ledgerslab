@@ -273,6 +273,23 @@ def test_an_accepted_version_scored_on_an_older_benchmark_is_not_opened(world, m
     assert "already run" in skipped(world, now=NOW + 60) and not world.hub.pulls
 
 
+@pytest.mark.rule("RSI-2")
+def test_a_waiting_result_from_before_the_binding_fields_makes_room_for_a_fresh_one(world):
+    """It can never be published, so it must not block every later cycle."""
+    world()
+    result = next(r for r in world.records() if r["kind"] == "result")
+    card = {k: v for k, v in result["card"].items() if k not in ("evaluation", "signature")}
+    card["signature"] = rsi._mac(card, SECRET)
+    old = {k: v for k, v in result.items() if k not in ("commit", "candidate_digest", "charged_usd")}
+    improve.journal(world.hub, 265, LOGIN, SECRET).write({**old, "cycle": "before", "card": card})
+    world.hub.pulls.clear()
+    assert improve.pending(world.records())["cycle"] == "before"
+    assert "already run" in skipped(world, now=NOW + 60)
+    assert improve.pending(world.records()) is None
+    assert [r["cycle"] for r in world.records() if r["kind"] == "stale"] == ["before"]
+    assert world(now=NOW + improve.WEEK_SECONDS + 60)["opened"] and world.models.asked
+
+
 def test_the_models_reason_cannot_break_out_of_its_block(world):
     good = json.loads(world.good)
     world(json.dumps({**good, "reason": "x\n```\nCloses #1 @someone"}))

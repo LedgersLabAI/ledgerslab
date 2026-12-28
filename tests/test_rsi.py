@@ -5,6 +5,7 @@ is paid for. Held-out tasks are never named in this file."""
 import copy
 import dataclasses
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -352,6 +353,20 @@ def test_fewer_than_three_runs_or_an_unnamed_version_is_refused(repo):
     refused("RSI-2", prepare, repo, sha, target="vibes")
     refused("RSI-6", rsi.prepare, "agents-v9", sha, 3, repo=repo, env=ON)
     refused("RSI-6", prepare, repo, propose(repo, version="agents-v1"))
+
+
+@pytest.mark.rule("RSI-2")
+def test_changed_task_content_is_another_benchmark(tmp_path):
+    """Same version, same ids: only an acceptance test differs."""
+    task = held_out()[0]
+    copy = dataclasses.replace(task, root=tmp_path / task.id)
+    shutil.copytree(task.root, copy.root)
+    before = rsi.benchmark([task])
+    assert rsi.benchmark([copy]) == before
+    hidden = next(p for p in sorted((copy.root / "accept").rglob("*.*")) if p.is_file())
+    hidden.write_text(hidden.read_text() + "\n")
+    after = rsi.benchmark([copy])
+    assert after != before and {**after, "content": None} == {**before, "content": None}
 
 
 @pytest.mark.rule("RSI-2")

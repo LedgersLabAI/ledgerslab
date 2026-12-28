@@ -20,6 +20,7 @@ benchmark tasks and signs a scorecard. The rules are in the RSI Bible
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import hmac
 import json
 import os
@@ -518,9 +519,12 @@ def verify(card: dict, secret: bytes) -> bool:
 
 
 def benchmark(tasks: list) -> dict:
-    """What a scorecard's result was measured on. Hashes, never names (RSI-4)."""
-    return {"version": bench.manifest()["version"], "set": "held_out",
-            "tasks": [bench.id_hash(t.id) for t in tasks]}
+    """What a scorecard's result was measured on: the tasks, and what is in them.
+    Hashes, never names (RSI-4)."""
+    ids = [bench.id_hash(t.id) for t in tasks]
+    content = {i: bench.task_pins(t.root) for i, t in zip(ids, tasks)}
+    return {"version": bench.manifest()["version"], "set": "held_out", "tasks": ids,
+            "content": hashlib.sha256(canonical(content)).hexdigest()}
 
 
 def require_card_for(card: dict, secret: bytes, *, evaluation: str, baseline: str,

@@ -91,11 +91,21 @@ def week_spend(records: list[dict], now: float) -> float:
 
 
 def pending(records: list[dict]) -> dict | None:
-    """The newest accepted version that has no pull request yet."""
-    opened = {r.get("cycle") for r in records if r.get("kind") == "opened"}
+    """The newest accepted version that has no pull request yet and is not out of date."""
+    done = {r.get("cycle") for r in records if r.get("kind") in ("opened", "stale")}
     results = [r for r in records if r.get("kind") == "result"]
     last = results[-1] if results else None
-    return last if last and last.get("verdict") == "accept" and last["cycle"] not in opened else None
+    return last if last and last.get("verdict") == "accept" and last["cycle"] not in done else None
+
+
+def still_current(result: dict, baseline: str, tasks: list) -> bool:
+    """Whether a waiting result was scored against today's version and benchmark,
+    and names the evaluation and candidate that ``publish`` checks. One recorded
+    before those were kept can never be published."""
+    card = result["card"]
+    return bool(card.get("evaluation") and result.get("commit") and result.get("candidate_digest")
+                and card["versions"]["baseline"]["digest"] == baseline
+                and card["benchmark"] == rsi.benchmark(tasks))
 
 
 def tried(records: list[dict]) -> list[dict]:
@@ -336,10 +346,11 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     old = at_commit(repo, head)
     tasks = bench.frozen_tasks("held_out")
     waiting = pending(past)
-    # Scored against another version or benchmark, it is out of date: start again.
-    if (waiting and waiting["card"]["versions"]["baseline"]["digest"] == old.digest
-            and waiting["card"]["benchmark"] == rsi.benchmark(tasks)):
-        return publish(client(), records, waiting, secret, old.digest, tasks)
+    if waiting:
+        if still_current(waiting, old.digest, tasks):
+            return publish(client(), records, waiting, secret, old.digest, tasks)
+        # It needs a fresh evaluation, so it no longer waits: start again when one is due.
+        records.write({"kind": "stale", "cycle": waiting["cycle"], "at": now()})
     check_due(past, now())
     files = files_at(repo, head)
     rule = policy("evaluation")

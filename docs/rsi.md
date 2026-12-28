@@ -41,8 +41,9 @@ the last cycle.
    refused (RSI-2).
 
 An accepted version that finds no free place waits, and is opened by a later run
-without paying again, as long as the current version and the benchmark have not
-changed.
+without paying again, as long as the current version and the benchmark, down to
+the content of its tasks, have not changed. Otherwise it is recorded as `stale` and
+the next cycle starts afresh.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A

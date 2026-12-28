@@ -342,7 +342,7 @@ class Meter:
     @property
     def cost(self) -> float | None:
         """What the run cost, or None if any part of it is unknown."""
-        return None if self.unknown else round(self.usd, 6)
+        return None if self.unknown else self.usd
 
 
 def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | None = None,
@@ -378,7 +378,7 @@ def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | No
                 "failure": (out.failure if out is not None else error),
                 "tests_passed": out.tests_passed if out is not None else None,
                 "accepted": accepted,
-                "usd": meter.cost, "measured_usd": round(meter.usd, 6),
+                "usd": meter.cost, "measured_usd": meter.usd,
                 "seconds": seconds, **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -454,7 +454,7 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
                 "correct": verdict == case.expect,
                 "vendor": getattr(provider, "vendor", None), "model": getattr(provider, "model", None),
                 "failure": (out.failure if out is not None else error),
-                "usd": meter.cost, "measured_usd": round(meter.usd, 6),
+                "usd": meter.cost, "measured_usd": meter.usd,
                 "seconds": round(clock() - started, 1), **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -492,10 +492,10 @@ def summarise_reviews(results: list[dict]) -> dict:
         m["accuracy"] = round(m["correct"] / m["cases"], 3) if m["cases"] else None
         m["catch_rate"] = round(m["caught"] / m["defects"], 3) if m["defects"] else None
         m["false_reject_rate"] = round(m["false_rejects"] / m["clean"], 3) if m["clean"] else None
-        m["measured_usd"] = round(m["usd"], 4)
+        m["measured_usd"] = m["usd"]
         # One unknown part makes the total unknown, never smaller (QH-5).
         m["usd"] = None if m["unpriced"] else m["measured_usd"]
-        m["usd_per_case"] = None if m["unpriced"] else round(m["usd"] / m["cases"], 4)
+        m["usd_per_case"] = None if m["unpriced"] else m["usd"] / m["cases"]
     return models
 
 
@@ -512,7 +512,8 @@ def run_review_suite(cases: list[ReviewCase], tasks: dict[str, BenchTask], provi
 
 
 def summarise(results: list[dict]) -> dict:
-    """Per model: tasks, accepted, pass rate, spend, cost per pass, waste."""
+    """Per model: tasks, accepted, pass rate, spend, cost per pass, waste. Costs are
+    not rounded: ``compare`` reads them, and a rounded one can hide a real rise."""
     models: dict[str, dict] = {}
     for r in results:
         m = models.setdefault(str(r.get("model")), {
@@ -531,14 +532,13 @@ def summarise(results: list[dict]) -> dict:
         m["seconds"] += r.get("seconds") or 0.0
     for m in models.values():
         m["pass_rate"] = round(m["accepted"] / m["tasks"], 3) if m["tasks"] else None
-        m["measured_usd"] = round(m["usd"], 4)
+        m["measured_usd"] = m["usd"]
         if m["unpriced"]:       # one unknown part makes these unknown, never smaller (QH-5)
             m["usd"] = m["failed_usd"] = None
-        m["usd_per_pass"] = round(m["usd"] / m["accepted"], 4) if m["usd"] is not None and m["accepted"] else None
+        m["usd_per_pass"] = m["usd"] / m["accepted"] if m["usd"] is not None and m["accepted"] else None
         m["waste_share"] = round(m["failed_usd"] / m["usd"], 3) if m["usd"] else None
         m["cached_share"] = round(m["cached"] / m["input"], 3) if m["input"] else None
-        for key in ("usd", "failed_usd", "seconds"):
-            m[key] = None if m[key] is None else round(m[key], 4)
+        m["seconds"] = round(m["seconds"], 4)
     return models
 
 
@@ -596,10 +596,10 @@ def compare(base: dict, candidate: dict, max_cost_rise: float = 0.2,
                    if m.get("unpriced") or _known_usd(m.get("usd")) is None]
         if unknown:
             problems.append(f"{model}: the cost is unknown in the {' and the '.join(unknown)} run")
-        elif b["usd_per_pass"] and c["usd_per_pass"] \
+        elif b["usd_per_pass"] is not None and c["usd_per_pass"] is not None \
                 and c["usd_per_pass"] > b["usd_per_pass"] * (1 + max_cost_rise):
-            problems.append(f"{model}: cost per pass rose from ${b['usd_per_pass']} "
-                            f"to ${c['usd_per_pass']}")
+            problems.append(f"{model}: cost per pass rose from ${b['usd_per_pass']:.4g} "
+                            f"to ${c['usd_per_pass']:.4g}")
         if b["accepted"] and not c["accepted"]:
             problems.append(f"{model}: no task passed (was {b['accepted']})")
     if sorted(base.get("reviews") or []) != sorted(candidate.get("reviews") or []):

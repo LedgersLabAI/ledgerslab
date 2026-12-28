@@ -162,6 +162,13 @@ def test_summary_and_gate():
     assert bench.compare(base, {"format": "x"}) == (False, ["not benchmark results"])
 
 
+def test_a_very_cheap_base_does_not_hide_a_cost_rise():
+    base = _run([True] * 4, 0.00004)
+    ok, why = bench.compare(base, _run([True] * 4, 0.001))
+    assert not ok and "cost per pass rose from $4e-05 to $0.001" in why[0]
+    assert bench.compare(base, _run([True] * 4, 0.00004)) == (True, [])
+
+
 @pytest.mark.rule("QH-5")
 @pytest.mark.parametrize("unknown", [None, float("nan"), float("inf"), -0.1, True, "0.5"])
 def test_an_unknown_cost_stays_unknown_and_never_looks_cheaper(unknown):
