@@ -32,7 +32,7 @@ repositories"):
   the review App hold contents:write, and only a token used for git carries it.
 - ``LEDGERSLAB_QA_REPO_USD``: the most one pass may spend on one repository.
 - ``LEDGERSLAB_QA_NO_STORAGE_ROUND`` (AJ, 28 Dec 2026): ``owner/name:YYYY-MM-DD:zdr-only``,
-  one review round of one listed repository by models from any company, through
+  one review round of one listed repository by the models QA is set to use, through
   OpenRouter and only on hosts that neither keep nor train on what they are sent.
   Each pull request is reviewed once, and nothing after that date (UTC). Every
   other private repository, and this one outside a round, keeps the Layer rule.

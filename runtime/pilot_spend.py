@@ -226,10 +226,10 @@ def quiet_hosts(providers, left_out: list) -> list:
     remain, or a change by one of them could have no independent reviewer."""
     entries = providers[0].metadata("/api/v1/endpoints/zdr")
     if not isinstance(entries, list) or not all(
-            isinstance(e, dict) and isinstance(e.get("model_id"), str) for e in entries):
+            isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip() for k in ("model_id", "tag"))
+            for e in entries):
         raise ProviderError("OpenRouter's list of zero-retention hosts could not be read")
-    listed = {e["model_id"] for e in entries
-              if str(e.get("tag") or "").split("/")[0] not in SAFETY_RETENTION_HOSTS}
+    listed = {e["model_id"] for e in entries if e["tag"].split("/")[0] not in SAFETY_RETENTION_HOSTS}
     left_out += [p.model for p in providers if p.model not in listed]
     kept = [p for p in providers if p.model in listed]
     if len(kept) < 2:

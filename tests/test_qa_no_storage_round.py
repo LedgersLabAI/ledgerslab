@@ -200,7 +200,9 @@ def test_a_round_needs_two_companies_on_quiet_hosts(listed):
     assert out[REPO][1]["models"] == [m for m in MODELS.split(",") if m != listed]     # named here too
 
 
-@pytest.mark.parametrize("data", [None, {}, "x", [None], [{"id": "openai/m", "tag": "x"}]])
+@pytest.mark.parametrize("data", [None, {}, "x", [None], [{"id": "openai/m", "tag": "x"}],
+                                  [{"model_id": "", "tag": "x"}], [{"model_id": "openai/m"}],
+                                  [{"model_id": "openai/m", "tag": ""}]])
 def test_a_list_that_cannot_be_read_is_an_error_and_blames_no_model(data):
     t = OpenRouter()
 
