@@ -1098,6 +1098,37 @@ def cmd_control(args) -> int:
         return 2
 
 
+def cmd_lessons(args) -> int:
+    """The team's lessons: list them with their references, or post a new wording
+    of one. Free. A new wording waits for a trusted person's thumbs-up, like any
+    lesson, so this command decides nothing by itself."""
+    from . import elastic_cli
+    from .autonomous import apply, settings
+    from .memory import Memory
+
+    def switch(env):
+        if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("lessons are read and replaced only by the approved workflow on main")
+        if _env_stop():
+            raise ValueError("LEDGERSLAB_STOP is set")
+    try:
+        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        ctx = elastic_cli.setup(os.environ, paid=False, switch=switch, comments_only=True)
+        memory = Memory(ctx.gh, ctx.login, ctx.secret, trusted=ctx.authors)
+        if args.lessons_command == "replace":
+            elastic_cli._check_stop(ctx)
+            new = memory.replace(args.ref, args.text)
+            _emit({"recorded": new.ref, "replaces": args.ref, "next": "a trusted person confirms it "
+                   "with a thumbs-up on its comment; until then the current lesson stays in use"})
+            return 0
+        _emit({"lessons": [{"ref": x.ref, "status": x.status, "replaces": x.supersedes or None,
+                            "issue": x.evidence.get("issue"), "text": x.text} for x in memory.read()]})
+        return 0
+    except (AppAuthError, ProviderError, ValueError, KeyError, RuntimeError) as exc:
+        _emit({"error": str(exc)})
+        return 2
+
+
 def cmd_qa(args) -> int:
     """Quadrahelm QA (#220): review every open pull request into staging, fix
     what an independent reviewer finds, and review again until it passes.
@@ -1886,6 +1917,13 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa)
+    s = sub.add_parser("lessons", help="free: list the team's lessons, or propose a new wording of one")
+    lsub = s.add_subparsers(dest="lessons_command", required=True)
+    lsub.add_parser("list", help="every lesson with its reference and state")
+    x = lsub.add_parser("replace", help="post a new wording; it takes over once a trusted person confirms it")
+    x.add_argument("--ref", required=True, help="the lesson to replace, for example L-0123456789ab")
+    x.add_argument("--text", required=True)
+    s.set_defaults(fn=cmd_lessons)
     sub.add_parser("preflight", help="free, read-only: checks every setting the paid paths "
                    "need and lists everything missing in one go").set_defaults(fn=cmd_preflight)
     s = sub.add_parser("watchdog", help="read-only health check; alerts a person outside GitHub")

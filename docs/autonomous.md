@@ -495,6 +495,26 @@ confirmation is the control. Duplicate lessons are recorded once.
 Lessons live as HMAC-signed comments by the runtime's App on one issue labelled
 `ll-memory`, which the runtime opens (in staging mode only) the first time it
 learns something. Unsigned, edited or third-party comments on that issue are
-ignored, and lessons cannot change rules, permissions or budgets. To retire a
-validated lesson, remove the :+1: reaction. For private repositories onboarded
-later, lessons must stay in that tenant's own repository.
+ignored, and lessons cannot change rules, permissions or budgets. For private
+repositories onboarded later, lessons must stay in that tenant's own repository.
+
+### Replacing or withdrawing a lesson
+
+Every lesson has a stable reference such as `L-0123456789ab`, taken from its
+signed content, so lessons recorded before references existed have one too.
+Nothing is ever edited or deleted.
+
+- **Withdraw:** give the lesson a :-1:, or remove your :+1:.
+- **Replace:** run the `lessons` workflow with `replace`, the reference and the
+  new text. It posts a new signed candidate that names the one it replaces. The
+  current lesson stays in use until a trusted maintainer gives the new one a
+  :+1:. From then on only the new one is given to agents.
+- **Go back:** give the replacement a :-1:. The earlier lesson is used again.
+- **Two confirmed replacements of the same lesson:** neither is used until a
+  maintainer gives one of them a :-1:.
+
+Lessons are read from GitHub, with their reactions, just before each brief is
+sent, and QA reads them again for every request. If they can't be read, none are
+given. The build's signed record names the exact versions the builder was given
+(`lesson_refs`) and any that were withdrawn while it worked
+(`lessons_withdrawn`; `null` means that this could not be read).

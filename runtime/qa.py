@@ -1302,7 +1302,6 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
     from .budget import BudgetRefused
     n = pr["number"]
     errors = 0
-    text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, lessons, known, previous)
     while True:
         provider = pick(ctx.providers, excluded, prefer=prefer)
         if provider is None:
@@ -1312,11 +1311,13 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                 raise Deferred("no reviewer reachable now")
             return None
         ctx.check(provider, "verify")
-        worst = worst_case(provider, text, REVIEW_TOKENS)
+        told = lessons()    # read again for every request: one may have been withdrawn since (#196)
+        worst = worst_case(provider, SYSTEM + (SIGNOFF if signoff else "")
+                           + prompt(m, ci, told, known, previous), REVIEW_TOKENS)
         ctx.afford(counted + spend.counted, spend.reserve(worst))
         excluded = excluded | {provider.vendor}
         try:
-            result, cost = review(provider, m, ci, lessons, known, previous, signoff)
+            result, cost = review(provider, m, ci, told, known, previous, signoff)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
@@ -1427,12 +1428,11 @@ def step(ctx: Context, pr: dict) -> dict:
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
-    lessons = _lessons(ctx, pr, m["names"])
     ctx.providers = ranked(ctx.providers, ctx.ranking)
     spend = Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "review", spend, history)
     try:
-        result = _ask(ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head,
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), known, previous, authors | fixers | silent, sticky, head,
                       total, spend)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
@@ -1517,7 +1517,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     total, spend = _counted(history), Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "sign-off", spend, history)
     try:
-        result = _ask(ctx, pr, m, ci, _lessons(ctx, pr, m["names"]), True, [],
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), True, [],
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
@@ -1607,7 +1607,6 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         names = [f["filename"] for f in _pages(ctx.gh, f"/pulls/{n}/files", 4)]
     except Exception:  # noqa: BLE001  lessons are advisory: the checklist's own files still match
         names = []
-    lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
     try:
         ws = ctx.make_ws(pr["head"]["ref"])
     except Exception as exc:  # noqa: BLE001  nothing ran and nothing was spent: try again later
@@ -1638,6 +1637,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             raise Deferred(f"the branch moved from {head[:7]}; the new head is reviewed first")
         _reserve(ctx, n, head, "fix", spend, history)
         agent = ctx.make_agent(counted, ws)
+        # Read last, so a lesson withdrawn while the checkout was made is not used (#196).
+        lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
         with attributed("build"):
             outcome = agent.run("build", fix_brief(pr, items, lessons))
         cost = charged()["cost_usd"]

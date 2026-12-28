@@ -54,9 +54,10 @@ class Context:
     policy: object
 
 
-def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Context:
+def setup(env=os.environ, *, paid: bool = True, switch=require_enabled, comments_only: bool = False) -> Context:
     """The existing paid runtime's checks, in the same order. ``switch`` refuses
-    when the feature that asks is off."""
+    when the feature that asks is off. ``comments_only`` asks for a token that
+    can't change code, touches no branch, and needs no budget: such work is free."""
     switch(env)
     if paid and env.get("LEDGERSLAB_PAID_CALLS") != "enabled":
         raise ElasticRefused("paid calls are disabled (LEDGERSLAB_PAID_CALLS)")
@@ -66,11 +67,11 @@ def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Conte
     from .pilot_gates import verify_github_gates, verify_pilot_installation
     from .projects import dispatch_project
     from .qa_repos import LEDGERSLAB_REPOS
-    project = dispatch_project("ledgerslab")
+    project = dispatch_project("ledgerslab", require_image=not comments_only)
     if project.repository.lower() not in LEDGERSLAB_REPOS:
         raise ElasticRefused("this work is restricted to Ledger's Lab")
     policy = BudgetPolicy.from_env(env)
-    if not policy or not policy.weekly_cap:
+    if not comments_only and (not policy or not policy.weekly_cap):
         raise ElasticRefused("a weekly budget (LEDGERSLAB_PILOT_BUDGET) is required")
     raw = env.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS", "")
     if not re.fullmatch(r"[1-9][0-9]*(?:,[1-9][0-9]*)*", raw):
@@ -81,10 +82,11 @@ def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Conte
     app = GitHubApp(env.get("LEDGERSLAB_PILOT_APP_ID", ""), env.get("LEDGERSLAB_PILOT_APP_PRIVATE_KEY", ""))
     installation = select_installation(app, env.get("LEDGERSLAB_PILOT_INSTALLATION_ID", ""))
     verify_pilot_installation(app, installation, project.repository)
-    gh = write_client(app, installation, project.repository)
+    gh = write_client(app, installation, project.repository, contents_write=not comments_only)
     verify_github_gates(gh, project, per_run_approval=False)   # main keeps its human gate
     gh.merge_base = STAGING
-    ensure_staging(gh, project.base_branch)
+    if not comments_only:
+        ensure_staging(gh, project.base_branch)
     project = dataclasses.replace(project, base_branch=STAGING)
     return Context(gh, project, app.app()["slug"] + "[bot]", secret,
                    {int(v) for v in raw.split(",")}, policy)

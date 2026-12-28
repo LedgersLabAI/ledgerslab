@@ -666,7 +666,7 @@ def test_qa_recognises_the_branch_a_task_is_combined_on():
 def test_real_runs_accept_ledgers_lab_under_both_its_names_only(monkeypatch):
     from runtime import elastic_cli as cli, projects
     for name, ok in (("LedgersLabAI/ledgerslab", True), ("AJ78607860/ledgerslab", True), ("someone/ledgerslab", False)):
-        monkeypatch.setattr(projects, "dispatch_project", lambda slug, n=name: types.SimpleNamespace(repository=n))
+        monkeypatch.setattr(projects, "dispatch_project", lambda slug, n=name, **kw: types.SimpleNamespace(repository=n))
         # An accepted repository goes on to the next check, the weekly budget.
         with pytest.raises(er.ElasticRefused, match="weekly budget" if ok else "restricted to"):
             cli.setup({"LEDGERSLAB_ELASTIC": "on", "LEDGERSLAB_PAID_CALLS": "enabled"})

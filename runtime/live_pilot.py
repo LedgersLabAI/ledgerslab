@@ -199,6 +199,7 @@ class PilotRunner(TaskRunner):
                     brief += "\n\n" + model_text(lessons_brief(used))
                     self.lessons_used = sorted({*getattr(self, "lessons_used", []),
                                                 *(f"#{x.evidence.get('issue')}" for x in used)})
+                    self.lesson_refs = sorted({*getattr(self, "lesson_refs", []), *(x.ref for x in used)})
             except (AppAuthError, ValueError, KeyError):
                 pass  # memory is advisory: never block work on it
         if self.earlier_failures and mode == "build":
@@ -376,7 +377,7 @@ class PilotRunner(TaskRunner):
         if job.stage == READY and getattr(self, "lessons_used", None) is not None:
             # Auditable: what the builder was told. Only when lesson retrieval ran
             # (an empty list means none applied); absent when it did not run.
-            record["lessons"] = list(self.lessons_used)
+            record.update(self._lesson_record())
         self.journal.write(record)
         if task.pr and job.stage != READY:
             self.gh.write("POST", f"/pulls/{task.pr['number']}/reviews", {
@@ -445,6 +446,19 @@ class PilotRunner(TaskRunner):
                                                          "state_reason": "completed"})
         ensure_promotion_pr(self.gh, self.base_branch, self.reviewer)
         self.learn(task, head, number)
+
+    def _lesson_record(self) -> dict:
+        """What the builder was told, for the signed record: the tasks the lessons
+        came from, their exact versions, and which of those were withdrawn while
+        the builder worked (None when that could not be read)."""
+        refs = list(getattr(self, "lesson_refs", None) or [])
+        record = {"lessons": list(self.lessons_used), "lesson_refs": refs}
+        if refs:
+            try:
+                record["lessons_withdrawn"] = self.memory.withdrawn(refs)
+            except (AppAuthError, ValueError, KeyError):
+                record["lessons_withdrawn"] = None
+        return record
 
     def _lessons_note(self) -> str:
         used = getattr(self, "lessons_used", None)
@@ -1261,7 +1275,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                          if runner.saved and handoff.stage == READY else {}),
                                       # What the builder was told, so the effect of lessons
                                       # can be measured on failures as well as passes.
-                                      **({"lessons": list(runner.lessons_used)}
+                                      **(runner._lesson_record()
                                          if handoff.stage == READY
                                          and getattr(runner, "lessons_used", None) is not None else {}),
                                       **reply_fields(mine)})
