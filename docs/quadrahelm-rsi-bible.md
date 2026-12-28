@@ -310,41 +310,27 @@ All spend comes from a $20 weekly share inside the existing $300 cap; the estima
 
 ## From switched off to recursive
 
-The loop is built and has never run with real models. Before it runs weekly, its exam must be able to tell a good change from a lucky one. Only after that may it improve the part that writes the proposals.
+**What exists on 28 December 2026.** The branch reviewed in [#327](https://github.com/LedgersLabAI/ledgerslab/pull/327) contains a versioned agent definition, an evaluator that signs scorecards and a weekly cycle that can propose an edit, evaluate it and open a PR (`runtime/rsi.py`, `runtime/improve.py`). The workflow requires an explicit opt-in on `main` (`.github/workflows/self-improve.yml`). [The RSI runbook](rsi.md) reports tests with fake models and no paid baseline. The manual comparison, private exam, version on every live record, one-step rollback and automatic revert PRs are still to build (see also `tests/test_bible_rules.py` for the RSI-6 gap). The stages and trial sizes below are proposals from [#327](https://github.com/LedgersLabAI/ledgerslab/pull/327). This document authorises no run, spend or release.
 
-**State on 28 December 2026** (`staging` at `ed59141`)
-
-| Part | State |
-| --- | --- |
-| Versioned agent definition (`agents-v1`), evaluator and signed scorecard | On `main`; the evaluator is off by default |
-| Weekly cycle: propose, test, open one pull request (`runtime/improve.py`) | On `staging` only |
-| Exam | 3 held-out tasks, whose files are public |
-| Lessons | Confirmed by a person; the exam does not test them |
-| Agent version on live run records | Not built |
-| One-step rollback and automatic revert PR (RSI-6) | Not built |
-| First paid evaluation | Never run |
+Keep the weekly workflow off. The proposed manual path must keep scheduling disabled without bypassing RSI-7. Today the same repository switch enables scheduling and the evaluator.
 
 **Why the exam comes first**
 
-These are simulations, not measurements. They assume that tasks succeed 80–95% of the time and that costs vary by about 45%. Stage 1 replaces both assumptions.
+The evaluator loads three held-out tasks through `runtime/bench.py`’s `frozen_tasks`, which checks the pins in `bench/manifest.json`. These files are public. The proposed private exam does not exist yet.
 
-| Exam | Useless change accepted | Real 20% cost cut accepted |
-| --- | --- | --- |
-| Today: 3 tasks, 3 runs, `judge()` as merged | 17–18% | 33–40% |
-| 12 tasks, 3 runs, `judge()` as merged | 11–14% | 41–47% |
-| 12 tasks, 3 runs, two rounds, scored head to head (proposed) | about 3% | 34–40% |
+Today `runtime/rsi.py` pairs the same builder on each task and run. For cost, `run_metrics` divides all measured spend in a run by its successes. Missing costs or no successes make that cost per success unknown. `judge` requires a median improvement of at least 10%, every candidate run to beat the baseline median, a relative drop in mean success of at most 2% and no candidate safety violations. Unknown success or target metrics cannot win. See RSI-2 and `agents/policy/evaluation.json`.
 
-The proposed exam keeps RSI-2's limits. It gives far fewer false wins and catches real gains about as often as today, so many true but small gains will still be missed.
+The probability of accepting an unchanged version and the probability of detecting a real saving are both **unknown**. The simulation described in [#327](https://github.com/LedgersLabAI/ledgerslab/pull/327) lacks a reproducible scoring rule and input model. Its estimates cannot justify switching on the loop.
 
 **Three loops**
 
 | Loop | What it changes | Proof | Who decides |
 | --- | --- | --- | --- |
-| 1 Task, every run | Lessons from failures and review findings | Builds with lessons beat builds without them | A trusted person confirms each lesson |
+| 1 Task, every run | Lessons from failures and review findings | Builds with lessons beat builds without them | Independent review, then confirmation by a trusted person (RSI-5) |
 | 2 Agents, weekly | One edit to prompts, tool descriptions or settings | The held-out exam, judged by another company | AJ merges |
 | 3 Improver, after 10 finished cycles | The instructions that write the proposals | More confirmed wins per dollar than the improver it replaces | AJ merges |
 
-The exam, evaluator, budgets, gates, ledger and stop switch stay outside all three (RSI-1).
+The exam, evaluator, budgets, gates, ledger and stop switch stay outside all three (RSI-1). Every improvement needs independent review, QA and AJ’s merge, including into staging.
 
 **The stages**
 
@@ -352,30 +338,41 @@ A stage starts only when the gate before it is met. They deliver phases 1 to 3 o
 
 | Stage | What gets done | Gate |
 | --- | --- | --- |
-| 1 Test the exam | Promote the weekly cycle. Add a manual option that compares `agents-v1` with an identical copy under a new version tag, and run it once | A signed scorecard showing the real cost per task run and how much results vary by chance |
-| 2 Make it worth passing | 12 held-out tasks in private storage, two rounds, head-to-head scoring | False-accept rate of 5% or less, recalculated from measured variation; each week's reservation fits the loop's share |
-| 3 Give it causes, then switch on | Give the proposer fixed failure codes by stage, never issue or PR text. Compare lessons on and off, and retire those that do not help (#188, #195, #198) | One improvement passes both rounds and AJ merges it, with zero safety violations |
-| 4 Prove wins live, undo bad ones | Agent version on every live record, one-step rollback, automatic revert PR, Control Tower view | A rollback drill passes, and live cost per merged task moves the same way as the scorecard |
-| 5 Improve the improver | Move its instructions into the versioned definition. Give old and new improvers the same evidence and exam, one change at a time | The new improver wins more per dollar, judged by another company |
+| 1 Check the current exam | Add a separate manual comparison of `agents-v1` with an identical copy under a different tag. Only run it with AJ’s approval, with weekly scheduling off | One signed scorecard records observed successes, cost and variation across the three tasks and repeated runs. Unknowns stay unknown. This is an initial check only |
+| 2 Calibrate the private exam | Freeze the proposed 12 tasks, the scoring rule and the calibration plan below | Independent replication supports a false-acceptance upper bound of at most 5% for the complete rule. Each planned reservation fits the available weekly share |
+| 3 Prepare for release, then switch on | Add fixed failure codes by stage to the existing aggregate evidence. Exclude issue and PR text. Compare lessons on and off and retire ineffective lessons (#188, #195, #198) | Pass the release drill below before AJ enables weekly runs. The first improvement must then pass the calibrated rule, earn a signed RSI-2 scorecard from a different company (RSI-3) and pass independent review and QA before AJ merges it |
+| 4 Check the live result | Show tagged versions and results in the Control Tower after AJ approves the design (QH-8) | Compare measured live cost per merged task with the preceding version on comparable work. Require a fall for a claimed saving. Unknown cost cannot establish a gain |
+| 5 Improve the improver | After the finished cycles required by loop 3, compare the two sets of proposal instructions on the same evidence and exam | Another company verifies more confirmed wins per dollar. AJ decides whether to merge |
 
-**How the Stage 2 exam works**
+**Release drill (RSI-6).** Before weekly execution or the first improvement merge, whichever comes first, tag the known-good version and rehearse a tagged candidate in isolation. Verify that live-format records identify the version, one step restores the known-good version, and a simulated regression automatically opens a revert PR and raises a `needs-human` alert. Exercise both triggers in [Safety and governance](#safety-and-governance). Record the evidence. Require these protections for every version before it goes live, including the first. Monitoring starts at release. A revert PR still needs human merge.
+
+### How the Stage 2 exam works
 
 - **Real failures as questions.** Take Ledger's Lab tasks that the agents failed and a person later saw fixed and merged. Freeze each at its starting commit, with the merged fix as the reference answer. Nothing comes from Caliber or any other client.
 - **Kept private.** This repository is public, so no candidate task is named here or in any issue, pull request, prompt or lesson (RSI-4).
 - **Possible as written.** A task that could only be finished by editing a protected file is repaired first, or left out.
-- **Round one** runs 4 tasks. A version that is not cheaper, or finishes clearly fewer tasks, stops there.
-- **Round two** runs the other 8, only for a version that is ahead. RSI-2 applies to all 12 together.
-- **Head to head.** The verdict compares old and new on the same task with the same builder, not only overall medians.
-- **Newly finished tasks count separately.** A task that the old version never finishes has no cost per success to compare.
-- **Fallback.** If false wins still exceed 5%, a change must also win again in the next cycle.
+- **Proposed split.** Compare both versions on the same tasks with the same builders. Screen on four tasks and, only if the candidate qualifies, run the remaining eight. Apply RSI-2 to all 12 together. Record newly completed tasks separately when the baseline has no success to price.
+- **Open scoring decisions for AJ.** Specify what counts as cheaper in the screen and the exact success deficit that stops it. Define how paired costs and failures combine across tasks and runs, including tasks only one version finishes, and how the current noise test applies. Specify the success and cost distributions and dependence across paired runs, tasks and cycles for any simulation. Publish the approved rule, synthetic inputs, seed, trial counts and runnable reproduction before citing a simulated rate. Never publish held-out content (RSI-4).
 
-**What it costs**
+### How Stage 2 earns the 5% gate
 
-A cycle now reserves up to $19 of the $20 weekly share. At the same $1 a task run, 12 tasks would reserve $73. Two rounds make losing proposals cheaper (about 45 runs on average instead of 72), but a version that is ahead still needs all 72. That fits in one week at about $0.26 a run, or over two weeks at about $0.41. Real failed tasks may cost more than today's small ones. Stage 1 measures the cost; no budget changes without AJ (QH-6).
+The proposed 5% limit applies to the probability that an unchanged candidate passes the **entire** decision process, including any repeat cycle. Before collecting evidence, have AJ approve the frozen rule, task order, builder rotation, repeat policy, confidence level and sample size. Keep tuning data separate from the final check. Use fresh identical-version comparisons on the actual private exam under the intended operating conditions. Record paired successes, spend and variability by task and builder. Stage 1 cannot supply these data.
 
-**What to expect by day 90**
+Count one trial per complete decision, including early stops. Count a false acceptance only when that decision accepts. If a second win is required, follow the same candidate through the prescribed next cycle and measure that joint outcome directly. Never multiply marginal win rates or count the repeat as an independent trial. Missing decisions leave the gate unproven.
 
-At the minimum 10% win each time, halving cost takes seven wins in a row; three wins give 27%. The 50% target stays, but this loop alone is unlikely to reach it in 13 weeks.
+For independent complete trials with the same acceptance probability, report the false acceptances, trial count and one-sided exact binomial upper confidence bound at the pre-agreed level. With no false acceptances in `n` trials the bound is `1 − α^(1/n)` at confidence `1 − α`, obtained by solving `(1 − p)^n = α`. If trials share conditions that make them dependent, require an independently reviewed bound accounting for that dependence. Without a defensible bound the rate is unknown.
+
+Keep weekly execution off until the upper bound is at most 5% and an independent replication meets the same gate ([FB-C10](AGENTIC_PLATFORM_VISION.md#c10-autonomous-research-and-discovery)). A failed or inconclusive check cannot be rescued by adding a second win after seeing the results. Freeze any revised rule, including repeats, and recalibrate on fresh evidence. The release drill and AJ’s approval are still required.
+
+### What it costs
+
+At the current minimum of three runs per version and $1 allowance per task run (`agents/policy/evaluation.json`), the present cycle reserves $1 for the proposal plus 2 × 3 × 3 × $1 for evaluation, or $19 (`runtime/improve.py`, `cycle`). An evaluation alone would reserve $18 (`runtime/rsi.py`, `evaluate`). These are allowances. Actual cost is unknown (QH-5).
+
+At those allowances, a full proposed comparison needs 2 × 3 × 12 = 72 task runs, or $73 including a proposal. That exceeds the $20 weekly share even before any repeat. Early rejection cannot guarantee that a full comparison fits. The current cycle reserves up front and skips if the remaining share is insufficient. Calibration cost is unknown. AJ must approve a feasible plan within the spending controls before any paid trial (QH-6).
+
+### What to expect by day 90
+
+The [Summary](#summary) sets a 50% reduction target. If each accepted version reduces actual cost by exactly 10% relative to its predecessor, the remaining fraction after `n` wins is `0.9^n`. It first falls below half at seven wins. This arithmetic does not predict the number of wins or the live saving.
 
 ## Risks and mitigations
 
@@ -433,10 +430,10 @@ Added in version 2, still open. Merging this document does not decide them:
 
 | Decision | Proposed | Why it matters |
 | --- | --- | --- |
-| Spend on the Stage 1 trial | Up to $18, once | It measures cost and chance before any real proposal |
+| Spend on the Stage 1 trial | Up to $18, once | Evaluation allowance only, with no proposal. It checks the current exam only |
 | Does the promotion PR count towards QH-1 for the weekly cycle? | No, for this loop only | The cycle skips while three pull requests are open, and a waiting promotion is one of them |
 | The 12 private tasks | AJ approves the list, in private | They define “better” |
-| Two rounds, scored head to head | Yes | It changes the evaluator, which only AJ may change |
+| Two rounds, scored head to head | Yes | AJ must settle the [scoring and calibration choices](#how-the-stage-2-exam-works) before testing it |
 | What day 90 judges | Confirmed wins and a matching fall in live cost | A target nobody can meet hides real progress |
 
 Next steps once the queue clears:
