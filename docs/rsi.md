@@ -36,10 +36,13 @@ the last cycle.
 4. **Test.** The evaluator below scores it, judged by another company (RSI-3).
 5. **Pull request.** Only an accepted version gets one, into `staging`, with the
    signed scorecard and the `self-improvement` label. A person merges it. A
-   rejected one is only recorded.
+   rejected one is only recorded. The scorecard must be that cycle's own: for this
+   baseline, this commit and this benchmark. A signed card for anything else is
+   refused (RSI-2).
 
 An accepted version that finds no free place waits, and is opened by a later run
-without paying again, as long as the current version has not changed.
+without paying again, as long as the current version and the benchmark have not
+changed.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A
@@ -56,7 +59,7 @@ python -m runtime --state ledger.db rsi evaluate --baseline agents-v1 --candidat
 | `--baseline` | An agent version tag: a git tag of that name or, until one exists, this checkout if its `agents/manifest.json` carries it |
 | `--candidate` | The commit with the proposed `agents/`, already fetched |
 | `--runs` | Runs of each version: 3 (the default) to 20 |
-| `--proposer` | The proposer's vendor, unless the commit has a `Proposer-Vendor: <vendor>` line. Unknown or contradictory: refused |
+| `--proposer` | The proposer's vendor, unless the commit has a `Proposer-Vendor: <vendor>` line. It must be a company in `pilot_spend.VENDORS`; missing, unlisted or contradictory: refused |
 | `--evaluator` | The evaluator's vendor. Default: the first configured one that is not the proposer |
 | `--target` | The metric that must improve. Default: `cost_per_success_usd` |
 | `--out` | Also write the scorecard to a file |

@@ -97,6 +97,13 @@ def world(repo, monkeypatch):  # noqa: F811
     return run
 
 
+def publish(run, result, baseline=None, tasks=None):
+    """Publish ``result`` as the cycle would, against the version in use."""
+    current = at_commit(run.repo, git(run.repo, "rev-parse", "staging")).digest
+    return improve.publish(run.hub, improve.journal(run.hub, 265, LOGIN, SECRET), result, SECRET,
+                           baseline or current, held_out() if tasks is None else tasks)
+
+
 def skipped(run, **kw):
     with pytest.raises(improve.Skipped) as caught:
         run(**kw)
@@ -233,7 +240,37 @@ def test_an_altered_scorecard_is_not_published(world):
     world()
     result = next(r for r in world.records() if r["kind"] == "result")
     result["card"]["metrics"]["candidate"]["task_success"]["median"] = 0.5
-    refused("RSI-2", improve.publish, world.hub, None, result, SECRET)
+    assert "not signed" in refused("RSI-2", publish, world, result)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_genuine_scorecard_for_something_else_cannot_be_replayed(world, monkeypatch):
+    """Each card here is really signed: only what it was for differs."""
+    world()
+    result = next(r for r in world.records() if r["kind"] == "result")
+    digest = result["card"]["versions"]["baseline"]["digest"]
+    assert "another evaluation" in refused("RSI-2", publish, world, {**result, "cycle": "later"})
+    assert "candidate commit" in refused("RSI-2", publish, world, {**result, "commit": "f" * 40})
+    assert "candidate version" in refused("RSI-2", publish, world, {**result, "candidate_digest": "f" * 64})
+    assert "baseline" in refused("RSI-2", publish, world, result, baseline="f" * 64)
+    assert "benchmark" in refused("RSI-2", publish, world, result, tasks=[])
+    for missing in ("commit", "candidate_digest"):
+        refused("RSI-2", publish, world, {k: v for k, v in result.items() if k != missing})
+    data = bench.manifest()
+    monkeypatch.setattr(bench, "manifest", lambda: {**data, "version": "quadrahelm-bench-v2"})
+    assert "benchmark" in refused("RSI-2", publish, world, result, baseline=digest)
+    assert len(world.hub.pulls) == 1                 # only the cycle's own
+
+
+def test_an_accepted_version_scored_on_an_older_benchmark_is_not_opened(world, monkeypatch):
+    full = [{"head": {"ref": r}, "labels": []} for r in "abc"]
+    with pytest.raises(improve.Skipped, match="limit"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            world.hub.pulls.extend(full)))
+    world.hub.pulls.clear()
+    data = bench.manifest()
+    monkeypatch.setattr(bench, "manifest", lambda: {**data, "version": "quadrahelm-bench-v2"})
+    assert "already run" in skipped(world, now=NOW + 60) and not world.hub.pulls
 
 
 def test_the_models_reason_cannot_break_out_of_its_block(world):

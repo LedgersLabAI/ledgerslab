@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -159,7 +160,8 @@ def verdict(old, new, target=rsi.DEFAULT_TARGET):
 # -- RSI-7: the kill switch --------------------------------------------------------
 
 @pytest.mark.rule("RSI-7")
-@pytest.mark.parametrize("value", [None, "", "off", "OFF", "0", "true", "yes", "on please"])
+@pytest.mark.parametrize("value", [None, "", "off", "OFF", "0", "true", "yes", "on please",
+                                   "ON", " on"])
 def test_everything_is_off_unless_switched_on(monkeypatch, capsys, value):
     monkeypatch.delenv(rsi.SWITCH, raising=False)
     if value is not None:
@@ -241,6 +243,25 @@ def test_the_evaluator_is_never_the_proposers_company():
         refused("RSI-3", rsi.assign, models, proposer, proposer)
     refused("RSI-3", rsi.assign, models[:1], "anthropic")
     refused("RSI-3", rsi.assign, models, "anthropic", "unlisted")
+
+
+@pytest.mark.rule("RSI-3")
+def test_another_spelling_or_an_unknown_company_never_passes_as_independent(repo):
+    models = team(ledger(), None)
+    for spelling in ("Anthropic", " anthropic ", "ANTHROPIC"):
+        judge, _ = rsi.assign(models, spelling)
+        assert judge.vendor == "openai"
+        refused("RSI-3", rsi.assign, models, spelling, "anthropic")
+        refused("RSI-3", rsi.assign, models, "anthropic", spelling)
+        assert prepare(repo, propose(repo), proposer=spelling).proposer == "anthropic"
+    for unknown in ("claude", "anthropic-ai", "", None):
+        refused("RSI-3", rsi.assign, models, unknown)
+    refused("RSI-3", rsi.assign, models, "anthropic", "")
+    refused("RSI-3", prepare, repo, propose(repo, message="New\n\nProposer-Vendor: claude"))
+    # The configured models' own names are held to the same list.
+    named = [SimpleNamespace(vendor=v) for v in ("Anthropic", "openai", "google")]
+    assert rsi.assign(named, "anthropic")[0].vendor == "openai"
+    refused("RSI-3", rsi.assign, [SimpleNamespace(vendor="someone"), *named], "anthropic")
 
 
 @pytest.mark.rule("RSI-3")
@@ -361,6 +382,15 @@ def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
     for field in card:
         forged = {**card, field: "accept" if field != "verdict" else "reject"}
         assert not rsi.verify(forged, SECRET), field
+    # A signature is not enough: it must be a scorecard, and for this very change.
+    other = {**card, "format": "quadrahelm-handover-v1"}
+    assert not rsi.verify({**other, "signature": rsi._mac(other, SECRET)}, SECRET)
+    exact = dict(evaluation=card["evaluation"], baseline=plan.baseline.digest, commit=plan.candidate_commit,
+                 candidate=plan.candidate.digest, tasks=plan.tasks)
+    rsi.require_card_for(card, SECRET, **exact)
+    for name, value in {"evaluation": "0" * 12, "baseline": plan.candidate.digest, "commit": "a" * 40,
+                        "candidate": plan.baseline.digest, "tasks": []}.items():
+        refused("RSI-2", rsi.require_card_for, card, SECRET, **{**exact, name: value})
     # Nothing is left on hold, and the ledger never names the task.
     assert budget.spent() == pytest.approx(card["spend"]["baseline"]["charged_usd"]
                                            + card["spend"]["candidate"]["charged_usd"])
@@ -372,6 +402,26 @@ def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
 def test_a_scorecard_is_never_produced_unsigned(repo):
     refused("RSI-2", rsi.evaluate, prepare(repo, propose(repo)), [], None, b"short", env=ON)
     assert not rsi.verify({"verdict": "accept"}, SECRET)
+
+
+@pytest.mark.rule("QH-6")
+def test_every_service_the_evaluation_pays_is_asked_for_its_limit_once(repo):
+    class Service:
+        def __init__(self, name, vendor, left):
+            self.name, self.vendor, self.model, self.left, self.asked = name, vendor, vendor, left, 0
+
+        def verify_cap(self):
+            self.asked += 1
+            return self.left
+    judge, one, same, short = (Service("a", "openai", 99), Service("b", "google", 99),
+                               Service("b", "qwen", 99), Service("c", "deepseek", 1))
+    rsi.check_caps([judge, one, same], 18.0)
+    assert (judge.asked, one.asked + same.asked) == (1, 1)
+    plan = prepare(repo, propose(repo))
+    budget = ledger()
+    with pytest.raises(BudgetRefused):           # a builder's own limit counts too
+        rsi.evaluate(plan, [judge, one, short], budget, SECRET, env=ON)
+    assert budget.spent() == 0
 
 
 @pytest.mark.rule("RSI-2")

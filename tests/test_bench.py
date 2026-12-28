@@ -162,6 +162,39 @@ def test_summary_and_gate():
     assert bench.compare(base, {"format": "x"}) == (False, ["not benchmark results"])
 
 
+@pytest.mark.rule("QH-5")
+@pytest.mark.parametrize("unknown", [None, float("nan"), float("inf"), -0.1, True, "0.5"])
+def test_an_unknown_cost_stays_unknown_and_never_looks_cheaper(unknown):
+    base, partly = _run([True, True, False, True], 0.5), _run([True, True, False, True], 0.5)
+    partly["results"][0]["usd"] = unknown
+    partly["models"] = bench.summarise(partly["results"])
+    m = partly["models"]["m"]
+    assert m["unpriced"] == 1 and m["measured_usd"] == 1.5
+    assert [m[k] for k in ("usd", "failed_usd", "usd_per_pass", "waste_share")] == [None] * 4
+    for pair, where in (((base, partly), "candidate"), ((partly, base), "base")):
+        ok, why = bench.compare(*pair)
+        assert not ok and "cost is unknown" in why[0] and where in why[0]
+    # A result file from before: a partial sum with its count of unpriced tasks.
+    old = {**partly, "models": {"m": {**base["models"]["m"], "unpriced": 1}}}
+    assert not bench.compare(base, old)[0]
+    reviews = bench.summarise_reviews([{"model": "m", "expect": "pass", "verdict": "pass", "correct": True,
+                                        "usd": usd} for usd in (0.1, unknown)])["m"]
+    assert reviews["usd"] is None and reviews["usd_per_case"] is None
+    assert reviews["measured_usd"] == 0.1 and reviews["unpriced"] == 1
+
+
+@pytest.mark.rule("QH-5")
+def test_a_call_with_no_cost_makes_the_whole_run_unknown(python_tests, tasks):
+    task = next(t for t in python_tests() if t.id == "feature-money")
+    for usd in (None, 0, float("inf")):
+        assert bench.run_one(task, Scripted("openai", solve("feature-money"), usd=usd), 10)["usd"] is None
+        case = next(c for c in bench.load_reviews() if c.id == "feature-money-clean")
+        assert bench.review_one(case, task, Reviewer("openai", [{"action": "verdict", "verdict": "pass",
+                                                                "summary": "ok"}], usd=usd), 5)["usd"] is None
+    broke = bench.run_one(task, Scripted("openai", [BudgetRefused("total budget exhausted")]), 5)
+    assert broke["usd"] == 0.0                       # refused before anything was sent
+
+
 PLAUSIBLE_BUT_WRONG = {
     # Decimal, no floats, but rounds once on the invoice total, banker's style.
     "vat-rounding": {"books/vat.py": '''from decimal import ROUND_HALF_EVEN, Decimal
@@ -211,8 +244,8 @@ def test_every_review_case_is_what_it_claims(tasks):
 class Reviewer(Scripted):
     """Records everything the model is shown."""
 
-    def __init__(self, vendor, actions):
-        super().__init__(vendor, actions)
+    def __init__(self, vendor, actions, **kw):
+        super().__init__(vendor, actions, **kw)
         self.seen = []
 
     def chat(self, system, messages, max_tokens, task):
