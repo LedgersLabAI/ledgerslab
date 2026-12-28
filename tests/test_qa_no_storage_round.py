@@ -238,7 +238,7 @@ def test_a_model_left_out_needs_no_price(monkeypatch):
     assert out[REPO][0]["status"] == "error" and "pricing" in out[REPO][0]["detail"]
 
 
-@pytest.mark.parametrize("tag", ["google-vertex", "google-vertex/us-east5"])
+@pytest.mark.parametrize("tag", ["google-vertex", "google-vertex/us-east5", " Google-Vertex/us-east5"])
 def test_a_host_that_keeps_prompts_to_look_into_abuse_does_not_count(tag):
     t = OpenRouter(tag=tag)
     out = run(ENV, transport=t, round_budget=budget())

@@ -247,14 +247,18 @@ def layer_team(env, budget, transport=None) -> list:
     return team
 
 
+STOP_GRACE = 3600     # longer than the 55 minutes missions.yml gives a build
+
+
 def layer_week(app, records: list[dict], login: str, secret: bytes, since: float) -> float:
     """What missions on every connected repository spent since ``since``. The Layer
     has no spending limit of its own, so this is the bound across repositories.
     One that can't be read stops private builds, unless all its missions were
-    stopped before ``since``: those can't have spent anything."""
+    stopped more than ``STOP_GRACE`` before ``since``: a build already running when
+    its mission stops may still spend until its job ends."""
     by_repo: dict[str, list[dict]] = {}
     for rec in records:
-        if not (rec["stopped"] and rec.get("stopped_at") is not None and rec["stopped_at"] < since):
+        if not (rec["stopped"] and rec.get("stopped_at") is not None and rec["stopped_at"] < since - STOP_GRACE):
             by_repo.setdefault(rec["repository"], []).append(rec)
     total = 0.0
     for repository, recs in by_repo.items():

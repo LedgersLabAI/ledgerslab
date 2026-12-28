@@ -358,6 +358,9 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(wd.handed_over_at(first), ts(50))
         self.assertEqual(wd.handed_over_at(first + [event("unlabeled", "needs-human", 5)]), ts(5))
         self.assertIsNone(wd.handed_over_at([]))
+        reopened = {"event": "reopened", "created_at": iso(NOW - 4 * H)}
+        self.assertEqual(wd.handed_over_at(first + [{**reopened, "actor": {"type": "User"}}]), ts(4))
+        self.assertEqual(wd.handed_over_at(first + [{**reopened, "actor": {"type": "Bot"}}]), ts(50))
 
     def test_only_late_tasks_cost_a_read(self):
         asked = []
@@ -373,6 +376,32 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(len(asked), wd.MAX_LATE)
         self.assertEqual(found[1], ts(3))
         self.assertFalse({98, 99} & set(found))
+
+    def test_one_unreadable_history_does_not_hide_the_others(self):
+        def transport(method, url, headers, body, timeout):
+            if "/issues/1/" in url:
+                return 502, b""
+            return 200, json.dumps([{"event": "labeled", "label": {"name": "ready"},
+                                     "created_at": iso(NOW - 3 * H)}]).encode()
+        found = wd.GitHubReader("o/r", "t", transport).handed_over([self.late(n=1), self.late(n=2)], NOW - 24 * H)
+        self.assertEqual(found, {2: ts(3)})
+
+    def test_a_long_history_is_read_past_its_first_page(self):
+        def transport(method, url, headers, body, timeout):
+            page = [{"event": "labeled", "label": {"name": "size"}, "created_at": iso(NOW)}] * 100
+            if url.endswith("&page=2"):
+                page = [{"event": "labeled", "label": {"name": "ready"}, "created_at": iso(NOW - 3 * H)}]
+            return 200, json.dumps(page).encode()
+        self.assertEqual(wd.GitHubReader("o/r", "t", transport).handed_over([self.late()], NOW - 24 * H), {1: ts(3)})
+
+    def test_the_deadline_setting_reaches_the_alert(self):
+        def said(**env):
+            t = FakeTransport({"/issues/1/events": [], **routes([self.late(NOW - 30 * H - 60, updated=NOW - 60)], [run()])})
+            out = io.StringIO()
+            wd.run("o/r", {**ENV, **env}, t, now=NOW, dry_run=True, out=out)
+            return out.getvalue()
+        self.assertIn("deadline 30 h", said(LEDGERSLAB_WATCHDOG_DEADLINE_HOURS="30"))
+        self.assertNotIn("handed to the agents", said(LEDGERSLAB_WATCHDOG_DEADLINE_HOURS="48"))
 
     def test_a_bad_setting_falls_back(self):
         self.assertEqual([wd._deadline(x) for x in (None, "", "x", "nan", "0", "9999", "48")],

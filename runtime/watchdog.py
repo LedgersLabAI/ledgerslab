@@ -123,13 +123,15 @@ def in_agents_hands(issue: dict) -> bool:
 
 def handed_over_at(events: list[dict]) -> float | None:
     """When the task last went to the agents: ``ready`` was added, or a person
-    took a hold off. The runtime clearing its own pause does not count, or a
+    reopened it or took a hold off. The runtime clearing its own pause does not count, or a
     task that keeps pausing would never be late."""
-    times = [ts(e.get("created_at")) for e in events
-             if (name := (e.get("label") or {}).get("name"))
-             and ((e.get("event") == "labeled" and name == "ready")
-                  or (e.get("event") == "unlabeled" and name in BLOCKED_LABELS
-                      and (e.get("actor") or {}).get("type") == "User"))]
+    def counts(e: dict) -> bool:
+        kind, name = e.get("event"), (e.get("label") or {}).get("name")
+        by_person = (e.get("actor") or {}).get("type") == "User"
+        return ((kind == "labeled" and name == "ready")
+                or (by_person and (kind == "reopened" or (kind == "unlabeled" and name in BLOCKED_LABELS))))
+
+    times = [ts(e.get("created_at")) for e in events if counts(e)]
     return max((x for x in times if x is not None), default=None)
 
 
@@ -340,16 +342,20 @@ class GitHubReader:
         return json.loads(body or b"null")
 
     def handed_over(self, issues: list[dict], before: float) -> dict[int, float]:
-        """When each task created before the deadline was last handed over."""
+        """When each task created before the deadline was last handed over. One whose
+        history can't be read counts from its creation, so it never hides the others."""
         late = [i for i in issues if in_agents_hands(i) and (ts(i.get("created_at")) or before) < before]
         found = {}
         for issue in late[:MAX_LATE]:
             events: list[dict] = []
-            for page in range(1, 6):
-                batch = self.get(f"/issues/{int(issue['number'])}/events?per_page=100&page={page}") or []
-                events += batch
-                if len(batch) < 100:
-                    break
+            try:
+                for page in range(1, 6):
+                    batch = self.get(f"/issues/{int(issue['number'])}/events?per_page=100&page={page}") or []
+                    events += batch
+                    if len(batch) < 100:
+                        break
+            except (OSError, RuntimeError, ValueError):
+                continue
             at = handed_over_at(events)
             if at is not None:
                 found[issue["number"]] = at
