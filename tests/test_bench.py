@@ -177,10 +177,52 @@ def test_an_unknown_cost_stays_unknown_and_never_looks_cheaper(unknown):
     # A result file from before: a partial sum with its count of unpriced tasks.
     old = {**partly, "models": {"m": {**base["models"]["m"], "unpriced": 1}}}
     assert not bench.compare(base, old)[0]
+    # The first format could record a call with no cost as $0, so it proves nothing.
+    legacy = {**_run([True, True, False, True], 0), "format": "ledgerslab-bench-v1"}
+    assert legacy["models"]["m"]["usd"] == 0 and not legacy["models"]["m"]["unpriced"]
+    for pair in ((base, legacy), (legacy, base), (legacy, legacy)):
+        ok, why = bench.compare(*pair)
+        assert not ok and "run it again" in why[0]
     reviews = bench.summarise_reviews([{"model": "m", "expect": "pass", "verdict": "pass", "correct": True,
                                         "usd": usd} for usd in (0.1, unknown)])["m"]
     assert reviews["usd"] is None and reviews["usd_per_case"] is None
     assert reviews["measured_usd"] == 0.1 and reviews["unpriced"] == 1
+
+
+class Costs(Scripted):
+    """Each call reports the next of these costs; the last one repeats."""
+
+    def __init__(self, actions, costs):
+        super().__init__("openai", actions)
+        self.costs = costs
+
+    def chat(self, system, messages, max_tokens, task):
+        self.usd = self.costs[min(self.calls, len(self.costs) - 1)]
+        return super().chat(system, messages, max_tokens, task)
+
+
+@pytest.mark.rule("QH-5")
+@pytest.mark.parametrize("unknown", [None, 0, float("nan"), float("inf"), -0.1, True, "0.5"])
+def test_a_call_with_no_usable_cost_keeps_what_the_others_reported(unknown):
+    meter = bench.Meter(Costs([""], [0.1, unknown]))
+    for _ in range(2):
+        meter.chat("", [], 10, "t")
+    assert (meter.calls, meter.unknown, meter.usd, meter.cost) == (2, 1, 0.1, None)
+
+
+@pytest.mark.rule("QH-5")
+def test_a_partly_priced_task_and_review_keep_their_measured_part(python_tests):
+    task = next(t for t in python_tests() if t.id == "feature-money")
+    row = bench.run_one(task, Costs(solve(task.id), [0.1, None]))
+    assert row["accepted"] and row["usd"] is None and row["measured_usd"] == 0.1
+    m = bench.summarise([row])[row["model"]]
+    assert m["usd"] is None and m["measured_usd"] == 0.1 and m["unpriced"] == 1
+    case = next(c for c in bench.load_reviews() if c.task == task.id)
+    acts = [{"action": "run_tests"}, {"action": "pass", "summary": "Fine"}]
+    row = bench.review_one(case, task, Costs(acts, [0.1, None]))
+    assert row["usd"] is None and row["measured_usd"] == 0.1
+    m = bench.summarise_reviews([row])[row["model"]]
+    assert m["usd"] is None and m["measured_usd"] == 0.1 and m["unpriced"] == 1
 
 
 @pytest.mark.rule("QH-5")

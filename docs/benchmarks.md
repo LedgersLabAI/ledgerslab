@@ -122,7 +122,9 @@ task it records:
 Per model it reports the pass rate, spend, cost per pass, waste share and
 cached share. If any part of a cost is unknown, the total, the cost per pass and
 the waste share are unknown too, and `measured_usd` shows the part that was
-reported (QH-5).
+reported (QH-5). `compare` refuses result files in the older
+`ledgerslab-bench-v1` format, which could record an unknown cost as $0: run
+those again.
 
 - Paid runs need `--paid`, `LEDGERSLAB_PAID_CALLS=enabled`, the OpenRouter
   key and label, and `--max-usd` (any positive amount you choose; the

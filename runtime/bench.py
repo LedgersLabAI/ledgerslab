@@ -45,7 +45,10 @@ from .workspace import Workspace
 
 BENCH_DIR = Path(__file__).resolve().parents[1] / "bench" / "tasks"
 REVIEW_DIR = BENCH_DIR.parent / "reviews"
-FORMAT = "ledgerslab-bench-v1"
+FORMAT = "ledgerslab-bench-v2"
+# Before v2 a call with no reported cost could be recorded as $0, so a v1 file cannot
+# show whether its costs are complete. It is not compared.
+UNPROVEN_FORMATS = ("ledgerslab-bench-v1",)
 MANIFEST = BENCH_DIR.parent / "manifest.json"
 MANIFEST_FORMAT = "quadrahelm-bench-manifest-v1"
 
@@ -303,6 +306,12 @@ def _git(cwd: Path, *args: str) -> None:
                         "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)})
 
 
+def _known_usd(value) -> float | None:
+    """A recorded cost, or None when it is missing or cannot be a cost (QH-5)."""
+    known = type(value) in (int, float) and 0 <= value < math.inf
+    return float(value) if known else None
+
+
 class Meter:
     """A provider that keeps a run's calls and cost, with unknown kept unknown:
     no figure, an estimate standing in for one, or $0 for a paid call (QH-5)."""
@@ -323,10 +332,11 @@ class Meter:
                 self.unknown += 1
             raise
         self.calls += 1
-        if c.cost_usd is None or not c.measured or not 0 < c.cost_usd < math.inf:
+        usd = _known_usd(c.cost_usd) if c.measured else None
+        if not usd:
             self.unknown += 1
         else:
-            self.usd += c.cost_usd
+            self.usd += usd
         return c
 
     @property
@@ -368,7 +378,7 @@ def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | No
                 "failure": (out.failure if out is not None else error),
                 "tests_passed": out.tests_passed if out is not None else None,
                 "accepted": accepted,
-                "usd": meter.cost,
+                "usd": meter.cost, "measured_usd": round(meter.usd, 6),
                 "seconds": seconds, **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -444,16 +454,16 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
                 "correct": verdict == case.expect,
                 "vendor": getattr(provider, "vendor", None), "model": getattr(provider, "model", None),
                 "failure": (out.failure if out is not None else error),
-                "usd": meter.cost,
+                "usd": meter.cost, "measured_usd": round(meter.usd, 6),
                 "seconds": round(clock() - started, 1), **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
 
-def _known_usd(value) -> float | None:
-    """A recorded cost, or None when it is missing or cannot be a cost (QH-5)."""
-    known = type(value) in (int, float) and 0 <= value < math.inf
-    return float(value) if known else None
+def _measured(row: dict) -> float:
+    """What a row's calls reported, even where part of its cost is unknown."""
+    known = _known_usd(row.get("usd"))
+    return known if known is not None else _known_usd(row.get("measured_usd")) or 0.0
 
 
 def summarise_reviews(results: list[dict]) -> dict:
@@ -474,7 +484,7 @@ def summarise_reviews(results: list[dict]) -> dict:
             m["false_rejects"] += r.get("verdict") == "reject"
         m["no_verdict"] += r.get("verdict") is None
         usd = _known_usd(r.get("usd"))
-        m["usd"] += usd or 0.0
+        m["usd"] += _measured(r)
         m["unpriced"] += usd is None
         if isinstance(r.get("unreadable"), int):
             m["unreadable"] += r["unreadable"]
@@ -512,7 +522,7 @@ def summarise(results: list[dict]) -> dict:
         m["tasks"] += 1
         m["accepted"] += bool(r.get("accepted"))
         usd = _known_usd(r.get("usd"))
-        m["usd"] += usd or 0.0
+        m["usd"] += _measured(r)
         m["failed_usd"] += 0.0 if r.get("accepted") else usd or 0.0
         m["unpriced"] += usd is None
         for key in ("calls", "input", "cached", "reasoning", "output", "unreadable", "steps"):
@@ -565,6 +575,8 @@ def compare(base: dict, candidate: dict, max_cost_rise: float = 0.2,
     and the cost per pass must not rise by more than ``max_cost_rise``. A cost
     that is unknown in either run cannot pass (QH-5)."""
     problems = []
+    if any(run.get("format") in UNPROVEN_FORMATS for run in (base, candidate)):
+        return False, ["a run from before unknown costs were recorded: run it again"]
     if base.get("format") != FORMAT or candidate.get("format") != FORMAT:
         return False, ["not benchmark results"]
     if sorted(base.get("tasks") or []) != sorted(candidate.get("tasks") or []):
