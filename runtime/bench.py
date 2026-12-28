@@ -328,7 +328,10 @@ def _git(cwd: Path, *args: str) -> None:
 
 def _known_usd(value) -> float | None:
     """A recorded cost, or None when it is missing or cannot be a cost (QH-5)."""
-    known = type(value) in (int, float) and 0 <= value < math.inf
+    try:
+        known = type(value) in (int, float) and 0 <= float(value) < math.inf
+    except OverflowError:                    # a whole number too large to be a cost
+        known = False
     return float(value) if known else None
 
 
