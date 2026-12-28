@@ -20,7 +20,7 @@ from .providers import OpenRouterProvider, ProviderError, urllib_transport
 
 # OpenRouter vendor prefixes a model may come from. The work team is still
 # at least three distinct vendors for autonomous work. Manual pilots retain three.
-VENDORS = ("openai", "anthropic", "x-ai", "google", "moonshotai", "deepseek", "qwen", "mistralai")
+VENDORS = ("openai", "anthropic", "x-ai", "google", "moonshotai", "deepseek", "qwen", "mistralai", "z-ai")
 BENCH_MAX_MODELS = 8
 
 
@@ -96,6 +96,10 @@ def weekly_remaining(data: dict, cap: float) -> float:
 
 class PilotOpenRouter(OpenRouterProvider):
     """All pilot calls use this dedicated key, while review tracks model vendors."""
+    # Only hosts that neither keep nor train on what they are sent (OpenRouter's
+    # "zdr" and "data_collection"). A model with no such host is refused by
+    # OpenRouter, never sent elsewhere. Required for private code (qa.private_route).
+    no_storage = False
 
     def __init__(self, model, budget, key, label, cap, transport=urllib_transport):
         super().__init__(model, budget, api_key=key, transport=transport)
@@ -131,19 +135,22 @@ class PilotOpenRouter(OpenRouterProvider):
                                                   for message in messages)
         if rates is None or cost(rates, prompt_bytes + 32, max_tokens) > remaining:
             raise ProviderError("remaining provider credit does not cover the requested token bound")
+        payload = {"model": self.model, "max_tokens": max_tokens,
+                   "provider": {"allow_fallbacks": False},
+                   "messages": [{"role": "system", "content": system}, *messages]}
+        if self.no_storage:
+            payload["provider"].update(zdr=True, data_collection="deny")
         response = self._post("/api/v1/chat/completions",
                               {"Authorization": f"Bearer {self._key}",
-                               "Content-Type": "application/json"},
-                              {"model": self.model, "max_tokens": max_tokens,
-                               "provider": {"allow_fallbacks": False},
-                               "messages": [{"role": "system", "content": system}, *messages]})
+                               "Content-Type": "application/json"}, payload)
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
         return response
 
 
-def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False):
+def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False,
+                    no_storage=False):
     """No fallback to credentials whose project caps cannot be verified.
     ``bench``: the benchmark compares 2 to BENCH_MAX_MODELS models from distinct
     known vendors. Only the autonomous workforce may use extra vendors."""
@@ -174,6 +181,8 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
     elif len(models) != 3 or len(vendors) != 3 or not vendors <= set(VENDORS):
         raise ProviderError("configure exactly three explicit model IDs from distinct pilot vendors")
     providers = [PilotOpenRouter(model, budget, key, label, cap, transport) for model in models]
+    for provider in providers:
+        provider.no_storage = no_storage
     providers[0].verify_cap()
     entries = providers[0].metadata("/api/v1/models")
     if not isinstance(entries, list):
