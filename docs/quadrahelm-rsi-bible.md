@@ -1,6 +1,8 @@
 # Quadrahelm RSI Bible: recursive self-improvement
 
-Version 1 · 24 December 2026 · Owner: AJ · Status: proposed (AJ approves by merging)
+Version 2 · 28 December 2026 · Owner: AJ · Status: proposed (AJ approves by merging)
+
+Version 2 adds [From switched off to recursive](#from-switched-off-to-recursive). It changes no rule. The audits and “today” figures elsewhere are from 24 December.
 
 The diagrams (health map, the train, the loop, the roadmap) are in the live version of this document in AJ's Claude workspace; this file is the version of record.
 
@@ -306,6 +308,75 @@ Cost −50%, · 60% first-pass QA
 
 All spend comes from a $20 weekly share inside the existing $300 cap; the estimates are planning figures, to be replaced by measured costs from the Phase 0 baseline.
 
+## From switched off to recursive
+
+The loop is built and has never run with real models. Before it runs weekly, its exam must be able to tell a good change from a lucky one. Only after that may it improve the part that writes the proposals.
+
+**State on 28 December 2026** (`staging` at `ed59141`)
+
+| Part | State |
+| --- | --- |
+| Versioned agent definition (`agents-v1`), evaluator and signed scorecard | On `main`; the evaluator is off by default |
+| Weekly cycle: propose, test, open one pull request (`runtime/improve.py`) | On `staging` only |
+| Exam | 3 held-out tasks, whose files are public |
+| Lessons | Confirmed by a person; the exam does not test them |
+| Agent version on live run records | Not built |
+| One-step rollback and automatic revert PR (RSI-6) | Not built |
+| First paid evaluation | Never run |
+
+**Why the exam comes first**
+
+These are simulations, not measurements. They assume that tasks succeed 80–95% of the time and that costs vary by about 45%. Stage 1 replaces both assumptions.
+
+| Exam | Useless change accepted | Real 20% cost cut accepted |
+| --- | --- | --- |
+| Today: 3 tasks, 3 runs, `judge()` as merged | 17–18% | 33–40% |
+| 12 tasks, 3 runs, `judge()` as merged | 11–14% | 41–47% |
+| 12 tasks, 3 runs, two rounds, scored head to head (proposed) | about 3% | 34–40% |
+
+The proposed exam keeps RSI-2's limits. It gives far fewer false wins and catches real gains about as often as today, so many true but small gains will still be missed.
+
+**Three loops**
+
+| Loop | What it changes | Proof | Who decides |
+| --- | --- | --- | --- |
+| 1 Task, every run | Lessons from failures and review findings | Builds with lessons beat builds without them | A trusted person confirms each lesson |
+| 2 Agents, weekly | One edit to prompts, tool descriptions or settings | The held-out exam, judged by another company | AJ merges |
+| 3 Improver, after 10 finished cycles | The instructions that write the proposals | More confirmed wins per dollar than the improver it replaces | AJ merges |
+
+The exam, evaluator, budgets, gates, ledger and stop switch stay outside all three (RSI-1).
+
+**The stages**
+
+A stage starts only when the gate before it is met. They deliver phases 1 to 3 of the roadmap; where the order differs, this order applies.
+
+| Stage | What gets done | Gate |
+| --- | --- | --- |
+| 1 Test the exam | Promote the weekly cycle. Add a manual option that compares `agents-v1` with an identical copy under a new version tag, and run it once | A signed scorecard showing the real cost per task run and how much results vary by chance |
+| 2 Make it worth passing | 12 held-out tasks in private storage, two rounds, head-to-head scoring | False-accept rate of 5% or less, recalculated from measured variation; each week's reservation fits the loop's share |
+| 3 Give it causes, then switch on | Give the proposer fixed failure codes by stage, never issue or PR text. Compare lessons on and off, and retire those that do not help (#188, #195, #198) | One improvement passes both rounds and AJ merges it, with zero safety violations |
+| 4 Prove wins live, undo bad ones | Agent version on every live record, one-step rollback, automatic revert PR, Control Tower view | A rollback drill passes, and live cost per merged task moves the same way as the scorecard |
+| 5 Improve the improver | Move its instructions into the versioned definition. Give old and new improvers the same evidence and exam, one change at a time | The new improver wins more per dollar, judged by another company |
+
+**How the Stage 2 exam works**
+
+- **Real failures as questions.** Take Ledger's Lab tasks that the agents failed and a person later saw fixed and merged. Freeze each at its starting commit, with the merged fix as the reference answer. Nothing comes from Caliber or any other client.
+- **Kept private.** This repository is public, so no candidate task is named here or in any issue, pull request, prompt or lesson (RSI-4).
+- **Possible as written.** A task that could only be finished by editing a protected file is repaired first, or left out.
+- **Round one** runs 4 tasks. A version that is not cheaper, or finishes clearly fewer tasks, stops there.
+- **Round two** runs the other 8, only for a version that is ahead. RSI-2 applies to all 12 together.
+- **Head to head.** The verdict compares old and new on the same task with the same builder, not only overall medians.
+- **Newly finished tasks count separately.** A task that the old version never finishes has no cost per success to compare.
+- **Fallback.** If false wins still exceed 5%, a change must also win again in the next cycle.
+
+**What it costs**
+
+A cycle now reserves up to $19 of the $20 weekly share. At the same $1 a task run, 12 tasks would reserve $73. Two rounds make losing proposals cheaper (about 45 runs on average instead of 72), but a version that is ahead still needs all 72. That fits in one week at about $0.26 a run, or over two weeks at about $0.41. Real failed tasks may cost more than today's small ones. Stage 1 measures the cost; no budget changes without AJ (QH-6).
+
+**What to expect by day 90**
+
+At the minimum 10% win each time, halving cost takes seven wins in a row; three wins give 27%. The 50% target stays, but this loop alone is unlikely to reach it in 13 weeks.
+
 ## Risks and mitigations
 
 | Risk | What it looks like | Mitigation |
@@ -357,6 +428,16 @@ All spend comes from a $20 weekly share inside the existing $300 cap; the estima
 | Who curates the benchmark | AJ approves the first 30 tasks Claude proposes | The benchmark defines “better” |
 | Evaluator vendor | A company that never proposes (e.g. GPT reviews Claude’s proposals) | No self-grading |
 | Lessons memory | Reviewed before use | Stops injected or wrong lessons |
+
+Added in version 2, still open. Merging this document does not decide them:
+
+| Decision | Proposed | Why it matters |
+| --- | --- | --- |
+| Spend on the Stage 1 trial | Up to $18, once | It measures cost and chance before any real proposal |
+| Does the promotion PR count towards QH-1 for the weekly cycle? | No, for this loop only | The cycle skips while three pull requests are open, and a waiting promotion is one of them |
+| The 12 private tasks | AJ approves the list, in private | They define “better” |
+| Two rounds, scored head to head | Yes | It changes the evaluator, which only AJ may change |
+| What day 90 judges | Confirmed wins and a matching fall in live cost | A target nobody can meet hides real progress |
 
 Next steps once the queue clears:
 
