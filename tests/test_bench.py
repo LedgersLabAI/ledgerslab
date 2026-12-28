@@ -178,7 +178,7 @@ def test_a_very_cheap_base_does_not_hide_a_cost_rise():
 
 
 @pytest.mark.rule("QH-5")
-@pytest.mark.parametrize("unknown", [None, float("nan"), float("inf"), -0.1, True, "0.5"])
+@pytest.mark.parametrize("unknown", [None, float("nan"), float("inf"), -0.1, True, "0.5", 10 ** 400])
 def test_an_unknown_cost_stays_unknown_and_never_looks_cheaper(unknown):
     base, partly = _run([True, True, False, True], 0.5), _run([True, True, False, True], 0.5)
     partly["results"][0]["usd"] = unknown
@@ -217,7 +217,7 @@ class Costs(Scripted):
 
 
 @pytest.mark.rule("QH-5")
-@pytest.mark.parametrize("unknown", [None, 0, float("nan"), float("inf"), -0.1, True, "0.5"])
+@pytest.mark.parametrize("unknown", [None, 0, float("nan"), float("inf"), -0.1, True, "0.5", 10 ** 400])
 def test_a_call_with_no_usable_cost_keeps_what_the_others_reported(unknown):
     meter = bench.Meter(Costs([""], [0.1, unknown]))
     for _ in range(2):

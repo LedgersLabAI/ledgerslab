@@ -103,7 +103,7 @@ def publish(run, result, baseline=None, tasks=None):
     """Publish ``result`` as the cycle would, against the version in use."""
     current = at_commit(run.repo, git(run.repo, "rev-parse", "staging")).digest
     return improve.publish(run.hub, improve.journal(run.hub, 265, LOGIN, SECRET), result, SECRET,
-                           baseline or current, held_out() if tasks is None else tasks)
+                           baseline or current, held_out() if tasks is None else tasks, run.repo)
 
 
 def skipped(run, **kw):
@@ -234,6 +234,28 @@ def test_a_benchmark_that_changes_on_staging_during_the_evaluation_waits(world):
     assert not world.hub.pulls and improve.pending(world.records())
     world.hub.bench = bench_sha
     assert world(now=NOW + 60)["opened"] and not world.models.calls
+
+
+@pytest.mark.rule("RSI-2")
+@pytest.mark.parametrize("waits", [False, True])
+def test_staging_that_changes_during_the_last_reads_opens_nothing(world, monkeypatch, waits):
+    if waits:                                   # an accepted result that found no free place
+        full = [{"head": {"ref": r}, "labels": []} for r in "abc"]
+        with pytest.raises(improve.Skipped, match="limit"):
+            world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                                world.hub.pulls.extend(full)))
+        world.hub.pulls.clear()
+    get = world.hub.get
+
+    def moving(path):
+        found = get(path)
+        if "/git/ref/heads/" in path:
+            world.hub.bench = "0" * 40
+        return found
+    monkeypatch.setattr(world.hub, "get", moving)
+    with pytest.raises(improve.Skipped, match="another benchmark"):
+        world(now=NOW + 60)
+    assert not world.hub.pulls and improve.pending(world.records())
 
 
 @pytest.mark.rule("QH-6")
