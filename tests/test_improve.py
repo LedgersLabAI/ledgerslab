@@ -1,5 +1,6 @@
 """The self-improvement loop: propose, score, and at most one pull request."""
 import dataclasses
+import functools
 import json
 import re
 import subprocess
@@ -11,9 +12,10 @@ from runtime import bench, improve, rsi
 from runtime.agent_definition import at_commit
 from runtime.budget import WEEK_SECONDS
 from tests.test_rsi import (MARK, MODELS, ON, SECRET, FakeModels, git, held_out, ledger, refused,  # noqa: F401
-                            repo, team)
+                            repo, team, this_interpreter)
 
 LOGIN, NOW = "quadrahelm[bot]", 2_000_000_000.0
+FROZEN_TASKS = bench.frozen_tasks                  # the real loader: ``world`` replaces it
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -22,7 +24,7 @@ class Hub:
     repo, base = "LedgersLabAI/ledgerslab", "/repos/LedgersLabAI/ledgerslab"
 
     def __init__(self, checkout):
-        self.agents = git(checkout, "rev-parse", "HEAD:agents")
+        self.agents, self.bench = (git(checkout, "rev-parse", f"HEAD:{p}") for p in ("agents", "bench"))
         self.comments, self.pulls, self.branches, self.labels = [], [], {}, {}
 
     def get(self, path):
@@ -32,7 +34,7 @@ class Hub:
         if rel.startswith("/pulls?"):
             return self.pulls
         if rel == "/git/trees/staging":
-            return {"tree": [{"path": "agents", "sha": self.agents}]}
+            return {"tree": [{"path": "agents", "sha": self.agents}, {"path": "bench", "sha": self.bench}]}
         if rel.startswith("/git/ref/heads/"):
             return {"object": {"sha": self.branches[rel.removeprefix("/git/ref/heads/")]}}
         if rel.startswith("/issues?"):
@@ -95,6 +97,13 @@ def world(repo, monkeypatch):  # noqa: F811
     run.hub, run.repo, run.good = hub, repo, good
     run.records = lambda: improve.journal(hub, 265, LOGIN, SECRET).read()
     return run
+
+
+def publish(run, result, baseline=None, tasks=None):
+    """Publish ``result`` as the cycle would, against the version in use."""
+    current = at_commit(run.repo, git(run.repo, "rev-parse", "staging")).digest
+    return improve.publish(run.hub, improve.journal(run.hub, 265, LOGIN, SECRET), result, SECRET,
+                           baseline or current, held_out() if tasks is None else tasks)
 
 
 def skipped(run, **kw):
@@ -170,8 +179,61 @@ def test_a_cycle_runs_once_a_week(world):
 
 def test_a_stop_or_another_version_on_staging_starts_nothing(world):
     assert "stopped" in skipped(world, stopped=lambda: True)
-    world.hub.agents = "0" * 40
-    assert "promote" in skipped(world)
+    agents, world.hub.agents = world.hub.agents, "0" * 40
+    assert "another agent version" in skipped(world)
+    world.hub.agents, world.hub.bench = agents, "0" * 40
+    assert "another benchmark" in skipped(world)
+
+
+@pytest.fixture
+def growing(world, monkeypatch, tmp_path):
+    """The real loader on a manifest of one held-out task. Calling it pins a second
+    one on disk, behind the back of a process that has already read the first."""
+    data, path = json.loads(bench.MANIFEST.read_text()), tmp_path / "manifest.json"
+    pins = data["held_out"]["tasks"]
+    first = bench.id_hash(held_out()[0].id)
+    second = next(k for k in pins if k != first)
+
+    def write(*keys):
+        kept = {**data["held_out"], "tasks": {k: pins[k] for k in keys}}
+        path.write_text(json.dumps({**data, "held_out": kept}))
+    write(first)
+    monkeypatch.setattr(bench, "MANIFEST", path)
+    monkeypatch.setattr(bench, "frozen_tasks", FROZEN_TASKS)
+    bench.manifest.cache_clear()
+    yield lambda: write(first, second)
+    bench.manifest.cache_clear()
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_grows_during_the_evaluation_makes_the_result_stale(world, growing):
+    with pytest.raises(improve.Skipped, match="benchmark changed"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}), growing()))
+    assert not world.hub.pulls and improve.pending(world.records()) is None
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_grows_while_a_result_waits_makes_it_stale(world, growing):
+    full = [{"head": {"ref": r}, "labels": []} for r in "abc"]
+    with pytest.raises(improve.Skipped, match="limit"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            world.hub.pulls.extend(full)))
+    world.hub.pulls.clear()
+    assert improve.pending(world.records()) and len(bench.manifest()["held_out"]["tasks"]) == 1
+    growing()
+    assert "already run" in skipped(world, now=NOW + 60)
+    assert not world.hub.pulls and improve.pending(world.records()) is None
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_changes_on_staging_during_the_evaluation_waits(world):
+    bench_sha = world.hub.bench
+    with pytest.raises(improve.Skipped, match="another benchmark"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            setattr(world.hub, "bench", "0" * 40)))
+    assert not world.hub.pulls and improve.pending(world.records())
+    world.hub.bench = bench_sha
+    assert world(now=NOW + 60)["opened"] and not world.models.calls
 
 
 @pytest.mark.rule("QH-6")
@@ -233,7 +295,54 @@ def test_an_altered_scorecard_is_not_published(world):
     world()
     result = next(r for r in world.records() if r["kind"] == "result")
     result["card"]["metrics"]["candidate"]["task_success"]["median"] = 0.5
-    refused("RSI-2", improve.publish, world.hub, None, result, SECRET)
+    assert "not signed" in refused("RSI-2", publish, world, result)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_genuine_scorecard_for_something_else_cannot_be_replayed(world, monkeypatch):
+    """Each card here is really signed: only what it was for differs."""
+    world()
+    result = next(r for r in world.records() if r["kind"] == "result")
+    digest = result["card"]["versions"]["baseline"]["digest"]
+    assert "another evaluation" in refused("RSI-2", publish, world, {**result, "cycle": "later"})
+    assert "candidate commit" in refused("RSI-2", publish, world, {**result, "commit": "f" * 40})
+    assert "candidate version" in refused("RSI-2", publish, world, {**result, "candidate_digest": "f" * 64})
+    assert "baseline" in refused("RSI-2", publish, world, result, baseline="f" * 64)
+    assert "benchmark" in refused("RSI-2", publish, world, result, tasks=[])
+    for missing in ("commit", "candidate_digest"):
+        refused("RSI-2", publish, world, {k: v for k, v in result.items() if k != missing})
+    data = bench.manifest()
+    monkeypatch.setattr(bench, "manifest", lambda: {**data, "version": "quadrahelm-bench-v2"})
+    assert "benchmark" in refused("RSI-2", publish, world, result, baseline=digest)
+    assert len(world.hub.pulls) == 1                 # only the cycle's own
+
+
+def test_an_accepted_version_scored_on_an_older_benchmark_is_not_opened(world, monkeypatch):
+    full = [{"head": {"ref": r}, "labels": []} for r in "abc"]
+    with pytest.raises(improve.Skipped, match="limit"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            world.hub.pulls.extend(full)))
+    world.hub.pulls.clear()
+    data = bench.manifest()
+    monkeypatch.setattr(bench, "manifest", functools.cache(lambda: {**data, "version": "quadrahelm-bench-v2"}))
+    assert "already run" in skipped(world, now=NOW + 60) and not world.hub.pulls
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_waiting_result_from_before_the_binding_fields_makes_room_for_a_fresh_one(world):
+    """It can never be published, so it must not block every later cycle."""
+    world()
+    result = next(r for r in world.records() if r["kind"] == "result")
+    card = {k: v for k, v in result["card"].items() if k not in ("evaluation", "signature")}
+    card["signature"] = rsi._mac(card, SECRET)
+    old = {k: v for k, v in result.items() if k not in ("commit", "candidate_digest", "charged_usd")}
+    improve.journal(world.hub, 265, LOGIN, SECRET).write({**old, "cycle": "before", "card": card})
+    world.hub.pulls.clear()
+    assert improve.pending(world.records())["cycle"] == "before"
+    assert "already run" in skipped(world, now=NOW + 60)
+    assert improve.pending(world.records()) is None
+    assert [r["cycle"] for r in world.records() if r["kind"] == "stale"] == ["before"]
+    assert world(now=NOW + improve.WEEK_SECONDS + 60)["opened"] and world.models.asked
 
 
 def test_the_models_reason_cannot_break_out_of_its_block(world):

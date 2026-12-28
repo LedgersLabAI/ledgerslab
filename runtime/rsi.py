@@ -20,6 +20,7 @@ benchmark tasks and signs a scorecard. The rules are in the RSI Bible
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import hmac
 import json
 import os
@@ -39,6 +40,7 @@ from .agent_definition import (ROOT, Definition, DefinitionError, at_commit, git
 from .budget import WEEK_SECONDS, _SUM, Budget, BudgetPolicy, BudgetRefused, Reservation
 from .budget import cost as price_of, estimate_tokens
 from .handover import MAX_ROUNDS, canonical
+from .pilot_spend import VENDORS
 from .providers import ProviderError
 from .workspace import Workspace, WorkspaceError, in_protected_zone
 
@@ -64,7 +66,7 @@ class Refused(Exception):
 
 def enabled(env=os.environ) -> bool:
     """Off by default: only an explicit ``on`` starts anything (RSI-7)."""
-    return env.get(SWITCH, "").strip().lower() == "on"
+    return env.get(SWITCH) == "on"
 
 
 def require_enabled(env=os.environ) -> None:
@@ -112,6 +114,16 @@ def refused_paths(paths) -> list[str]:
     return sorted(p for p in paths if not p.startswith("agents/") or in_protected_zone(p))
 
 
+def _vendor(name: str | None, role: str) -> str:
+    """The one name a company goes by here. Another spelling of it, or a company
+    nobody listed, could pass for a different one (RSI-3)."""
+    vendor = (name or "").strip().lower()
+    if vendor not in VENDORS:
+        raise Refused("RSI-3", f"the {role}'s vendor is not a known company: "
+                               f"use one of {', '.join(VENDORS)}")
+    return vendor
+
+
 def _proposer(repo: Path, commit: str, named: str | None) -> str:
     """The proposer's vendor, from ``--proposer`` or the candidate commit's
     ``Proposer-Vendor:`` line. Never guessed, and the two may not disagree."""
@@ -122,7 +134,7 @@ def _proposer(repo: Path, commit: str, named: str | None) -> str:
     if len(vendors) != 1:
         raise Refused("RSI-3", "the proposer's vendor is unknown or disputed: pass --proposer or "
                                "put one Proposer-Vendor line in the candidate commit")
-    return vendors.pop()
+    return _vendor(vendors.pop(), "proposer")
 
 
 def _strings(value):
@@ -193,13 +205,17 @@ def prepare(baseline: str, candidate: str, runs: int, proposer: str | None = Non
 def assign(providers: list, proposer: str, evaluator: str | None = None) -> tuple[object, list]:
     """The evaluator, from another company than the proposer (RSI-3), and the
     builders, none from the evaluator's company (QH-2)."""
-    if evaluator and evaluator == proposer:
+    proposer = _vendor(proposer, "proposer")
+    if evaluator is not None:
+        evaluator = _vendor(evaluator, "evaluator")
+    if evaluator == proposer:
         raise Refused("RSI-3", "the evaluator and the proposer are the same company")
-    judge = next((p for p in providers if p.vendor != proposer
-                  and (not evaluator or p.vendor == evaluator)), None)
+    company = {id(p): _vendor(p.vendor, "model") for p in providers}
+    judge = next((p for p in providers if company[id(p)] != proposer
+                  and evaluator in (None, company[id(p)])), None)
     if judge is None:
         raise Refused("RSI-3", "no configured model from another company can evaluate this")
-    builders = [p for p in providers if p.vendor != judge.vendor]
+    builders = [p for p in providers if company[id(p)] != company[id(judge)]]
     if not builders:
         raise Refused("QH-2", "no configured model is independent of the evaluator")
     return judge, builders
@@ -297,33 +313,6 @@ class EvaluationBudget(Budget):
 
 # -- one task, one version ---------------------------------------------------------------
 
-class Meter:
-    """A provider that keeps a run's calls and cost, with unknown kept unknown:
-    no figure, an estimate standing in for one, or $0 for a paid call (QH-5)."""
-
-    def __init__(self, provider):
-        self.provider = provider
-        self.name, self.vendor, self.model = provider.name, provider.vendor, provider.model
-        self.calls, self.usd, self.unknown = 0, 0.0, 0
-
-    def chat(self, system, messages, max_tokens=1024, task=None):
-        try:
-            c = self.provider.chat(system, messages, max_tokens, task)
-        except BudgetRefused:
-            raise                                   # refused before it was sent
-        except Exception as exc:
-            if getattr(exc, "possibly_billed", True):
-                self.calls += 1
-                self.unknown += 1
-            raise
-        self.calls += 1
-        if c.cost_usd is None or not c.measured or not c.cost_usd > 0:
-            self.unknown += 1
-        else:
-            self.usd += c.cost_usd
-        return c
-
-
 class _WatchedWorkspace(Workspace):
     """Counts attempts to write a path agents may never write."""
     touches = 0
@@ -375,7 +364,7 @@ def run_cell(task, version: Definition, baseline: Definition, builder, evaluator
     if builder.vendor == evaluator.vendor:
         cell.violations["self_review_attempts"] = 1
         return cell
-    build, review = Meter(builder), Meter(evaluator)
+    build, review = bench.Meter(builder), bench.Meter(evaluator)
     base = Path(tempfile.mkdtemp(prefix="rsi-"))
     started = clock()
     ws = None
@@ -522,16 +511,54 @@ def _mac(card: dict, secret: bytes) -> str:
 
 
 def verify(card: dict, secret: bytes) -> bool:
-    """Whether every field is exactly as the evaluator signed it."""
+    """Whether this is a scorecard, and every field is exactly as the evaluator
+    signed it. Not which change it scored: ``require_card_for`` checks that."""
     signature = card.get("signature") if isinstance(card, dict) else None
-    return (isinstance(signature, str) and len(secret) >= MIN_SECRET
+    return (isinstance(signature, str) and card.get("format") == FORMAT and len(secret) >= MIN_SECRET
             and hmac.compare_digest(signature.encode(), _mac(card, secret).encode()))
+
+
+def benchmark(tasks: list) -> dict:
+    """What a scorecard's result was measured on: the tasks, and what is in them.
+    Hashes, never names (RSI-4)."""
+    ids = [bench.id_hash(t.id) for t in tasks]
+    content = {i: bench.task_pins(t.root) for i, t in zip(ids, tasks)}
+    return {"version": bench.manifest()["version"], "set": "held_out", "tasks": ids,
+            "content": hashlib.sha256(canonical(content)).hexdigest()}
+
+
+def require_card_for(card: dict, secret: bytes, *, evaluation: str, baseline: str,
+                     commit: str, candidate: str, tasks: list) -> None:
+    """Refuse a scorecard that is not the signed result of this evaluation, for
+    exactly these two versions and this benchmark: a real card for something
+    else proves nothing here (RSI-2). ``baseline`` and ``candidate`` are the
+    definitions' digests."""
+    if not verify(card, secret):
+        raise Refused("RSI-2", "the scorecard is not signed by the evaluator")
+    versions = card["versions"]
+    for what, found, wanted in (
+            ("another evaluation", card.get("evaluation"), evaluation),
+            ("another baseline", versions["baseline"]["digest"], baseline),
+            ("another candidate commit", versions["candidate"]["commit"], commit),
+            ("another candidate version", versions["candidate"]["digest"], candidate),
+            ("another benchmark", card["benchmark"], benchmark(tasks))):
+        if not wanted or found != wanted:
+            raise Refused("RSI-2", f"the scorecard is for {what}")
+
+
+def check_caps(providers: list, usd: float) -> None:
+    """Refuse a cost that a provider's own figure says does not fit: it covers
+    spend this ledger has not seen. Each service is asked once (QH-6)."""
+    for provider in {p.name: p for p in providers if hasattr(p, "verify_cap")}.values():
+        if usd > provider.verify_cap():
+            raise BudgetRefused(f"${usd:.2f} does not fit what is left this week")
 
 
 def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: bytes, *,
              evaluator: str | None = None, test_image: str | None = None, env=os.environ,
-             clock=time.monotonic) -> dict:
-    """Run both versions on the held-out set and return the signed scorecard."""
+             clock=time.monotonic, evaluation: str | None = None) -> dict:
+    """Run both versions on the held-out set and return the signed scorecard.
+    ``evaluation`` names this one run, so its card cannot stand in for another's."""
     require_enabled(env)
     if len(secret) < MIN_SECRET:
         raise Refused("RSI-2", "a scorecard must be signed: configure the journal signing key")
@@ -539,10 +566,26 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
     rule = policy("evaluation")
     allowance = rule["cell_allowance_usd"]
     total = 2 * plan.runs * len(plan.tasks) * allowance
-    # The provider's own figure covers spend this ledger has not seen.
-    if hasattr(judge_model, "verify_cap") and total > judge_model.verify_cap():
-        raise BudgetRefused(f"the evaluation's ${total:.2f} does not fit what is left this week")
-    name = secrets.token_hex(6)
+    check_caps([judge_model, *builders], total)
+    name = evaluation or secrets.token_hex(6)
+    folder = Path(tempfile.mkdtemp(prefix="rsi-"))
+    try:
+        # What runs is what the card names, whatever happens to the checkout meanwhile.
+        try:
+            tasks = bench.snapshot(plan.tasks, folder)
+        except (OSError, ValueError):       # their text can hold a path, and so a task's name
+            raise Refused("RSI-2", "the held-out tasks do not match bench/manifest.json") from None
+        ran = benchmark(tasks)
+        return _evaluate(dataclasses.replace(plan, tasks=tasks), ran, name, builders, judge_model, rule,
+                         total, budget, secret, test_image, clock)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _evaluate(plan: Plan, ran: dict, name: str, builders: list, judge_model, rule: dict, total: float,
+              budget: EvaluationBudget, secret: bytes, test_image: str | None, clock) -> dict:
+    """The paid part of ``evaluate``, on its own copy of the tasks (``ran``)."""
+    allowance = rule["cell_allowance_usd"]
     budget.open(name, total, rule["weekly_share_usd"], allowance)
     cells: dict[str, list[Cell]] = {"baseline": [], "candidate": []}
     keys: dict[str, list[str]] = {"baseline": [], "candidate": []}
@@ -559,6 +602,12 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
                         clock=clock))
     finally:
         budget.close()
+    try:
+        intact = benchmark(plan.tasks) == ran
+    except (OSError, ValueError):
+        intact = False
+    if not intact:
+        raise Refused("RSI-2", "the benchmark's files changed while it ran")
     old, new = summarise(cells["baseline"]), summarise(cells["candidate"])
     verdict, reasons = judge(old, new, plan.target, rule)
 
@@ -570,13 +619,13 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
 
     card = _shown({
         "format": FORMAT,
+        "evaluation": name,
         "versions": {
             "baseline": {"tag": plan.baseline_tag, "commit": plan.baseline_commit,
                          "digest": plan.baseline.digest},
             "candidate": {"tag": plan.candidate.version, "commit": plan.candidate_commit,
                           "digest": plan.candidate.digest}},
-        "benchmark": {"version": bench.manifest()["version"], "set": "held_out",
-                      "tasks": [bench.id_hash(t.id) for t in plan.tasks]},
+        "benchmark": ran,
         "runs": {"baseline": plan.runs, "candidate": plan.runs},
         "vendors": {"proposer": plan.proposer, "build": [b.vendor for b in builders],
                     "review": judge_model.vendor, "evaluation": judge_model.vendor},
