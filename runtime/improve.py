@@ -98,6 +98,12 @@ def pending(records: list[dict]) -> dict | None:
     return last if last and last.get("verdict") == "accept" and last["cycle"] not in done else None
 
 
+def todays_tasks() -> list:
+    """The held-out set as it is on disk now, not as this process first read it."""
+    bench.manifest.cache_clear()
+    return bench.frozen_tasks("held_out")
+
+
 def still_current(result: dict, baseline: str, tasks: list) -> bool:
     """Whether a waiting result was scored against today's version and benchmark,
     and names the evaluation and candidate that ``publish`` checks. One recorded
@@ -349,7 +355,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
         raise Skipped("the work is stopped")
     head = git(repo, "rev-parse", "HEAD").decode().strip()
     old = at_commit(repo, head)
-    tasks = bench.frozen_tasks("held_out")
+    tasks = todays_tasks()
     waiting = pending(past)
     if waiting:
         if still_current(waiting, old.digest, tasks):
@@ -411,8 +417,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     if result["verdict"] != "accept":
         return {k: v for k, v in result.items() if k not in ("kind", "card", "reason")}
     # An evaluation takes hours: look again at the benchmark here and on staging.
-    bench.manifest.cache_clear()
-    tasks = bench.frozen_tasks("held_out")
+    tasks = todays_tasks()
     if not still_current(result, old.digest, tasks):
         retire(records, result, now())
         raise Skipped("the benchmark changed during the evaluation: the result is out of date")

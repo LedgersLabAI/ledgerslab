@@ -1,5 +1,6 @@
 """The self-improvement loop: propose, score, and at most one pull request."""
 import dataclasses
+import functools
 import json
 import re
 import subprocess
@@ -14,6 +15,7 @@ from tests.test_rsi import (MARK, MODELS, ON, SECRET, FakeModels, git, held_out,
                             repo, team, this_interpreter)
 
 LOGIN, NOW = "quadrahelm[bot]", 2_000_000_000.0
+FROZEN_TASKS = bench.frozen_tasks                  # the real loader: ``world`` replaces it
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -183,15 +185,43 @@ def test_a_stop_or_another_version_on_staging_starts_nothing(world):
     assert "another benchmark" in skipped(world)
 
 
-@pytest.mark.rule("RSI-2")
-def test_a_benchmark_that_grows_during_the_evaluation_makes_the_result_stale(world, monkeypatch):
-    more = bench.frozen_tasks("held_out") + held_out()
+@pytest.fixture
+def growing(world, monkeypatch, tmp_path):
+    """The real loader on a manifest of one held-out task. Calling it pins a second
+    one on disk, behind the back of a process that has already read the first."""
+    data, path = json.loads(bench.MANIFEST.read_text()), tmp_path / "manifest.json"
+    pins = data["held_out"]["tasks"]
+    first = bench.id_hash(held_out()[0].id)
+    second = next(k for k in pins if k != first)
 
-    def push(gh, sha, branch):                      # the last step before publication
-        world.hub.branches[branch] = sha
-        monkeypatch.setattr(bench, "frozen_tasks", lambda *a: more)
+    def write(*keys):
+        kept = {**data["held_out"], "tasks": {k: pins[k] for k in keys}}
+        path.write_text(json.dumps({**data, "held_out": kept}))
+    write(first)
+    monkeypatch.setattr(bench, "MANIFEST", path)
+    monkeypatch.setattr(bench, "frozen_tasks", FROZEN_TASKS)
+    bench.manifest.cache_clear()
+    yield lambda: write(first, second)
+    bench.manifest.cache_clear()
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_grows_during_the_evaluation_makes_the_result_stale(world, growing):
     with pytest.raises(improve.Skipped, match="benchmark changed"):
-        world(push=push)
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}), growing()))
+    assert not world.hub.pulls and improve.pending(world.records()) is None
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_benchmark_that_grows_while_a_result_waits_makes_it_stale(world, growing):
+    full = [{"head": {"ref": r}, "labels": []} for r in "abc"]
+    with pytest.raises(improve.Skipped, match="limit"):
+        world(push=lambda gh, sha, branch: (world.hub.branches.update({branch: sha}),
+                                            world.hub.pulls.extend(full)))
+    world.hub.pulls.clear()
+    assert improve.pending(world.records()) and len(bench.manifest()["held_out"]["tasks"]) == 1
+    growing()
+    assert "already run" in skipped(world, now=NOW + 60)
     assert not world.hub.pulls and improve.pending(world.records()) is None
 
 
@@ -294,7 +324,7 @@ def test_an_accepted_version_scored_on_an_older_benchmark_is_not_opened(world, m
                                             world.hub.pulls.extend(full)))
     world.hub.pulls.clear()
     data = bench.manifest()
-    monkeypatch.setattr(bench, "manifest", lambda: {**data, "version": "quadrahelm-bench-v2"})
+    monkeypatch.setattr(bench, "manifest", functools.cache(lambda: {**data, "version": "quadrahelm-bench-v2"}))
     assert "already run" in skipped(world, now=NOW + 60) and not world.hub.pulls
 
 
