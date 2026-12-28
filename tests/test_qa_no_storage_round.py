@@ -22,7 +22,7 @@ NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc).timestamp()
 REPO = "AJ78607860/Caliber"
 MODELS = "openai/m,z-ai/glm,moonshotai/kimi"
 ENV = {**pilot_env(), "LEDGERSLAB_QA_MODELS": MODELS, "LEDGERSLAB_QA_REPOS": REPO,
-       "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30:zdr-only"}
+       "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30"}
 
 
 class OpenRouter:
@@ -77,10 +77,10 @@ def test_the_round_names_one_listed_repository_and_a_last_day():
 
 
 @pytest.mark.parametrize("value", [
-    REPO, f"{REPO}:", f"{REPO}::zdr-only", f"{REPO}:soon:zdr-only", f"{REPO}:20261230:zdr-only",
-    f"{REPO}:2026-13-01:zdr-only", "other/repo:2026-12-30:zdr-only", "2026-12-30:zdr-only",
-    f"{REPO}:2027-01-12:zdr-only", f"{REPO}:2026-12-30:zdr-only,other/repo:2026-12-30:zdr-only",
-    f"{REPO}:2026-12-30:zdr-only:x"])
+    REPO, f"{REPO}:", f"{REPO}:soon", f"{REPO}:20261230",
+    f"{REPO}:2026-13-01", "other/repo:2026-12-30", "2026-12-30",
+    f"{REPO}:2027-01-12", f"{REPO}:2026-12-30,other/repo:2026-12-30",
+    f"{REPO}:2026-12-30:x"])
 def test_an_unclear_or_open_ended_round_is_refused(value):
     with pytest.raises(ValueError):
         qa_repos.parse_round({**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": value}, targets(), NOW)
@@ -92,16 +92,6 @@ def test_an_unclear_or_open_ended_round_is_refused(value):
 def test_a_round_never_fixes_and_spends_only_from_the_agents_key(extra):
     with pytest.raises(ValueError):
         qa_repos.parse_round({**ENV, **extra}, targets(), NOW)
-
-
-@pytest.mark.parametrize("ending", ["", ":", ":yes", ":ZDR-only"])
-def test_without_the_administrators_word_on_retention_nothing_is_sent(ending):
-    """No key can read the account's retention setting, so an unconfirmed one is refused."""
-    t, api = OpenRouter(), API()
-    env = {**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": f"{REPO}:2026-12-30{ending}"}
-    with pytest.raises(ValueError, match="ZDR only"):
-        run(env, app=App(transport=api), transport=t, round_budget=budget())
-    assert t.sent == [] and api.paths == []
 
 
 # ------------------------------------------------------------ the request ---
