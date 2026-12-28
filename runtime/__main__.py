@@ -718,8 +718,8 @@ def cmd_missions(args) -> int:
     from .handover import approved_issue
     from .live_pilot import advance_pilot
     from .mission_records import RecordError
-    from .mission_run import (MissionConfig, discover, installation_for, policy_for, project_for,
-                              record_for, verify_context, week_spend)
+    from .mission_run import (MissionConfig, discover, installation_for, layer_team, layer_week, policy_for,
+                              project_for, record_for, uses_layer, verify_context, week_spend)
     from .pilot_gates import verify_branch_rules
     from .pilot_spend import pilot_providers
     from .providers import urllib_transport
@@ -786,7 +786,9 @@ def cmd_missions(args) -> int:
             return 0
         authors = {task["author_id"]}
         approved_issue(gh, args.issue, task["digest"], authors)   # unchanged since approval
-        policy = policy_for(rec, BudgetPolicy.from_env())
+        lab = BudgetPolicy.from_env()
+        policy = policy_for(rec, lab)
+        private = uses_layer(gh)
         lock = open(os.path.realpath(args.state) + ".missions.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -800,6 +802,13 @@ def cmd_missions(args) -> int:
                                   if same_repo(r["repository"], rec["repository"])],
                              login, secret, started - WEEK_SECONDS)
         cap = policy.weekly_cap
+        if private:
+            share = lab.missions_weekly_usd if lab else None
+            if share is None:
+                raise ValueError("a private repository needs missions_weekly_usd in LEDGERSLAB: the most its "
+                                 "builds may spend on the AJ LLM Layer in a week")
+            everywhere = layer_week(app, list(records.values()), login, secret, started - WEEK_SECONDS)
+            cap = min(cap, earlier + max(0.0, share - everywhere))
         if earlier >= cap:
             _emit({"error": "the project's weekly budget is spent", "mission": rec["mission"]})
             return 0
@@ -817,12 +826,15 @@ def cmd_missions(args) -> int:
                 raise AppAuthError("missions require the three pilot models")
             if week_total() >= cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = pilot_providers(os.environ, budget, workforce=False)
+            loaded[:] = (layer_team(os.environ, budget) if private
+                         else pilot_providers(os.environ, budget, workforce=False))
             return loaded
 
         def reserve(usd):
             if not loaded or week_total() + usd > cap:
                 return False
+            if private:
+                return True              # the week was checked above; the Layer has no key limit to ask
             try:
                 return loaded[0].verify_cap() >= usd
             except ProviderError:
@@ -1261,10 +1273,14 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
     happens here, so a budget that can't be set up is reported, not raised."""
     from . import qa_repos
     try:
+        primary = budget
         if qa_repos.provider_mode(env) != "ajllm":
-            qa_repos.require_layer(env)
-            budget = private_qa_budget(env, state, policy, gh, login, secret)
-        return qa_repos.run_others(env, budget=budget, secret=secret, gate=budget.control, **kw)
+            targets = qa_repos.parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
+            if qa_repos.needs_layer(targets, qa_repos.parse_round(env, targets)):
+                qa_repos.require_layer(env)
+                budget = private_qa_budget(env, state, policy, gh, login, secret)
+        return qa_repos.run_others(env, budget=budget, round_budget=primary, secret=secret,
+                                   gate=budget.control, **kw)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
 
@@ -1293,7 +1309,8 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
     enforced by OpenRouter through their key's credit limit: every consumer of
     the key refuses one whose limit is above the share. Layer QA's share is the
-    weekly budget minus it. Neither is derived from a key, so having no key yet,
+    weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
+    private repositories have one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
     neither share, and the two together never pass the weekly budget. Without a
     stated share Layer QA spends nothing. The week is the key's when it resets
@@ -1328,7 +1345,10 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     budget.carry(earlier, "qa:ledgerslab")
     if agents:
         budget.carry(agents, "agents:openrouter")
-    return round(earlier + agents, 4)
+    missions = budget.policy.missions_weekly_usd or 0.0
+    if missions:
+        budget.carry(missions, "missions:layer")      # kept for private builds, whether or not they use it
+    return round(earlier + agents + missions, 4)
 
 
 def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
@@ -1346,7 +1366,7 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
     share, cap = budget.policy.agents_weekly_usd, budget.policy.weekly_cap
     if cap is None:
         return 0.0                         # no weekly limit to pass
-    share = cap if share is None else share
+    share = cap if share is None else share + (budget.policy.missions_weekly_usd or 0.0)
     now = _time.time() if now is None else now
     try:
         spent = qa.weekly_spent(gh, login, secret, now, route="ajllm")

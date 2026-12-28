@@ -218,8 +218,55 @@ def policy_for(rec: dict, policy):
     cap = weekly_cap(rec, policy)
     if policy is None:
         return BudgetPolicy(None, {}, None, None, cap)
-    return dataclasses.replace(policy, weekly_usd=cap, total_usd=None)
+    # The shares split Ledger's Lab's week, not this project's smaller one.
+    return dataclasses.replace(policy, weekly_usd=cap, total_usd=None, agents_weekly_usd=None,
+                               missions_weekly_usd=None)
+
+
+def uses_layer(gh) -> bool:
+    """Private code goes to models only through the AJ LLM Layer (AJ, 23 Dec 2026).
+    A repository counts as private unless GitHub says plainly that it isn't."""
+    return (gh.get(gh.base) or {}).get("private") is not False
+
+
+def layer_team(env, budget, transport=None) -> list:
+    """The three companies that build, review and verify on a private repository,
+    each pinned to its own models on the Layer. Refused, never sent elsewhere."""
+    from . import qa_repos
+    if not all((env.get(name) or "").strip() for name in ("AJ_LLM_LAYER_URL", "AJ_LLM_LAYER_KEY")):
+        raise ValueError("builds on a private repository need AJ_LLM_LAYER_URL and AJ_LLM_LAYER_KEY")
+    vendors = env.get("LEDGERSLAB_MISSION_VENDORS") or ",".join(qa_repos.PRIVATE_VENDORS)
+    tier = env.get("LEDGERSLAB_MISSION_TIER") or "standard"
+    try:
+        team = qa_repos.layer_providers({**env, "LEDGERSLAB_QA_VENDORS": vendors, "LEDGERSLAB_QA_TIER": tier},
+                                        budget, "code", transport, purpose="quadrahelm_build")
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("LEDGERSLAB_QA_", "LEDGERSLAB_MISSION_")) from None
+    if len(team) != 3:
+        raise ValueError("LEDGERSLAB_MISSION_VENDORS must name exactly three companies")
+    return team
+
+
+def layer_week(app, records: list[dict], login: str, secret: bytes, since: float) -> float:
+    """What missions on every connected repository spent since ``since``. The Layer
+    has no spending limit of its own, so this is the bound across repositories.
+    One that can't be read stops private builds, unless all its missions were
+    stopped before ``since``: those can't have spent anything."""
+    by_repo: dict[str, list[dict]] = {}
+    for rec in records:
+        if not (rec["stopped"] and rec.get("stopped_at") is not None and rec["stopped_at"] < since):
+            by_repo.setdefault(rec["repository"], []).append(rec)
+    total = 0.0
+    for repository, recs in by_repo.items():
+        try:
+            reader = app.readonly_token(installation_for(app, recs[-1]), repository)
+            total += week_spend(reader, recs, login, secret, since)
+        except (AppAuthError, OSError, RuntimeError, ValueError):
+            raise ValueError("the week's spend on a connected repository could not be read; stop its "
+                             "missions if it is no longer connected") from None
+    return round(total, 4)
 
 
 __all__ = ["MissionConfig", "verify_context", "installation_for", "discover", "record_for",
-           "project_for", "weekly_cap", "policy_for", "week_spend", "task_status", "WORKFLOW"]
+           "project_for", "weekly_cap", "policy_for", "week_spend",
+           "uses_layer", "layer_team", "layer_week", "task_status", "WORKFLOW"]

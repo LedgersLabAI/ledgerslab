@@ -31,17 +31,22 @@ repositories"):
   "image": "registry/name@sha256:..."}}``. Both keys are optional. Only then may
   the review App hold contents:write, and only a token used for git carries it.
 - ``LEDGERSLAB_QA_REPO_USD``: the most one pass may spend on one repository.
+- ``LEDGERSLAB_QA_NO_STORAGE_ROUND`` (AJ, 28 Dec 2026): ``owner/name:YYYY-MM-DD``,
+  one review round of one listed repository by the models QA is set to use, through
+  OpenRouter and only on hosts that neither keep nor train on what they are sent.
+  Each pull request is reviewed once, and nothing after that date (UTC). Every
+  other private repository, and this one outside a round, keeps the Layer rule.
 """
 from __future__ import annotations
 
-import time
-
 import base64
+import datetime
 import json
 import math
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 
 from .github_app import AppAuthError, GitHubApp, WriteClient, select_installation
@@ -139,7 +144,7 @@ def require_layer(env) -> None:
         raise ValueError("QA on the AJ LLM Layer needs AJ_LLM_LAYER_URL and AJ_LLM_LAYER_KEY")
 
 
-def layer_providers(env, budget, data_class: str, transport=None) -> list:
+def layer_providers(env, budget, data_class: str, transport=None, *, purpose: str = QA_PURPOSE) -> list:
     """One reviewer per vendor, each pinned to it, on the AJ LLM Layer."""
     raw = env.get("LEDGERSLAB_QA_VENDORS") or ",".join(PRIVATE_VENDORS if data_class == "code" else DEFAULT_VENDORS)
     from .providers import AJLayerProvider
@@ -161,7 +166,7 @@ def layer_providers(env, budget, data_class: str, transport=None) -> list:
     # Encoded: AJ allowed QA, and only QA, to send text the firewall in front of
     # the Layer can't inspect (27 Dec 2026).
     return [AJLayerProvider(env.get("AJ_LLM_LAYER_URL", ""), budget, tier=tier, data_class=data_class,
-                            purpose=QA_PURPOSE, encoded=True, pin=v, **kw) for v in vendors]
+                            purpose=purpose, encoded=purpose == QA_PURPOSE, pin=v, **kw) for v in vendors]
 
 
 def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:
@@ -196,6 +201,63 @@ def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:
     if len(out) > MAX_REPOS:
         raise ValueError(f"LEDGERSLAB_QA_REPOS: at most {MAX_REPOS} repositories")
     return out
+
+
+ROUND = "LEDGERSLAB_QA_NO_STORAGE_ROUND"
+MAX_ROUND_DAYS = 14
+
+
+@dataclass(frozen=True)
+class Round:
+    repo: str                  # lower case
+    until: str                 # YYYY-MM-DD, the last day (UTC)
+
+    def over(self, now: float) -> bool:
+        today = datetime.datetime.fromtimestamp(now, datetime.timezone.utc).date()
+        return today > datetime.date.fromisoformat(self.until)
+
+
+def parse_round(env, targets: list[Target], now: float | None = None) -> Round | None:
+    """The one no-storage round, or None. Anything unclear is refused. It is for one
+    repository and ends by itself, so it can never become a standing permission."""
+    raw = (env.get(ROUND) or "").strip()
+    if not raw:
+        return None
+    repo, _, until = raw.rpartition(":")
+    if repo.lower() not in {t.repo.lower() for t in targets}:
+        raise ValueError(f"{ROUND}: owner/name:YYYY-MM-DD, for one repository in LEDGERSLAB_QA_REPOS")
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", until):
+            raise ValueError
+        last = datetime.date.fromisoformat(until)
+    except ValueError:
+        raise ValueError(f"{ROUND}: the last day must be a date, YYYY-MM-DD") from None
+    today = datetime.datetime.fromtimestamp(time.time() if now is None else now, datetime.timezone.utc).date()
+    if last > today + datetime.timedelta(days=MAX_ROUND_DAYS):
+        raise ValueError(f"{ROUND}: a round lasts at most {MAX_ROUND_DAYS} days")
+    if repo.lower() in parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets):
+        raise ValueError(f"{ROUND}: a round only reviews, so LEDGERSLAB_QA_FIXES may not name its repository")
+    if provider_mode(env) != "openrouter":
+        raise ValueError(f"{ROUND} needs LEDGERSLAB_QA_PROVIDER=openrouter: its spend is held by the agents' key")
+    return Round(repo.lower(), until)
+
+
+def until_the_deadline(round_: Round, transport, clock=time.time):
+    """``transport`` that sends nothing once the round is over. Checked at every
+    request, retries included: a pass that began in time can run past midnight."""
+    def send(method, url, headers, body, timeout):
+        if method == "POST" and round_.over(clock()):
+            from .providers import ProviderError
+            refused = ProviderError("the no-storage round is over")
+            refused.possibly_billed = False
+            raise refused
+        return transport(method, url, headers, body, timeout)
+    return send
+
+
+def needs_layer(targets: list[Target], round_: Round | None) -> bool:
+    """Whether any listed repository is reviewed through the Layer."""
+    return any(round_ is None or t.repo.lower() != round_.repo for t in targets)
 
 
 def max_prs(repo_usd: float, per_pr_usd: float) -> int:
@@ -395,17 +457,24 @@ def carry_others(env, budget, secret: bytes, *, app=None, installation=None, now
 
 
 def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, stopped, gate,
-               app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40) -> dict:
+               app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40,
+               round_budget=None, clock=time.time) -> dict:
     """One QA pass over every repository in ``LEDGERSLAB_QA_REPOS``. Each
     repository's result is reported on its own; one failure never stops the rest.
-    Their weekly spend was carried before the run began (``carry_others``)."""
+    Their weekly spend was carried before the run began (``carry_others``).
+    ``round_budget``: the OpenRouter ledger a no-storage round spends from.
+    ``clock``: read again before every request of that round."""
     from . import qa
     targets = parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
     if not targets:
         return {}
     # Always the Layer, whatever LEDGERSLAB_QA_PROVIDER says for Ledger's Lab: private
-    # code never goes through OpenRouter. Refused, never degraded, when it isn't set up.
-    require_layer(env)
+    # code never goes through OpenRouter, except in the one round AJ opened (parse_round).
+    # Refused, never degraded, when it isn't set up.
+    now = time.time() if now is None else now
+    round_ = parse_round(env, targets, now)
+    if needs_layer(targets, round_):
+        require_layer(env)
     limit = max_prs(float(env.get("LEDGERSLAB_QA_REPO_USD") or DEFAULT_REPO_USD), per_pr_usd)
     if app is None or installation is None:
         app, installation = review_app(env)
@@ -417,7 +486,22 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
         if stopped and stopped():
             out[t.repo] = [{"status": "stopped"}]
             break
+        in_round = round_ is not None and t.repo.lower() == round_.repo
+        if in_round and round_.over(now):
+            out[t.repo] = [{"status": "the no-storage round is over"}]
+            continue
+        left_out: list[str] = []
         try:
+            if in_round:
+                if round_budget is None:
+                    raise ValueError("a no-storage round needs the OpenRouter budget")
+                from .pilot_spend import pilot_providers
+                from .providers import urllib_transport
+                providers = pilot_providers(
+                    env, round_budget, until_the_deadline(round_, transport or urllib_transport, clock),
+                    qa=True, no_storage=True, left_out=left_out)
+            else:
+                providers = layer_providers(env, budget, "code", transport)
             gh = review_client(app, installation, t.repo)
             if redact is not None:
                 redact(gh.secret_values())
@@ -426,12 +510,15 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             fix = fixes.get(t.repo.lower())
             tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
                               redact=redact, max_steps=max_steps) if fix else {}
-            ctx = qa.Context(gh, login, secret, layer_providers(env, budget, "code", transport),
+            ctx = qa.Context(gh, login, secret, providers,
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, max_prs=limit,
+                             once=round_.until if in_round else "",
                              protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
         except Exception as exc:  # noqa: BLE001  one repository never stops the others
             out[t.repo] = [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:160]}]
+        if left_out:
+            out[t.repo].append({"status": "left out: no host that keeps nothing", "models": left_out})
     return out

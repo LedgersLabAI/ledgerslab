@@ -73,7 +73,7 @@ def later_reserve(stage: str, task_usd: float) -> float:
 # hidden reasoning is capped at this share of the reply's token allowance.
 REASONING_SHARE = 0.5
 # Kimi, DeepSeek and Qwen thinking models can do the same (QA #178).
-DEFAULT_REASONING_CAP_VENDORS = frozenset({"google", "moonshotai", "deepseek", "qwen"})
+DEFAULT_REASONING_CAP_VENDORS = frozenset({"google", "moonshotai", "deepseek", "qwen", "z-ai"})
 
 
 def reasoning_cap(vendor: str, max_tokens: int, env=os.environ) -> int | None:

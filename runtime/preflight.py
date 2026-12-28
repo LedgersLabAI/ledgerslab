@@ -91,6 +91,7 @@ def _qa_app(env, out: list) -> None:
     except Exception as exc:  # noqa: BLE001
         out.append(f"qa-app: LEDGERSLAB_QA_REPOS: {str(exc)[:200]}")
         return
+    _check(out, "qa-app", lambda: qa_repos.parse_round(env, targets))
     for name in ("LEDGERSLAB_QA_APP_ID", "LEDGERSLAB_QA_APP_PRIVATE_KEY", "LEDGERSLAB_QA_INSTALLATION_ID"):
         if not (env.get(name) or "").strip():
             out.append(f"qa-app: {name} is not set")
@@ -101,6 +102,19 @@ def _qa_app(env, out: list) -> None:
     _check(out, "qa-app", verify)
 
 
+def _others_use_layer(env) -> bool:
+    """Other repositories always use the Layer, except the one in a no-storage
+    round. A list or round that can't be read is reported by _qa_app: here it counts as the Layer."""
+    from . import qa_repos
+    if not (env.get("LEDGERSLAB_QA_REPOS") or "").strip():
+        return False
+    try:
+        targets = qa_repos.parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
+        return qa_repos.needs_layer(targets, qa_repos.parse_round(env, targets))
+    except ValueError:
+        return True
+
+
 def _configured_models(env, pilot: list[str]) -> list[str]:
     """Every model a hosted run may call, as the control registry names it. A
     longer list replaces the agents' own only where the paid path does the same."""
@@ -108,8 +122,8 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
     slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     layer = []
-    if qa_mode(env) == "ajllm" or (env.get("LEDGERSLAB_QA_REPOS") or "").strip():
-        # Other repositories always use the Layer, whatever Ledger's Lab uses.
+    if qa_mode(env) == "ajllm" or _others_use_layer(env):
+        # Other repositories use the Layer, whatever Ledger's Lab uses.
         layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
     if qa_mode(env) != "ajllm":
         slugs += listed("LEDGERSLAB_QA_MODELS")
@@ -159,11 +173,11 @@ def problems(env) -> list[str]:
     if resolved is not None and repos:
         if weekly is None:
             out.append("settings: weekly_usd is not stated (LEDGERSLAB or LEDGERSLAB_PILOT_BUDGET)")
-        if share is None:
+        if share is None and _others_use_layer(env):
             out.append("settings: QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB, "
                        "the agents' fixed share of the weekly budget")
     _check(out, "openrouter", lambda: _openrouter_key(env, out, share))
-    if repos or qa_mode(env) == "ajllm":      # other repositories always use the Layer
+    if qa_mode(env) == "ajllm" or _others_use_layer(env):
         _layer(env, out)
     _qa_app(env, out)
     _check(out, "controls", lambda: _controls(env, out, (resolved or {}).get("models") or []))
