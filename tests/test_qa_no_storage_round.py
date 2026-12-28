@@ -147,6 +147,30 @@ def test_each_pull_request_is_reviewed_once_even_after_a_new_push():
     assert record["once"] == "2026-12-30" and record["seconds"] >= 0 and record["cost_usd"] == 0.2
 
 
+def test_a_review_nobody_could_read_is_not_sent_again_after_a_push():
+    gh = GH([pr(branch="claude/x")])
+    ps = [quiet("openai", ["not a review"] * 9), quiet("z-ai", ["nor this"] * 9)]
+    first = qa.run(round_ctx(gh, ps))[0]["status"]
+    sent = sum(len(p.calls) for p in ps)
+    assert "a person decides" in first and sent
+    gh.prs[7]["head"]["sha"] = HEAD2
+    assert qa.run(round_ctx(gh, ps))[0]["status"] == "reviewed once in this round"
+    assert sum(len(p.calls) for p in ps) == sent
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_only_an_attempt_that_sent_nothing_can_be_made_again(asked):
+    gh, ps = GH([pr(branch="claude/x")]), [quiet("openai"), quiet("z-ai")]
+    ctx = round_ctx(gh, ps)
+    base = {"repo": gh.repo.lower(), "pr": 7, "head": "f" * 40}
+    kinds = ["reserve", *(["attempt"] if asked else []), "release"]
+    for kind in kinds:
+        link = {"nonce": "n1", "once": "2026-12-30"} if kind == "reserve" else {"reserve": "n1"}
+        ctx.say(7, qa.note_comment(kind, "", SECRET, {**base, "kind": kind, "counted_usd": 0.0, **link}))
+    status = qa.run(ctx)[0]["status"]
+    assert status == ("reviewed once in this round" if asked else "reviewed: qa:pass")
+
+
 def test_the_first_reviewer_rotates_and_is_never_the_author():
     first = {}
     for n in (6, 7, 8):

@@ -1171,7 +1171,8 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
                                 ctx.secret, {"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                              "kind": "reserve", "step": step, "nonce": spend.nonce,
                                              "route": _route(ctx.providers),
-                                             "counted_usd": cap, "at": ctx.clock()}))
+                                             "counted_usd": cap, "at": ctx.clock(),
+                                             **({"once": ctx.once} if ctx.once else {})}))
     except Exception as exc:  # noqa: BLE001  fail closed: no durable reservation, no paid call
         spend.nonce = None
         detail = str(exc)[:120]
@@ -1375,8 +1376,12 @@ def step(ctx: Context, pr: dict) -> dict:
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
     here = [r for r in history if r.get("head") == head]
-    # Any round's review counts: a changed last day must not send the code out again.
-    if ctx.once and any(r.get("once") for r in reviews):
+    # Any round's attempt counts, whatever came of it: neither a changed last day nor a
+    # review nobody could read may send the code out again. The attempt is signed before
+    # the first request; one given back unused (_release) was never sent.
+    unused = ({r.get("reserve") for r in history if r.get("kind") == "release"}
+              - {r.get("reserve") for r in history if r.get("kind") == "attempt"})
+    if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
         return {"pr": n, "status": "reviewed once in this round"}
     if any(r.get("kind") in ("stop", "skip") for r in here):
         return {"pr": n, "status": "waiting for a person"}
