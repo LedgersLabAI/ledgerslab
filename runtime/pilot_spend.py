@@ -20,8 +20,12 @@ from .providers import OpenRouterProvider, ProviderError, urllib_transport
 
 # OpenRouter vendor prefixes a model may come from. The work team is still
 # at least three distinct vendors for autonomous work. Manual pilots retain three.
-VENDORS = ("openai", "anthropic", "x-ai", "google", "moonshotai", "deepseek", "qwen", "mistralai")
+VENDORS = ("openai", "anthropic", "x-ai", "google", "moonshotai", "deepseek", "qwen", "mistralai", "z-ai")
 BENCH_MAX_MODELS = 8
+# Hosts OpenRouter treats as "zero retention" by default although they may keep
+# prompts to look into abuse ("Safety Retention"). Only the account's own "ZDR only"
+# privacy setting shuts out every such host; these are the ones its guide names.
+SAFETY_RETENTION_HOSTS = ("google-vertex",)
 
 
 def _positive(value) -> bool:
@@ -96,6 +100,10 @@ def weekly_remaining(data: dict, cap: float) -> float:
 
 class PilotOpenRouter(OpenRouterProvider):
     """All pilot calls use this dedicated key, while review tracks model vendors."""
+    # Only hosts that neither keep nor train on what they are sent (OpenRouter's
+    # "zdr" and "data_collection"). A model with no such host is refused by
+    # OpenRouter, never sent elsewhere. Required for private code (qa.private_route).
+    no_storage = False
 
     def __init__(self, model, budget, key, label, cap, transport=urllib_transport):
         super().__init__(model, budget, api_key=key, transport=transport)
@@ -131,22 +139,27 @@ class PilotOpenRouter(OpenRouterProvider):
                                                   for message in messages)
         if rates is None or cost(rates, prompt_bytes + 32, max_tokens) > remaining:
             raise ProviderError("remaining provider credit does not cover the requested token bound")
+        payload = {"model": self.model, "max_tokens": max_tokens,
+                   "provider": {"allow_fallbacks": False},
+                   "messages": [{"role": "system", "content": system}, *messages]}
+        if self.no_storage:
+            payload["provider"].update(zdr=True, data_collection="deny", ignore=[*SAFETY_RETENTION_HOSTS])
         response = self._post("/api/v1/chat/completions",
                               {"Authorization": f"Bearer {self._key}",
-                               "Content-Type": "application/json"},
-                              {"model": self.model, "max_tokens": max_tokens,
-                               "provider": {"allow_fallbacks": False},
-                               "messages": [{"role": "system", "content": system}, *messages]})
+                               "Content-Type": "application/json"}, payload)
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
         return response
 
 
-def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False):
+def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False,
+                    no_storage=False, left_out=None):
     """No fallback to credentials whose project caps cannot be verified.
     ``bench``: the benchmark compares 2 to BENCH_MAX_MODELS models from distinct
-    known vendors. Only the autonomous workforce may use extra vendors."""
+    known vendors. Only the autonomous workforce may use extra vendors.
+    ``no_storage``: only models with a host that keeps nothing (``quiet_hosts``);
+    the others' names are added to the ``left_out`` list."""
     key = env.get("LEDGERSLAB_PILOT_OPENROUTER_KEY")
     label = env.get("LEDGERSLAB_PILOT_KEY_LABEL")
     configured = env.get("LEDGERSLAB_PILOT_MODELS", "")
@@ -174,7 +187,12 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
     elif len(models) != 3 or len(vendors) != 3 or not vendors <= set(VENDORS):
         raise ProviderError("configure exactly three explicit model IDs from distinct pilot vendors")
     providers = [PilotOpenRouter(model, budget, key, label, cap, transport) for model in models]
+    for provider in providers:
+        provider.no_storage = no_storage
     providers[0].verify_cap()
+    if no_storage:                # before prices: a model left out needs none
+        providers = quiet_hosts(providers, [] if left_out is None else left_out)
+        models = [p.model for p in providers]
     entries = providers[0].metadata("/api/v1/models")
     if not isinstance(entries, list):
         raise ProviderError("OpenRouter model pricing unavailable")
@@ -195,3 +213,25 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
             raise ProviderError("pilot model pricing missing or invalid") from None
         budget.prices[("openrouter", model)] = rate
     return providers
+
+
+def quiet_hosts(providers, left_out: list) -> list:
+    """The no-storage providers whose model OpenRouter now lists on a zero-retention
+    host. The names of the others go in ``left_out``, also when this refuses: asking
+    those would only be refused, pull request after pull request. Free: OpenRouter's
+    public list. It is a filter, not the protection: every request carries its own
+    limits. The list has no separate mark for data collection, and needs none: "an
+    endpoint that doesn't retain your data can't later use that data for training"
+    (openrouter.ai/blog/insights/zero-data-retention). Two companies must
+    remain, or a change by one of them could have no independent reviewer."""
+    entries = providers[0].metadata("/api/v1/endpoints/zdr")
+    if not isinstance(entries, list) or not all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k].strip() for k in ("model_id", "tag"))
+            for e in entries):
+        raise ProviderError("OpenRouter's list of zero-retention hosts could not be read")
+    listed = {e["model_id"] for e in entries if e["tag"].split("/")[0] not in SAFETY_RETENTION_HOSTS}
+    left_out += [p.model for p in providers if p.model not in listed]
+    kept = [p for p in providers if p.model in listed]
+    if len(kept) < 2:
+        raise ProviderError("fewer than two configured models have a host that keeps nothing")
+    return kept
