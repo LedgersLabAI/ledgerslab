@@ -27,6 +27,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -44,7 +45,10 @@ from .workspace import Workspace
 
 BENCH_DIR = Path(__file__).resolve().parents[1] / "bench" / "tasks"
 REVIEW_DIR = BENCH_DIR.parent / "reviews"
-FORMAT = "ledgerslab-bench-v1"
+FORMAT = "ledgerslab-bench-v2"
+# Before v2 a call with no reported cost could be recorded as $0, so a v1 file cannot
+# show whether its costs are complete. It is not compared.
+UNPROVEN_FORMATS = ("ledgerslab-bench-v1",)
 MANIFEST = BENCH_DIR.parent / "manifest.json"
 MANIFEST_FORMAT = "quadrahelm-bench-manifest-v1"
 
@@ -85,6 +89,9 @@ def load_tasks(root: Path = BENCH_DIR, only: list[str] | None = None) -> list[Be
     return tasks
 
 
+CACHES = ("__pycache__", ".pytest_cache")
+
+
 def copy_tree(src: Path, dst: Path) -> None:
     """Copy a task's files to a working folder the caller can change.
 
@@ -92,8 +99,10 @@ def copy_tree(src: Path, dst: Path) -> None:
     of a read-only checkout stays read-only. Agents run the test suite on
     exactly such a checkout (a read-only mount, as an unprivileged user), so
     the copy is made writable by its owner: otherwise every benchmark test
-    fails there, and with it every agent build of this repository."""
-    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    fails there, and with it every agent build of this repository. Caches stay
+    behind: ``tree_digest`` does not cover them, and Python would run them."""
+    shutil.copytree(src, dst, dirs_exist_ok=True, copy_function=shutil.copyfile,
+                    ignore=shutil.ignore_patterns(*CACHES))
     for path in (dst, *dst.rglob("*")):
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else 0o644)
@@ -140,7 +149,7 @@ def tree_digest(root: Path) -> str:
         rel = path.relative_to(root)
         if path.is_symlink():
             raise ValueError("a benchmark task may not hold links")
-        if path.is_file() and not {"__pycache__", ".pytest_cache"} & set(rel.parts):
+        if path.is_file() and not set(CACHES) & set(rel.parts):
             content = path.read_bytes()
             digest.update(f"{rel.as_posix()}\0{len(content)}\0".encode() + content)
     return digest.hexdigest()[:40]
@@ -284,6 +293,21 @@ def frozen_tasks(split: str, only: list[str] | None = None) -> list[BenchTask]:
     return load_tasks(BENCH_DIR, only or names)
 
 
+def snapshot(tasks: list[BenchTask], folder: Path) -> list[BenchTask]:
+    """The tasks, copied to ``folder``, checked there against their pins and read
+    from there, so a long run uses the same files and commands from start to end.
+    Errors never name a task."""
+    pinned = manifest()["held_out"]["tasks"]
+    copies = []
+    for i, task in enumerate(tasks):
+        root = folder / str(i) / task.id
+        copy_tree(task.root, root)
+        if not _holds(root, "tasks", pinned.get(id_hash(task.id), {"source_commit": ""})):
+            raise ValueError("a held-out task does not match bench/manifest.json")
+        copies += load_tasks(root.parent, [task.id])
+    return copies
+
+
 def public_reviews(only: list[str] | None = None) -> list[ReviewCase]:
     frozen_tasks("public")               # what the cases are applied to
     found = _pinned(REVIEW_DIR, "public")
@@ -302,6 +326,45 @@ def _git(cwd: Path, *args: str) -> None:
                         "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)})
 
 
+def _known_usd(value) -> float | None:
+    """A recorded cost, or None when it is missing or cannot be a cost (QH-5)."""
+    known = type(value) in (int, float) and 0 <= value < math.inf
+    return float(value) if known else None
+
+
+class Meter:
+    """A provider that keeps a run's calls and cost, with unknown kept unknown:
+    no figure, an estimate standing in for one, or $0 for a paid call (QH-5)."""
+
+    def __init__(self, provider):
+        self.provider = provider
+        self.name, self.vendor, self.model = provider.name, provider.vendor, provider.model
+        self.calls, self.usd, self.unknown = 0, 0.0, 0
+
+    def chat(self, system, messages, max_tokens=1024, task=None):
+        try:
+            c = self.provider.chat(system, messages, max_tokens, task)
+        except BudgetRefused:
+            raise                                   # refused before it was sent
+        except Exception as exc:
+            if getattr(exc, "possibly_billed", True):
+                self.calls += 1
+                self.unknown += 1
+            raise
+        self.calls += 1
+        usd = _known_usd(c.cost_usd) if c.measured else None
+        if not usd:
+            self.unknown += 1
+        else:
+            self.usd += usd
+        return c
+
+    @property
+    def cost(self) -> float | None:
+        """What the run cost, or None if any part of it is unknown."""
+        return None if self.unknown else self.usd
+
+
 def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | None = None,
             clock=time.monotonic) -> dict:
     """One task, one model as builder. Never raises for the model's failures."""
@@ -314,7 +377,8 @@ def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | No
         _git(repo, "commit", "-qm", "benchmark task")
         ws = Workspace(repo)
         ws.test_image = test_image
-        agent = Agent(provider, ws, task.test, max_steps=max_steps, task_key=f"bench:{task.id}")
+        meter = Meter(provider)
+        agent = Agent(meter, ws, task.test, max_steps=max_steps, task_key=f"bench:{task.id}")
         started = clock()
         try:
             out = agent.run("build", task.brief)
@@ -334,7 +398,7 @@ def run_one(task: BenchTask, provider, max_steps: int = 30, test_image: str | No
                 "failure": (out.failure if out is not None else error),
                 "tests_passed": out.tests_passed if out is not None else None,
                 "accepted": accepted,
-                "usd": round(out.cost_usd, 6) if out is not None and out.cost_usd is not None else None,
+                "usd": meter.cost, "measured_usd": meter.usd,
                 "seconds": seconds, **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -396,7 +460,8 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
                               text=True, timeout=60).stdout
         ws = Workspace(repo)
         ws.test_image = test_image
-        agent = Agent(provider, ws, task.test, max_steps=max_steps, task_key=f"bench:{case.id}")
+        meter = Meter(provider)
+        agent = Agent(meter, ws, task.test, max_steps=max_steps, task_key=f"bench:{case.id}")
         started = clock()
         try:
             out = agent.run("verify", review_brief(task, diff))
@@ -409,10 +474,16 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
                 "correct": verdict == case.expect,
                 "vendor": getattr(provider, "vendor", None), "model": getattr(provider, "model", None),
                 "failure": (out.failure if out is not None else error),
-                "usd": round(out.cost_usd, 6) if out is not None and out.cost_usd is not None else None,
+                "usd": meter.cost, "measured_usd": meter.usd,
                 "seconds": round(clock() - started, 1), **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+def _measured(row: dict) -> float:
+    """What a row's calls reported, even where part of its cost is unknown."""
+    known = _known_usd(row.get("usd"))
+    return known if known is not None else _known_usd(row.get("measured_usd")) or 0.0
 
 
 def summarise_reviews(results: list[dict]) -> dict:
@@ -421,7 +492,8 @@ def summarise_reviews(results: list[dict]) -> dict:
     for r in results:
         m = models.setdefault(str(r.get("model")), {
             "vendor": r.get("vendor"), "cases": 0, "correct": 0, "defects": 0, "caught": 0,
-            "clean": 0, "false_rejects": 0, "no_verdict": 0, "usd": 0.0, "unreadable": 0})
+            "clean": 0, "false_rejects": 0, "no_verdict": 0, "usd": 0.0, "unpriced": 0,
+            "unreadable": 0})
         m["cases"] += 1
         m["correct"] += bool(r.get("correct"))
         if r.get("expect") == "reject":
@@ -431,16 +503,19 @@ def summarise_reviews(results: list[dict]) -> dict:
             m["clean"] += 1
             m["false_rejects"] += r.get("verdict") == "reject"
         m["no_verdict"] += r.get("verdict") is None
-        if isinstance(r.get("usd"), (int, float)):
-            m["usd"] += r["usd"]
+        usd = _known_usd(r.get("usd"))
+        m["usd"] += _measured(r)
+        m["unpriced"] += usd is None
         if isinstance(r.get("unreadable"), int):
             m["unreadable"] += r["unreadable"]
     for m in models.values():
         m["accuracy"] = round(m["correct"] / m["cases"], 3) if m["cases"] else None
         m["catch_rate"] = round(m["caught"] / m["defects"], 3) if m["defects"] else None
         m["false_reject_rate"] = round(m["false_rejects"] / m["clean"], 3) if m["clean"] else None
-        m["usd"] = round(m["usd"], 4)
-        m["usd_per_case"] = round(m["usd"] / m["cases"], 4) if m["cases"] else None
+        m["measured_usd"] = m["usd"]
+        # One unknown part makes the total unknown, never smaller (QH-5).
+        m["usd"] = None if m["unpriced"] else m["measured_usd"]
+        m["usd_per_case"] = None if m["unpriced"] else m["usd"] / m["cases"]
     return models
 
 
@@ -457,7 +532,8 @@ def run_review_suite(cases: list[ReviewCase], tasks: dict[str, BenchTask], provi
 
 
 def summarise(results: list[dict]) -> dict:
-    """Per model: tasks, accepted, pass rate, spend, cost per pass, waste."""
+    """Per model: tasks, accepted, pass rate, spend, cost per pass, waste. Costs are
+    not rounded: ``compare`` reads them, and a rounded one can hide a real rise."""
     models: dict[str, dict] = {}
     for r in results:
         m = models.setdefault(str(r.get("model")), {
@@ -466,24 +542,23 @@ def summarise(results: list[dict]) -> dict:
             "unreadable": 0, "steps": 0, "seconds": 0.0, "failed_usd": 0.0})
         m["tasks"] += 1
         m["accepted"] += bool(r.get("accepted"))
-        usd = r.get("usd")
-        if isinstance(usd, (int, float)):
-            m["usd"] += usd
-            if not r.get("accepted"):
-                m["failed_usd"] += usd
-        else:
-            m["unpriced"] += 1
+        usd = _known_usd(r.get("usd"))
+        m["usd"] += _measured(r)
+        m["failed_usd"] += 0.0 if r.get("accepted") else usd or 0.0
+        m["unpriced"] += usd is None
         for key in ("calls", "input", "cached", "reasoning", "output", "unreadable", "steps"):
             if isinstance(r.get(key), int):
                 m[key] += r[key]
         m["seconds"] += r.get("seconds") or 0.0
     for m in models.values():
         m["pass_rate"] = round(m["accepted"] / m["tasks"], 3) if m["tasks"] else None
-        m["usd_per_pass"] = round(m["usd"] / m["accepted"], 4) if m["accepted"] else None
+        m["measured_usd"] = m["usd"]
+        if m["unpriced"]:       # one unknown part makes these unknown, never smaller (QH-5)
+            m["usd"] = m["failed_usd"] = None
+        m["usd_per_pass"] = m["usd"] / m["accepted"] if m["usd"] is not None and m["accepted"] else None
         m["waste_share"] = round(m["failed_usd"] / m["usd"], 3) if m["usd"] else None
         m["cached_share"] = round(m["cached"] / m["input"], 3) if m["input"] else None
-        for key in ("usd", "failed_usd", "seconds"):
-            m[key] = round(m[key], 4)
+        m["seconds"] = round(m["seconds"], 4)
     return models
 
 
@@ -517,8 +592,11 @@ def compare(base: dict, candidate: dict, max_cost_rise: float = 0.2,
             max_pass_drop: float = 0.0) -> tuple[bool, list[str]]:
     """Whether ``candidate`` may replace ``base``: for every model in both, on
     the same tasks, the pass rate must not drop by more than ``max_pass_drop``
-    and the cost per pass must not rise by more than ``max_cost_rise``."""
+    and the cost per pass must not rise by more than ``max_cost_rise``. A cost
+    that is unknown in either run cannot pass (QH-5)."""
     problems = []
+    if any(run.get("format") in UNPROVEN_FORMATS for run in (base, candidate)):
+        return False, ["a run from before unknown costs were recorded: run it again"]
     if base.get("format") != FORMAT or candidate.get("format") != FORMAT:
         return False, ["not benchmark results"]
     if sorted(base.get("tasks") or []) != sorted(candidate.get("tasks") or []):
@@ -533,11 +611,17 @@ def compare(base: dict, candidate: dict, max_cost_rise: float = 0.2,
         b, c = base["models"][model], candidate["models"][model]
         if (c["pass_rate"] or 0) < (b["pass_rate"] or 0) - max_pass_drop:
             problems.append(f"{model}: pass rate fell from {b['pass_rate']} to {c['pass_rate']}")
-        if b["usd_per_pass"] and c["usd_per_pass"] \
-                and c["usd_per_pass"] > b["usd_per_pass"] * (1 + max_cost_rise):
-            problems.append(f"{model}: cost per pass rose from ${b['usd_per_pass']} "
-                            f"to ${c['usd_per_pass']}")
-        if b["usd_per_pass"] and c["usd_per_pass"] is None and b["accepted"]:
+        # An older result file can hold a partial sum next to its unpriced count.
+        unknown = [name for name, m in (("base", b), ("candidate", c))
+                   if m.get("unpriced") or _known_usd(m.get("usd")) is None]
+        if unknown:
+            problems.append(f"{model}: the cost is unknown in the {' and the '.join(unknown)} run")
+        elif b["accepted"] and c["accepted"]:
+            # Worked out here: a stored ratio can be missing or wrong.
+            was, now = b["usd"] / b["accepted"], c["usd"] / c["accepted"]
+            if now > was * (1 + max_cost_rise):
+                problems.append(f"{model}: cost per pass rose from ${was:.4g} to ${now:.4g}")
+        if b["accepted"] and not c["accepted"]:
             problems.append(f"{model}: no task passed (was {b['accepted']})")
     if sorted(base.get("reviews") or []) != sorted(candidate.get("reviews") or []):
         problems.append("the runs used different review cases")
