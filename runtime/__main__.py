@@ -1622,7 +1622,7 @@ def cmd_rsi(args) -> int:
 def cmd_rsi_loop(args) -> int:
     """The self-improvement loop's jobs (docs/rsi.md): ``cycle``, ``watch`` and
     ``rollback``. Exit 0: done, or nothing to do; 1: a regression that needs a
-    person now; 2: refused."""
+    person now, or a rollback a person asked for that was not opened; 2: refused."""
     import subprocess
 
     from . import bench, elastic_cli, improve, rollback, rsi
@@ -1660,15 +1660,18 @@ def cmd_rsi_loop(args) -> int:
         if not paid and stopped():
             raise improve.Skipped("the work is stopped")
         if args.rsi_cmd == "watch":
-            out = rollback.watch(client(), *login, push=improve.push_branch())
+            out = rollback.watch(client(), *login, push=improve.push_branch(), fetch=improve.fetch_commit())
         elif args.rsi_cmd == "rollback":
-            out = rollback.roll_back(client(), push=improve.push_branch())
+            out = rollback.roll_back(client(), push=improve.push_branch(), fetch=improve.fetch_commit())
         else:
             budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
             out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
                                 push=improve.push_branch(), stopped=stopped,
                                 test_image=image)
     except improve.Skipped as exc:
+        if args.rsi_cmd == "rollback":      # a person asked, and nothing was opened: never a green run
+            _emit({"not_opened": str(exc)})
+            return 1
         out = {"skipped": str(exc)}
     except rollback.NoRoom as exc:
         _emit({"regression": str(exc)})

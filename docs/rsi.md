@@ -60,7 +60,7 @@ Each daily run first runs `python -m runtime rsi watch`, which calls no model:
 
 "Worse" means the share of successful attempts fell by more than 10 percentage
 points, or a finished task costs over 20% more, with at least five tasks on each
-side (`agents/policy/evaluation.json`). The Bible sets the 20%; the other two
+side that can be judged (`agents/policy/evaluation.json`). The Bible sets the 20%; the other two
 numbers are this implementation's, so AJ should confirm them. With too few tasks
 or an unknown cost the answer is `unknown`, never `fine`.
 
@@ -68,7 +68,7 @@ If a regression is found and its pull request can't be opened, or is still
 waiting, the run fails, so GitHub reports it.
 
 **To undo the latest version yourself:** Actions, self-improve, Run workflow, and
-choose `rollback`. With the switch off, revert the version's pull request instead.
+choose `rollback`. The run fails, and says why, if it could not open the pull request. With the switch off, revert the version's pull request instead.
 
 ## Evaluating a candidate
 

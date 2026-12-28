@@ -227,8 +227,8 @@ def message(vendor: str, version: str) -> str:
             f"Co-Authored-By: {vendor} <{vendor}@users.noreply.github.com>\n")
 
 
-def commit(repo: Path, changed: dict[str, str], message: str) -> str:
-    """Changed definition files as a commit on top of this checkout's head. The
+def commit(repo: Path, changed: dict[str, str], message: str, parent: str = "HEAD") -> str:
+    """Changed definition files as a commit on top of ``parent``. The
     files and the branch checked out here stay exactly as they were."""
     with tempfile.TemporaryDirectory(prefix="rsi-index-") as tmp:
         env = {**os.environ, "GIT_INDEX_FILE": str(Path(tmp) / "index"),
@@ -239,11 +239,11 @@ def commit(repo: Path, changed: dict[str, str], message: str) -> str:
         def run(*args, data: bytes | None = None) -> str:
             return subprocess.run(["git", "--no-replace-objects", *args], cwd=repo, env=env, input=data,
                                   check=True, capture_output=True, timeout=120).stdout.decode().strip()
-        run("read-tree", "HEAD")
+        run("read-tree", parent)
         for name, content in sorted(changed.items()):
             blob = run("hash-object", "-w", "--stdin", data=content.encode())
             run("update-index", "--cacheinfo", f"100644,{blob},agents/{name}")
-        return run("commit-tree", run("write-tree"), "-p", "HEAD", "-m", message)
+        return run("commit-tree", run("write-tree"), "-p", parent, "-m", message)
 
 
 # -- the pull request ---------------------------------------------------------------------
@@ -393,13 +393,21 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     return publish(client(), records, result, secret)
 
 
+def _remote(gh, repo: Path, command: str, refspec: str) -> None:
+    """One git command against GitHub. The credential goes in the environment,
+    never in the command line or the repository's settings."""
+    subprocess.run(["git", command, "-q", f"https://github.com/{gh.repo}.git", refspec],
+                   cwd=repo, check=True, capture_output=True, timeout=300,
+                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1",
+                        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+                        "GIT_CONFIG_VALUE_0": gh.git_auth_header()})
+
+
 def push_branch(repo: Path = ROOT):
-    """Push one scored commit to its own branch. The credential goes in the
-    environment, never in the command line or the repository's settings."""
-    def push(gh, sha: str, branch: str) -> None:
-        subprocess.run(["git", "push", "-q", f"https://github.com/{gh.repo}.git", f"{sha}:refs/heads/{branch}"],
-                       cwd=repo, check=True, capture_output=True, timeout=300,
-                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1",
-                            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
-                            "GIT_CONFIG_VALUE_0": gh.git_auth_header()})
-    return push
+    """Push one commit to its own branch."""
+    return lambda gh, sha, branch: _remote(gh, repo, "push", f"{sha}:refs/heads/{branch}")
+
+
+def fetch_commit(repo: Path = ROOT):
+    """Bring one commit from GitHub into this checkout, without checking it out."""
+    return lambda gh, sha: _remote(gh, repo, "fetch", sha)

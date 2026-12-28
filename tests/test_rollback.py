@@ -18,17 +18,19 @@ class Versions(Hub):
 
     def __init__(self, checkout):
         super().__init__(checkout)
-        self.checkout, self.tags, self.tasks = checkout, {}, {}
+        self.checkout, self.tags, self.tasks, self.staging = checkout, {}, {}, None
 
     def get(self, path):
         rel = path.removeprefix(self.base)
-        if rel == "/git/trees/staging":
-            return {"tree": [{"path": "agents", "sha": git(self.checkout, "rev-parse", "HEAD:agents")}]}
+        if rel == "/git/ref/heads/staging":
+            return {"object": {"sha": self.staging or git(self.checkout, "rev-parse", "HEAD")}}
         if rel.startswith("/git/matching-refs/tags/"):
             start = "refs/tags/" + rel.rsplit("/", 1)[1]
             return [{"ref": r, "object": {"sha": s}} for r, s in self.tags.items() if r.startswith(start)]
         if rel.startswith("/issues?"):
-            return [{"number": n} for n in self.tasks] + [{"number": 1, "pull_request": {}}]
+            page = int(rel.rpartition("&page=")[2])
+            newest = [{"number": 1, "pull_request": {}}, *({"number": n} for n in reversed(self.tasks))]
+            return newest[100 * (page - 1):100 * page]
         number = rel.split("/")[2] if rel.startswith("/issues/") else ""
         if number.isdigit() and int(number) in self.tasks:
             return self.tasks[int(number)] if rel.endswith("page=1") else []
@@ -78,9 +80,13 @@ def world(repo):  # noqa: F811
     def push(gh, sha, branch):
         hub.branches[branch] = sha
 
+    def fetch(gh, sha):
+        git(repo, "cat-file", "-e", sha)          # both branches are in this checkout already
+
     def watch(env=ON):
-        return rollback.watch(hub, LOGIN, SECRET, push=push, repo=repo, env=env)
+        return rollback.watch(hub, LOGIN, SECRET, push=push, fetch=fetch, repo=repo, env=env)
     watch.hub, watch.repo, watch.push, watch.first, watch.second = hub, repo, push, first, second
+    watch.fetch = fetch
     return watch
 
 
@@ -171,21 +177,21 @@ def test_a_regression_with_no_free_place_is_reported_not_lost(world):
 
 @pytest.mark.rule("RSI-6")
 def test_a_person_can_roll_back_in_one_step(world):
-    out = rollback.roll_back(world.hub, push=world.push, repo=world.repo, env=ON)
+    out = rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
     assert (out["from"], out["to"]) == ("agents-v2", "agents-v1")
     assert "A person asked" in undone(world)["body"]
     assert git(world.repo, "status", "--porcelain") == ""
 
 
 def test_a_restored_version_is_not_swapped_back_for_the_one_that_failed(world):
-    rollback.roll_back(world.hub, push=world.push, repo=world.repo, env=ON)
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
     sha, = world.hub.branches.values()
     git(world.repo, "merge", "-q", "--no-ff", "-m", "roll back", sha)
     world.hub.pulls.clear()
     history = rollback.releases(world.repo)
     assert [r.definition.version for r in history] == ["agents-v1", "agents-v2", "agents-v1"]
     assert rollback.before(history) is None and world()["verdict"] == "first version"
-    refused("RSI-6", rollback.roll_back, world.hub, push=world.push, repo=world.repo, env=ON)
+    refused("RSI-6", rollback.roll_back, world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
     release(world.repo, "agents-v3", "Be careful.")                   # the next one falls back to v1, not v2
     assert rollback.before(rollback.releases(world.repo)).definition.version == "agents-v1"
 
@@ -193,15 +199,95 @@ def test_a_restored_version_is_not_swapped_back_for_the_one_that_failed(world):
 @pytest.mark.rule("RSI-7")
 def test_off_reads_and_writes_nothing(world):
     refused("RSI-7", world, env={})
-    refused("RSI-7", rollback.roll_back, None, push=None, repo=world.repo, env={})
+    refused("RSI-7", rollback.roll_back, None, push=None, fetch=None, repo=world.repo, env={})
     assert not world.hub.tags and not world.hub.pulls
 
 
-def test_a_rollback_waits_until_main_and_staging_have_the_same_version(world, monkeypatch):
-    get = world.hub.get
-    monkeypatch.setattr(world.hub, "get", lambda p: {"tree": []} if "/git/trees/" in p else get(p))
+def test_a_rollback_waits_until_main_and_staging_have_the_same_version(world):
+    world.hub.staging = world.first
     with pytest.raises(improve.Skipped, match="promote"):
-        rollback.roll_back(world.hub, push=world.push, repo=world.repo, env=ON)
+        rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+
+
+@pytest.mark.rule("RSI-6")
+def test_the_pull_request_holds_only_the_rollback_when_main_and_staging_differ(world):
+    def moved(branch, name):
+        git(world.repo, "checkout", "-q", "-B", branch, world.second)
+        (world.repo / name).write_text("x = 1\n")
+        git(world.repo, "add", "-A")
+        git(world.repo, "commit", "-qm", name)
+        return git(world.repo, "rev-parse", "HEAD")
+    world.hub.staging = moved("on-staging", "staging_only.py")
+    moved("on-main", "main_only.py")                                   # the workflow runs here
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    undone(world)
+    sha, = world.hub.branches.values()
+    assert git(world.repo, "rev-parse", f"{sha}^") == world.hub.staging
+    assert git(world.repo, "diff", "--name-only", world.hub.staging, sha).split() == [
+        "agents/manifest.json", "agents/prompts/rules.md"]
+
+
+def test_attempts_that_say_nothing_do_not_count_towards_the_minimum():
+    empty = [{"stage": "ready", "action": "failed", "usd": 0.1, "agents": "b", "budget": True}]
+    failing = task("b", failed=9)
+    old = rollback.measure({n: task("a") for n in range(6)}, "a")
+    new = rollback.measure({**{n: empty for n in range(4)}, 4: failing}, "b")
+    assert (new["tasks"], new["judged"]) == (5, 1)
+    assert rollback.compare(old, new, RULE) == ("unknown", [])
+
+
+@pytest.mark.parametrize("failed, verdict", [(6, "fine"), (7, "worse")])
+def test_a_drop_of_exactly_the_limit_is_not_a_regression(failed, verdict):
+    def side(failed):
+        return {"judged": 9, "passed": 9, "attempts": 20, "failed": failed,
+                "success_rate": 1 - failed / 20, "usd_per_passed_task": 1.0}
+    assert rollback.compare(side(4), side(failed), RULE)[0] == verdict
+
+
+@pytest.mark.rule("RSI-6")
+def test_a_baseline_older_than_the_newest_page_is_still_found(world):
+    world.hub.work("agents-v1", count=5)
+    world.hub.work("agents-v2", count=100, usd=2)
+    out = world()
+    assert out["verdict"] == "worse" and out["before"]["passed"] == 5
+
+
+def test_a_pull_request_left_without_its_labels_gets_them_on_the_next_run(world, monkeypatch):
+    def ask():
+        return rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    write = world.hub.write
+
+    def fails(method, rel, body):
+        if rel.endswith("/labels"):
+            raise RuntimeError("GitHub is down")
+        return write(method, rel, body)
+    monkeypatch.setattr(world.hub, "write", fails)
+    with pytest.raises(RuntimeError):
+        ask()
+    monkeypatch.setattr(world.hub, "write", write)
+    with pytest.raises(improve.Skipped, match="#900 for this rollback is already waiting"):
+        ask()
+    undone(world)
+
+
+@pytest.mark.parametrize("command, code", [("rollback", 1), ("watch", 0)])
+def test_a_rollback_a_person_asked_for_never_looks_done_when_it_is_not(monkeypatch, capsys, command, code):
+    from types import SimpleNamespace
+
+    from runtime import caliber, elastic_cli
+    from runtime.__main__ import main
+    gh = SimpleNamespace(secret_values=lambda: ())
+    monkeypatch.setenv(rsi.SWITCH, "on")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setattr(elastic_cli, "setup", lambda **kw: SimpleNamespace(gh=gh, login=LOGIN, secret=SECRET))
+    monkeypatch.setattr(caliber, "open_flag", lambda *a: False)
+
+    def skips(*a, **kw):
+        raise improve.Skipped("the limit is 3")
+    monkeypatch.setattr(rollback, "roll_back", skips)
+    monkeypatch.setattr(rollback, "watch", skips)
+    assert main(["rsi", command]) == code and "the limit is 3" in capsys.readouterr().out
 
 
 def test_the_commands_refuse_off_and_outside_the_workflow(monkeypatch, capsys):
