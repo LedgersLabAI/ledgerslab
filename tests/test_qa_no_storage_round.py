@@ -336,6 +336,14 @@ def test_preflight_asks_for_the_layer_only_when_a_repository_uses_it(monkeypatch
     assert "ajllm/standard" not in preflight._configured_models(ENV, [])
 
 
+def test_preflight_says_a_round_needs_the_openrouter_key():
+    said = "openrouter: a no-storage round needs LEDGERSLAB_PILOT_OPENROUTER_KEY, which is not set"
+    env = {k: v for k, v in ENV.items() if k != "LEDGERSLAB_PILOT_OPENROUTER_KEY"}
+    assert said in preflight.problems(env)
+    assert said not in preflight.problems({**env, "LEDGERSLAB_QA_NO_STORAGE_ROUND": ""})
+    assert said not in preflight.problems({**env, "LEDGERSLAB_QA_REPOS": ""})
+
+
 def test_preflight_reports_a_bad_round():
     out = []
     preflight._qa_app({**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": "nonsense"}, out)
