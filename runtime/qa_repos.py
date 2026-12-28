@@ -242,6 +242,19 @@ def parse_round(env, targets: list[Target], now: float | None = None) -> Round |
     return Round(repo.lower(), until)
 
 
+def until_the_deadline(round_: Round, transport, clock=time.time):
+    """``transport`` that sends nothing once the round is over. Checked at every
+    request, retries included: a pass that began in time can run past midnight."""
+    def send(method, url, headers, body, timeout):
+        if method == "POST" and round_.over(clock()):
+            from .providers import ProviderError
+            refused = ProviderError("the no-storage round is over")
+            refused.possibly_billed = False
+            raise refused
+        return transport(method, url, headers, body, timeout)
+    return send
+
+
 def needs_layer(targets: list[Target], round_: Round | None) -> bool:
     """Whether any listed repository is reviewed through the Layer."""
     return any(round_ is None or t.repo.lower() != round_.repo for t in targets)
@@ -445,11 +458,12 @@ def carry_others(env, budget, secret: bytes, *, app=None, installation=None, now
 
 def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, stopped, gate,
                app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40,
-               round_budget=None) -> dict:
+               round_budget=None, clock=time.time) -> dict:
     """One QA pass over every repository in ``LEDGERSLAB_QA_REPOS``. Each
     repository's result is reported on its own; one failure never stops the rest.
     Their weekly spend was carried before the run began (``carry_others``).
-    ``round_budget``: the OpenRouter ledger a no-storage round spends from."""
+    ``round_budget``: the OpenRouter ledger a no-storage round spends from.
+    ``clock``: read again before every request of that round."""
     from . import qa
     targets = parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
     if not targets:
@@ -476,14 +490,16 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
         if in_round and round_.over(now):
             out[t.repo] = [{"status": "the no-storage round is over"}]
             continue
+        left_out: list[str] = []
         try:
             if in_round:
                 if round_budget is None:
                     raise ValueError("a no-storage round needs the OpenRouter budget")
-                from .pilot_spend import pilot_providers, quiet_hosts
-                kw = {} if transport is None else {"transport": transport}
-                providers, left_out = quiet_hosts(
-                    pilot_providers(env, round_budget, qa=True, no_storage=True, **kw))
+                from .pilot_spend import pilot_providers
+                from .providers import urllib_transport
+                providers = pilot_providers(
+                    env, round_budget, until_the_deadline(round_, transport or urllib_transport, clock),
+                    qa=True, no_storage=True, left_out=left_out)
             else:
                 providers = layer_providers(env, budget, "code", transport)
             gh = review_client(app, installation, t.repo)
@@ -501,8 +517,8 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
                              protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
-            if in_round and left_out:
-                out[t.repo].append({"status": "left out: no host that keeps nothing", "models": left_out})
         except Exception as exc:  # noqa: BLE001  one repository never stops the others
             out[t.repo] = [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:160]}]
+        if left_out:
+            out[t.repo].append({"status": "left out: no host that keeps nothing", "models": left_out})
     return out

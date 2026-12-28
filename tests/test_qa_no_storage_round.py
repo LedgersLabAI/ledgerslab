@@ -12,6 +12,7 @@ import pytest
 from runtime import preflight, qa, qa_repos
 from runtime.budget import Budget, BudgetPolicy
 from runtime.pilot_spend import pilot_providers
+from runtime.providers import ProviderError
 from runtime.store import Store
 from tests.test_live_pilot import SAFE_KEY, pilot_env
 from tests.test_qa import AJ, GH, HEAD2, LOGIN, PASS, SECRET, Model, pr
@@ -25,17 +26,17 @@ ENV = {**pilot_env(), "LEDGERSLAB_QA_MODELS": MODELS, "LEDGERSLAB_QA_REPOS": REP
 
 
 class OpenRouter:
-    def __init__(self, quiet=MODELS):
-        self.sent, self.quiet = [], quiet
+    def __init__(self, quiet=MODELS, priced=MODELS, tag="fireworks"):
+        self.sent, self.quiet, self.priced, self.tag = [], quiet, priced, tag
 
     def __call__(self, method, url, headers, body, timeout):
         if url.endswith("/key"):
             return 200, json.dumps({"data": SAFE_KEY}).encode()
         if url.endswith("/endpoints/zdr"):
-            return 200, json.dumps({"data": [{"model_id": m} for m in self.quiet.split(",")]}).encode()
+            return 200, json.dumps({"data": [{"model_id": m, "tag": self.tag} for m in self.quiet.split(",")]}).encode()
         if url.endswith("/models"):
             return 200, json.dumps({"data": [{"id": m, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
-                                             for m in MODELS.split(",")]}).encode()
+                                             for m in self.priced.split(",")]}).encode()
         req = json.loads(body)
         self.sent.append(req)
         return 200, json.dumps({"model": req["model"], "choices": [{"message": {"content": PASS}}],
@@ -63,7 +64,8 @@ def round_ctx(gh, providers, **kw):
 def run(env, now=NOW, app=None, **kw):
     app = app or App(transport=API())
     return qa_repos.run_others(env, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
-                               gate=None, app=app, installation=app.installation(), now=now, **kw)
+                               gate=None, app=app, installation=app.installation(), now=now,
+                               **{"clock": lambda: now, **kw})
 
 
 # ------------------------------------------------------------ the setting ---
@@ -98,7 +100,8 @@ def test_every_request_in_a_round_is_held_to_hosts_that_keep_nothing(monkeypatch
     for p in pilot_providers(ENV, budget(), t, qa=True, no_storage=True):
         p.complete("s", "code")
     assert [r["model"] for r in t.sent] == MODELS.split(",")
-    assert all(r["provider"] == {"allow_fallbacks": False, "zdr": True, "data_collection": "deny"} for r in t.sent)
+    assert all(r["provider"] == {"allow_fallbacks": False, "zdr": True, "data_collection": "deny",
+                                 "ignore": ["google-vertex"]} for r in t.sent)
     for p in pilot_providers(ENV, budget(), t, qa=True):      # Ledger's Lab, which is public: as before
         p.complete("s", "code")
     assert all(r["provider"] == {"allow_fallbacks": False} for r in t.sent[3:])
@@ -179,6 +182,60 @@ def test_a_round_needs_two_companies_on_quiet_hosts(listed):
     t = OpenRouter(listed)
     out = run(ENV, transport=t, round_budget=budget())
     assert out[REPO][0]["status"] == "error" and "fewer than two" in out[REPO][0]["detail"] and t.sent == []
+    assert out[REPO][1]["models"] == [m for m in MODELS.split(",") if m != listed]     # named here too
+
+
+def test_a_model_left_out_needs_no_price(monkeypatch):
+    monkeypatch.setattr(qa, "run", lambda ctx, base: [])
+    two = "z-ai/glm,moonshotai/kimi"
+    out = run(ENV, transport=OpenRouter(two, priced=two), round_budget=budget())
+    assert out[REPO] == [{"status": "left out: no host that keeps nothing", "models": ["openai/m"]}]
+    # One that stays must have one: its cost could not be limited.
+    out = run(ENV, transport=OpenRouter(MODELS, priced=two), round_budget=budget())
+    assert out[REPO][0]["status"] == "error" and "pricing" in out[REPO][0]["detail"]
+
+
+@pytest.mark.parametrize("tag", ["google-vertex", "google-vertex/us-east5"])
+def test_a_host_that_keeps_prompts_to_look_into_abuse_does_not_count(tag):
+    t = OpenRouter(tag=tag)
+    out = run(ENV, transport=t, round_budget=budget())
+    assert "fewer than two" in out[REPO][0]["detail"] and t.sent == []
+
+
+def test_nothing_is_sent_after_midnight_by_a_pass_that_began_before_it(monkeypatch):
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    clock = [datetime(2026, 12, 30, 23, 59, tzinfo=timezone.utc).timestamp()]
+    t, seen = OpenRouter(), []
+
+    def review(ctx, base):
+        first, second, _ = ctx.providers
+        first.complete("s", "code")
+        clock[0] += 120
+        for provider in (first, second):
+            with pytest.raises(ProviderError, match="round is over") as caught:
+                provider.complete("s", "code")
+            seen.append(caught.value.possibly_billed)
+        return []
+    monkeypatch.setattr(qa, "run", review)
+    ledger = budget()
+    out = run(ENV, now=clock[0], clock=lambda: clock[0], transport=t, round_budget=ledger)
+    assert out == {REPO: []} and len(t.sent) == 1 and seen == [False, False]
+    assert ledger.spent() == pytest.approx(0.01)              # what was refused holds no money
+
+
+def test_a_retry_after_midnight_is_not_sent():
+    clock = [datetime(2026, 12, 30, 23, 59, tzinfo=timezone.utc).timestamp()]
+    sent = []
+
+    def busy(method, url, headers, body, timeout):
+        sent.append(url)
+        clock[0] += 120
+        return 429, b"{}"
+    send = qa_repos.until_the_deadline(qa_repos.Round(REPO.lower(), "2026-12-30"), busy, lambda: clock[0])
+    assert send("POST", "u", {}, b"", 1)[0] == 429
+    with pytest.raises(ProviderError):
+        send("POST", "u", {}, b"", 1)
+    assert len(sent) == 1
 
 
 def test_after_the_last_day_nothing_is_sent_and_nothing_falls_back_to_the_layer():
@@ -204,7 +261,6 @@ def test_other_repositories_are_reviewed_on_the_layer_beside_a_round(monkeypatch
     seen = {}
     monkeypatch.setattr(qa, "run", lambda ctx, base: seen.setdefault(ctx.gh.repo, ctx) and [])
     monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda *a, **kw: [quiet("openai")])
-    monkeypatch.setattr("runtime.pilot_spend.quiet_hosts", lambda ps: (ps, []))
     env = {**ENV, "LEDGERSLAB_QA_REPOS": f"{REPO},AJ78607860/other", "AJ_LLM_LAYER_URL": "https://l.example",
            "AJ_LLM_LAYER_KEY": "k" * 40}
 
