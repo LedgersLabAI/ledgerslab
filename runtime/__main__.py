@@ -1273,10 +1273,14 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
     happens here, so a budget that can't be set up is reported, not raised."""
     from . import qa_repos
     try:
+        primary = budget
         if qa_repos.provider_mode(env) != "ajllm":
-            qa_repos.require_layer(env)
-            budget = private_qa_budget(env, state, policy, gh, login, secret)
-        return qa_repos.run_others(env, budget=budget, secret=secret, gate=budget.control, **kw)
+            targets = qa_repos.parse_targets(env.get("LEDGERSLAB_QA_REPOS", ""), env.get("LEDGERSLAB_REPOSITORY"))
+            if qa_repos.needs_layer(targets, qa_repos.parse_round(env, targets)):
+                qa_repos.require_layer(env)
+                budget = private_qa_budget(env, state, policy, gh, login, secret)
+        return qa_repos.run_others(env, budget=budget, round_budget=primary, secret=secret,
+                                   gate=budget.control, **kw)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
 

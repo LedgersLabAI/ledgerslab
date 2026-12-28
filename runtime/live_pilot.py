@@ -804,7 +804,8 @@ def preferred_vendor(issue: dict, stage: str) -> str | None:
     return None
 
 
-VENDOR_LABELS = ("anthropic", "openai", "google", "xai", "moonshotai", "deepseek", "qwen", "mistralai")
+VENDOR_LABELS = ("anthropic", "openai", "google", "xai", "moonshotai", "deepseek", "qwen", "mistralai",
+                 "z-ai")
 
 
 def _team(load_providers, runner, task, rotate: int | None):
