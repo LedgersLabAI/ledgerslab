@@ -139,7 +139,7 @@ def require_layer(env) -> None:
         raise ValueError("QA on the AJ LLM Layer needs AJ_LLM_LAYER_URL and AJ_LLM_LAYER_KEY")
 
 
-def layer_providers(env, budget, data_class: str, transport=None) -> list:
+def layer_providers(env, budget, data_class: str, transport=None, *, purpose: str = QA_PURPOSE) -> list:
     """One reviewer per vendor, each pinned to it, on the AJ LLM Layer."""
     raw = env.get("LEDGERSLAB_QA_VENDORS") or ",".join(PRIVATE_VENDORS if data_class == "code" else DEFAULT_VENDORS)
     from .providers import AJLayerProvider
@@ -161,7 +161,7 @@ def layer_providers(env, budget, data_class: str, transport=None) -> list:
     # Encoded: AJ allowed QA, and only QA, to send text the firewall in front of
     # the Layer can't inspect (27 Dec 2026).
     return [AJLayerProvider(env.get("AJ_LLM_LAYER_URL", ""), budget, tier=tier, data_class=data_class,
-                            purpose=QA_PURPOSE, encoded=True, pin=v, **kw) for v in vendors]
+                            purpose=purpose, encoded=purpose == QA_PURPOSE, pin=v, **kw) for v in vendors]
 
 
 def parse_targets(raw: str, primary_repo: str | None = None) -> list[Target]:
