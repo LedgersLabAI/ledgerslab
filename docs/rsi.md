@@ -11,7 +11,8 @@ run, so there is no baseline scorecard yet.
 ## Switching it on
 
 `LEDGERSLAB_SELF_IMPROVE` must be exactly `on`. Unset, `off` or any other value
-disables every `rsi` command (RSI-7). The default is off.
+disables every `rsi` command (RSI-7), except that `trial` allows the
+[no-change trial](#the-no-change-trial) and nothing else. The default is off.
 
 As a repository variable it also starts the weekly cycle, which spends money. The
 workflow runs from `main`, so the code must be promoted there first.
@@ -44,6 +45,22 @@ without paying again, as long as the current version has not changed.
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A
 changed variable reaches only the next run, so cancel this one as well.
+
+## The no-change trial
+
+Actions → `self-improve` → Run workflow, on `main`, with mode `trial`. It scores
+the current version against an identical copy that differs only in its version
+tag, so any difference is chance. Run it before the first real cycle.
+
+- It reserves up to $18, signed on issue 265 before the first paid call, from the
+  same weekly share. A cycle therefore cannot run in the same week.
+- It reports the share of tasks finished, the mean and highest cost of one task
+  run, and `usd_spread`: how much cost varies between runs of the same task
+  (standard deviation over mean, averaged over the tasks). One unknown cost
+  makes all three cost figures unknown.
+- It never pushes a branch or opens a pull request. An `accept` here is a false
+  win: the exam approved a change that changed nothing. One trial shows cost and
+  spread; it is far too few to measure how often that happens.
 
 ## Evaluating a candidate
 

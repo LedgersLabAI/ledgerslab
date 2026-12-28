@@ -21,6 +21,7 @@ import json
 import os
 import re
 import secrets
+import statistics
 import subprocess
 import tempfile
 import time
@@ -80,7 +81,7 @@ def journal(gh, issue: int, login: str, secret: bytes) -> Journal:
 def week_spend(records: list[dict], now: float) -> float:
     """What the loop spent or holds this week. A cycle with no signed result
     counts in full: it may have spent everything it reserved."""
-    done = {r.get("cycle"): r for r in records if r.get("kind") == "result"}
+    done = {r.get("cycle"): r for r in records if r.get("kind") in ("result", "trial")}
     total = 0.0
     for r in records:
         if r.get("kind") != "start" or r["at"] <= now - WEEK_SECONDS:
@@ -389,6 +390,79 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     if result["verdict"] != "accept":
         return {k: v for k, v in result.items() if k not in ("kind", "card", "reason")}
     return publish(client(), records, result, secret)
+
+
+# -- the no-change trial -----------------------------------------------------------------------
+
+def chance(cells: list[dict]) -> dict:
+    """What one task run costs and how much it varies when nothing changed.
+    One unknown cost makes the cost figures unknown (QH-5)."""
+    wins, usd = [c["success"] for c in cells], [c["usd"] for c in cells]
+    out = {"task_runs": len(cells), "success_share": None, "usd_mean": None, "usd_max": None,
+           "usd_spread": None}
+    if rsi.UNKNOWN not in wins:
+        out["success_share"] = sum(wins) / len(wins)
+    if rsi.UNKNOWN not in usd:
+        out["usd_mean"], out["usd_max"] = statistics.fmean(usd), max(usd)
+        tasks: dict[str, list[float]] = {}
+        for c in cells:
+            tasks.setdefault(c["task"], []).append(c["usd"])
+        # Standard deviation over mean, within each task, then averaged over the tasks.
+        if all(len(v) > 1 and sum(v) > 0 for v in tasks.values()):
+            out["usd_spread"] = statistics.fmean(statistics.stdev(v) / statistics.fmean(v)
+                                                 for v in tasks.values())
+    return {k: rsi.UNKNOWN if v is None else round(v, 6) for k, v in out.items()}
+
+
+def trial(client: Client, login: str, secret: bytes, issue: int, providers: list, budget, *,
+          stopped, test_image: str | None = None, repo: Path = ROOT, runs: int | None = None,
+          env=os.environ, now=time.time) -> dict:
+    """Score the current version against an identical copy: any difference is chance.
+
+    The copy differs only in its version tag and is never pushed. The signed
+    record is of its own kind, so an ``accept`` here (a false win) can never
+    become a pull request, and no proposer is told about it."""
+    rsi.require_trial(env)
+    env = {**env, rsi.SWITCH: "on"}    # allowed above; the evaluator knows only on and off
+    records = journal(client(), issue, login, secret)
+    past = records.read()
+    if stopped():
+        raise Skipped("the work is stopped")
+    old = at_commit(repo, git(repo, "rev-parse", "HEAD").decode().strip())
+    rule = policy("evaluation")
+    runs = rule["min_runs"] if runs is None else runs
+    reserve = 2 * runs * len(bench.frozen_tasks("held_out")) * rule["cell_allowance_usd"]
+    spent = week_spend(past, now())
+    if spent + reserve > rule["weekly_share_usd"] + rsi.EPSILON:
+        raise Skipped(f"a trial can cost ${reserve:.2f}, and ${spent:.2f} of the "
+                      f"${rule['weekly_share_usd']:.2f} weekly share is used")
+    # Nobody proposed the copy. The evaluator needs a name to keep its judge apart from.
+    vendor = providers[0].vendor
+    rsi.assign(providers, vendor)
+    version = next_version(old.version, past)
+    manifest = {**json.loads(files_at(repo, "HEAD")["manifest.json"]), "version": version}
+    sha = commit(repo, {"manifest.json": json.dumps(manifest, indent=2) + "\n"}, vendor, version)
+    plan = rsi.prepare(old.version, sha, runs, repo=repo, env=env)
+    if hasattr(providers[0], "verify_cap") and reserve > providers[0].verify_cap():
+        raise BudgetRefused(f"a trial's ${reserve:.2f} does not fit what is left this week")
+    name = secrets.token_hex(6)
+    records.write({"kind": "start", "cycle": name, "at": now(), "reserved_usd": reserve, "trial": True})
+    result = {"kind": "trial", "cycle": name, "version": version, "verdict": "none"}
+    before = budget.spent()
+    try:
+        card = rsi.evaluate(plan, [Stoppable(p, stopped) for p in providers], budget, secret,
+                            test_image=test_image, env=env)
+        result.update(verdict=card["verdict"], card=card, chance=chance(card["cells"]))
+    except rsi.Refused as exc:
+        result.update(verdict="refused", rule=exc.rule, error=exc.reason[:300])
+    except (BudgetRefused, ProviderError) as exc:
+        result.update(error=str(exc)[:200])
+    except (OSError, subprocess.SubprocessError, DefinitionError) as exc:
+        # Their text can hold a path, and a path can name a held-out task.
+        result.update(error=type(exc).__name__)
+    result["charged_usd"] = round(budget.spent() - before, 6)
+    journal(client(), issue, login, secret).write(result)
+    return {k: v for k, v in result.items() if k not in ("kind", "card")}
 
 
 def push_branch(repo: Path = ROOT):

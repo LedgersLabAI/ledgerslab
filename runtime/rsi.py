@@ -72,6 +72,12 @@ def require_enabled(env=os.environ) -> None:
         raise Refused("RSI-7", f"self-improvement is switched off ({SWITCH} is not on)")
 
 
+def require_trial(env=os.environ) -> None:
+    """A no-change trial also runs on ``trial``, which allows nothing else (RSI-7)."""
+    if not enabled(env) and env.get(SWITCH, "").strip().lower() != "trial":
+        raise Refused("RSI-7", f"self-improvement is switched off ({SWITCH} is not on or trial)")
+
+
 # -- what is compared --------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -584,6 +590,10 @@ def evaluate(plan: Plan, providers: list, budget: EvaluationBudget, secret: byte
         "target_metric": plan.target,
         "metrics": {"baseline": old["metrics"], "candidate": new["metrics"]},
         "safety": {"baseline": old["safety"], "candidate": new["safety"]},
+        # Every task run, so that cost and chance can be measured from the card.
+        "cells": [{"side": side, "task": c.task, "run": c.run, "builder": c.builder,
+                   "success": c.success, "usd": c.usd, "rounds": c.rounds, "seconds": c.seconds}
+                  for side in cells for c in cells[side]],
         "spend": {"reserved_usd": total, "baseline": spend("baseline"),
                   "candidate": spend("candidate")},
         "verdict": verdict, "reasons": reasons,

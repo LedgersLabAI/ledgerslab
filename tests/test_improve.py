@@ -314,5 +314,83 @@ def test_the_workflow_does_nothing_unless_switched_on():
     text = (ROOT / ".github/workflows/self-improve.yml").read_text()
     jobs = text.split("\njobs:\n", 1)[1]
     assert re.findall(r"^    if: (.*)$", jobs, re.M) == [
-        "vars.LEDGERSLAB_SELF_IMPROVE == 'on' && github.ref == 'refs/heads/main'"]
+        "github.ref == 'refs/heads/main' && (vars.LEDGERSLAB_SELF_IMPROVE == 'on' || "
+        "(vars.LEDGERSLAB_SELF_IMPROVE == 'trial' && github.event_name == 'workflow_dispatch' "
+        "&& inputs.mode == 'trial'))"]
     assert "cancel-in-progress: false" in text and "fetch-depth: 0" in text and ": write" not in text
+
+
+# -- the no-change trial ------------------------------------------------------------------------------
+
+@pytest.fixture
+def trial(world):
+    def run(env={rsi.SWITCH: "trial"}, now=NOW, stopped=lambda: False, **kw):  # noqa: B006
+        budget = ledger()
+        run.models = FakeModels(held_out()[:1], **{"usd": lambda new: 0.02, **kw})
+        return improve.trial(lambda: world.hub, LOGIN, SECRET, 265, team(budget, run.models), budget,
+                             stopped=stopped, repo=world.repo, env=env, now=lambda: now)
+    return run
+
+
+def test_a_trial_measures_an_identical_copy_and_leaves_nothing_behind(world, trial):
+    before = git(world.repo, "status", "--porcelain"), git(world.repo, "rev-parse", "HEAD")
+    out = trial()
+    start, result = world.records()
+    assert start["reserved_usd"] == 6 and result["kind"] == "trial" and rsi.verify(result["card"], SECRET)
+    sha = result["card"]["versions"]["candidate"]["commit"]
+    assert git(world.repo, "diff", "--name-only", "HEAD", sha).split() == ["agents/manifest.json"]
+    assert out["verdict"] == "reject" and out["chance"]["task_runs"] == 6
+    assert out["chance"]["success_share"] == 1 and out["chance"]["usd_mean"] > 0
+    assert not world.hub.pulls and not world.hub.branches and not world.hub.labels
+    assert (git(world.repo, "status", "--porcelain"), git(world.repo, "rev-parse", "HEAD")) == before
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_false_win_in_a_trial_is_never_an_improvement(world, trial, monkeypatch):
+    monkeypatch.setattr(rsi, "judge", lambda *a: ("accept", []))
+    assert trial()["verdict"] == "accept"
+    records = world.records()
+    assert improve.pending(records) is None and improve.tried(records) == []
+    assert not world.hub.pulls and not world.hub.branches
+
+
+@pytest.mark.rule("RSI-7")
+def test_the_trial_switch_allows_the_trial_and_nothing_else(world, trial):
+    refused("RSI-7", trial, env={})
+    refused("RSI-7", trial, env={rsi.SWITCH: "off"})
+    refused("RSI-7", world, env={rsi.SWITCH: "trial"})
+    assert not world.hub.comments
+    assert trial(env=ON)["verdict"] == "reject"
+
+
+@pytest.mark.rule("QH-6")
+def test_a_trial_shares_the_week_with_the_cycle(world, trial, monkeypatch):
+    improve.journal(world.hub, 265, LOGIN, SECRET).write(
+        {"kind": "start", "cycle": "x", "at": NOW - 10, "reserved_usd": 15.0})
+    with pytest.raises(improve.Skipped, match="weekly share"):
+        trial()
+    assert not trial.models.calls and len(world.records()) == 1
+    ended = [{"kind": "start", "cycle": "t", "at": NOW, "reserved_usd": 18.0, "trial": True},
+             {"kind": "trial", "cycle": "t", "charged_usd": 4.5}]
+    assert improve.week_spend(ended[:1], NOW) == 18.0 and improve.week_spend(ended, NOW) == 4.5
+    with pytest.raises(improve.Skipped, match="already run"):
+        improve.check_due(ended, NOW + 60)
+
+
+def test_a_stopped_trial_pays_for_nothing(world, trial):
+    with pytest.raises(improve.Skipped, match="stopped"):
+        trial(stopped=lambda: True)
+    assert not trial.models.calls and not world.hub.comments
+
+
+@pytest.mark.rule("QH-5")
+def test_chance_is_measured_within_a_task_and_unknown_stays_unknown():
+    cells = [{"task": t, "success": s, "usd": u}
+             for t, s, u in (("a", True, 1.0), ("a", False, 3.0), ("b", True, 0.2), ("b", True, 0.2))]
+    out = improve.chance(cells)
+    assert out == {"task_runs": 4, "success_share": 0.75, "usd_mean": 1.1, "usd_max": 3.0,
+                   "usd_spread": pytest.approx(2 ** 0.5 / 4, abs=1e-6)}
+    cells[0]["usd"] = rsi.UNKNOWN
+    out = improve.chance(cells)
+    assert out["usd_mean"] == out["usd_max"] == out["usd_spread"] == rsi.UNKNOWN
+    assert out["success_share"] == 0.75

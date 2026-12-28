@@ -1600,16 +1600,19 @@ def cmd_rsi(args) -> int:
 
 
 def cmd_rsi_cycle(args) -> int:
-    """One self-improvement cycle (docs/rsi.md). Exit 0: done, or nothing to do."""
+    """One self-improvement cycle, or one no-change trial (docs/rsi.md).
+    Exit 0: done, or nothing to do."""
     from . import bench, elastic_cli, improve, rsi
     from .autonomous import SettingsError, apply, settings
     from .caliber import open_flag
     from .elastic_run import ElasticRefused
     from .pilot_spend import pilot_providers
+    trial = args.rsi_cmd == "trial"
+    switch = rsi.require_trial if trial else rsi.require_enabled
     try:
-        rsi.require_enabled()          # before anything else is read or called
+        switch()                       # before anything else is read or called
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
-            raise ValueError("a cycle runs only from the workflow on main")
+            raise ValueError(f"a {args.rsi_cmd} runs only from the workflow on main")
         if args.state == ":memory:":
             raise ValueError("a paid evaluation requires a filesystem ledger")
         bench.verify_freeze()          # held-out tasks, and the commits their pins name
@@ -1617,17 +1620,18 @@ def cmd_rsi_cycle(args) -> int:
         login = []
 
         def connect():
-            ctx = elastic_cli.setup(switch=rsi.require_enabled)
+            ctx = elastic_cli.setup(switch=switch)
             logging.getLogger().handlers[0].addFilter(Redactor(ctx.gh.secret_values()))
             login[:] = [ctx.login, ctx.secret]
             return ctx.gh
         client = improve.Client(connect)
         client()
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
-        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
-                            push=improve.push_branch(),
-                            stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
-                            test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
+        run = improve.trial if trial else improve.cycle
+        out = run(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+                  stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
+                  test_image=os.environ["LEDGERSLAB_TEST_IMAGE"],
+                  **({} if trial else {"push": improve.push_branch()}))
     except improve.Skipped as exc:
         out = {"skipped": str(exc)}
     except rsi.Refused as exc:
@@ -1815,6 +1819,10 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_rsi)
     r = rsub.add_parser("cycle", help="propose one improvement, score it, and open a pull request "
                                       "if it won (paid; the weekly workflow runs this)")
+    r.add_argument("--issue", type=int, required=True, help="the issue that keeps the loop's signed records")
+    r.set_defaults(fn=cmd_rsi_cycle)
+    r = rsub.add_parser("trial", help="score the current version against an identical copy, to measure "
+                                      "the exam's cost and chance (paid; started by hand)")
     r.add_argument("--issue", type=int, required=True, help="the issue that keeps the loop's signed records")
     r.set_defaults(fn=cmd_rsi_cycle)
     s = sub.add_parser("worker", help="durable worker: run autonomous tasks continuously "

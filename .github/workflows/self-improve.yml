@@ -9,12 +9,22 @@ name: self-improve
 # win opens a pull request, which a person merges. The job starts every day, for
 # free, and does nothing until a week has passed since the last cycle.
 #
+# A no-change trial (mode "trial", started by hand) scores the current version
+# against an identical copy, to measure cost and chance. LEDGERSLAB_SELF_IMPROVE
+# set to "trial" allows that and nothing else.
+#
 # Stop: LEDGERSLAB_SELF_IMPROVE off, LEDGERSLAB_STOP=true, or a team:stop issue.
 
 on:
   schedule:
     - cron: "23 5 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "cycle: propose and test one change. trial: test no change at all."
+        type: choice
+        options: [cycle, trial]
+        default: cycle
 
 permissions:
   contents: read
@@ -26,7 +36,7 @@ concurrency:
 
 jobs:
   cycle:
-    if: vars.LEDGERSLAB_SELF_IMPROVE == 'on' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (vars.LEDGERSLAB_SELF_IMPROVE == 'on' || (vars.LEDGERSLAB_SELF_IMPROVE == 'trial' && github.event_name == 'workflow_dispatch' && inputs.mode == 'trial'))
     runs-on: ubuntu-latest
     timeout-minutes: 350
     environment: ledgerslab-paid-dispatch
@@ -73,8 +83,9 @@ jobs:
           LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
           LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
           LEDGERSLAB_PAID_CALLS: enabled
+          MODE: ${{ inputs.mode == 'trial' && 'trial' || 'cycle' }}
         run: |
           rc=0
-          python -m runtime --state "$RUNNER_TEMP/self-improve.db" rsi cycle --issue 265 > cycle.json || rc=$?
+          python -m runtime --state "$RUNNER_TEMP/self-improve.db" rsi "$MODE" --issue 265 > cycle.json || rc=$?
           { echo "## Self-improvement cycle"; echo; echo '```json'; cat cycle.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
