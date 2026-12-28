@@ -391,7 +391,7 @@ class IdentityMismatch(ValueError):
 # Other spellings of one company. Independence is between companies, so each
 # company has exactly one name here: the prefix its models carry on OpenRouter.
 VENDOR_ALIASES = {"xai": "x-ai", "grok": "x-ai", "mistral": "mistralai", "moonshot": "moonshotai",
-                  "kimi": "moonshotai", "gemini": "google", "claude": "anthropic"}
+                  "kimi": "moonshotai", "glm": "z-ai", "zhipu": "z-ai", "gemini": "google", "claude": "anthropic"}
 _MODEL = re.compile(r"([a-z0-9][a-z0-9._-]*)/([a-z0-9][a-z0-9._-]*)")
 
 

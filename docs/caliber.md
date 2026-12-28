@@ -1,6 +1,6 @@
 # Switching Caliber on
 
-Caliber (`AJ78607860/Caliber`, private) is the first client. Ledger's Lab works on it through pull requests only and never merges into `ledger/core`. This page lists what a person must do before agents spend money on Caliber, and in which order. Nothing here starts by itself.
+Caliber (`Caliber-AI-Work/Caliber`, private) is the first client. Ledger's Lab works on it through pull requests only and never merges into `ledger/core`. This page lists what a person must do before agents spend money on Caliber, and in which order. Nothing here starts by itself.
 
 State on 19 December 2026:
 
@@ -28,7 +28,8 @@ This is the route the GitHub connector was built for (#143, #107). The Tower che
 
    The full list is in that section.
 3. **Promote staging to `main`.** Production then has the connector. Set `LEDGERSLAB_APP_SLUG=ledger-s-lab-pilot` on the production service; staging already has it.
-4. **In Quadrahelm → Projects:** switch Caliber on, with branch `ledger/core`, its test command and a weekly budget. Then give a mission ("build the next eligible work"), check the plan and each task's cap, and press **Go**.
+4. **The AJ LLM Layer.** Caliber is private, so its builds go to models only through the Layer and are refused otherwise. In the `ledgerslab-missions` environment set `AJ_LLM_LAYER_URL` (variable) and `AJ_LLM_LAYER_KEY` (secret), and add `missions_weekly_usd` to `LEDGERSLAB`. The Layer needs three companies approved for private code: `openai`, `anthropic` and `x-ai`, or the three in `LEDGERSLAB_MISSION_VENDORS`. Each request reserves far more than it costs, so a small task cap can stop a task before it starts.
+5. **In Quadrahelm → Projects:** switch Caliber on, with branch `ledger/core`, its test command and a weekly budget. Then give a mission ("build the next eligible work"), check the plan and each task's cap, and press **Go**.
 
 ## Route B: the `caliber-agent` workflow
 

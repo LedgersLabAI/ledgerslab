@@ -21,6 +21,9 @@ Checks (each a fixed, explainable rule; unknown is reported as unknown):
   pending or in progress after ``stuck_minutes`` (agent jobs stop at 55).
 - ``queue-empty`` (warning): no eligible agent task for ``empty_hours``.
 - ``not-picked-up`` (warning): an eligible task untouched for ``pickup_hours``.
+- ``overdue`` (warning): a task handed to the agents (``agent-task`` and
+  ``ready``) that after ``deadline_hours`` is neither finished nor waiting for
+  a person. However busy it looks, it is reported, with why if that is known.
 - ``needs-human`` (decision): an open issue labelled ``needs-human``.
 - ``watchdog-config`` (warning): no trusted author ids or no token, so the
   task rules cannot be trusted; said once a day instead of guessing.
@@ -48,7 +51,8 @@ from email.message import EmailMessage
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from .autonomous import DEPENDENCY, why_ineligible
+from .autonomous import DEPENDENCY, TASK_LABEL, why_ineligible
+from .caliber import BLOCKED_LABELS
 from .providers import urllib_transport
 
 API = "https://api.github.com"
@@ -57,6 +61,7 @@ SEVERITY_ORDER = {"critical": 0, "warning": 1, "decision": 2, "ok": 3}
 ICON = {"critical": "🔴", "warning": "🟠", "decision": "🟡", "ok": "🟢"}
 FAILED = ("failure", "startup_failure", "timed_out")
 ACTIVE = ("queued", "waiting", "pending", "requested", "in_progress")
+MAX_LATE = 20                         # late tasks looked into in one pass; the rest count from creation
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class Thresholds:
     stuck_minutes: float = 75         # agent jobs time out at 55 minutes
     empty_hours: float = 6
     pickup_hours: float = 3
+    deadline_hours: float = 24        # from handing a task over to an outcome or a person
     repeat_hours: float = 12
     decision_repeat_hours: float = 24
     daily_hour_utc: int = 8
@@ -90,6 +96,7 @@ class Facts:
     trusted: set[int] = field(default_factory=set)
     failure_notes: list[str] | None = field(default_factory=list)  # None: could not read them
     has_token: bool = True
+    handed_over: dict[int, float] = field(default_factory=dict)   # when each late task last was
 
 
 def ts(value) -> float | None:
@@ -106,6 +113,24 @@ def due(age_s: float, threshold_s: float, interval_s: float, repeat_s: float) ->
     if age_s < threshold_s:
         return False
     return (age_s - threshold_s) % repeat_s < interval_s
+
+
+def in_agents_hands(issue: dict) -> bool:
+    """Handed to the agents and not waiting for a person."""
+    names = {lab.get("name") for lab in issue.get("labels") or [] if isinstance(lab, dict)}
+    return {TASK_LABEL, "ready"} <= names and not names & BLOCKED_LABELS and "pull_request" not in issue
+
+
+def handed_over_at(events: list[dict]) -> float | None:
+    """When the task last went to the agents: ``ready`` was added, or a person
+    took a hold off. The runtime clearing its own pause does not count, or a
+    task that keeps pausing would never be late."""
+    times = [ts(e.get("created_at")) for e in events
+             if (name := (e.get("label") or {}).get("name"))
+             and ((e.get("event") == "labeled" and name == "ready")
+                  or (e.get("event") == "unlabeled" and name in BLOCKED_LABELS
+                      and (e.get("actor") or {}).get("type") == "User"))]
+    return max((x for x in times if x is not None), default=None)
 
 
 def _hours(seconds: float) -> str:
@@ -256,6 +281,24 @@ def evaluate(f: Facts, t: Thresholds = Thresholds()) -> list[Alert]:
                                     f"{_hours(f.now - updated)}: {issue.get('title')}",
                                     issue.get("html_url")))
 
+    # overdue: the completion deadline. It counts from the hand-over, not from the
+    # last activity, so a task that keeps retrying is caught as well.
+    for issue in f.open_issues:
+        number = issue.get("number")
+        since = f.handed_over.get(number) or ts(issue.get("created_at"))
+        if not in_agents_hands(issue) or since is None or f.now - since < t.deadline_hours * 3600:
+            continue
+        problems += 1
+        if due(f.now - since, t.deadline_hours * 3600, interval, repeat):
+            reason = why_ineligible(issue, f.trusted) if f.trusted else None
+            waits = DEPENDENCY.search(issue.get("body") or "")
+            why = (f" The agents will not take it: {reason}." if reason
+                   else f" It says it {waits.group(0).strip()}." if waits else "")
+            alerts.append(Alert(f"overdue:{number}", "warning",
+                                f"Task #{number} was handed to the agents {_hours(f.now - since)} ago "
+                                f"(deadline {t.deadline_hours:g} h) and is neither finished nor waiting "
+                                f"for a person: {issue.get('title')}.{why}", issue.get("html_url")))
+
     # needs-human: decisions waiting for a person.
     for issue in f.open_issues:
         names = {lab.get("name") for lab in issue.get("labels") or [] if isinstance(lab, dict)}
@@ -296,7 +339,23 @@ class GitHubReader:
             raise RuntimeError(f"GitHub GET {path.split('?')[0]} returned {status}")
         return json.loads(body or b"null")
 
-    def facts(self, now: float, trusted: set[int]) -> Facts:
+    def handed_over(self, issues: list[dict], before: float) -> dict[int, float]:
+        """When each task created before the deadline was last handed over."""
+        late = [i for i in issues if in_agents_hands(i) and (ts(i.get("created_at")) or before) < before]
+        found = {}
+        for issue in late[:MAX_LATE]:
+            events: list[dict] = []
+            for page in range(1, 6):
+                batch = self.get(f"/issues/{int(issue['number'])}/events?per_page=100&page={page}") or []
+                events += batch
+                if len(batch) < 100:
+                    break
+            at = handed_over_at(events)
+            if at is not None:
+                found[issue["number"]] = at
+        return found
+
+    def facts(self, now: float, trusted: set[int], deadline_hours: float = Thresholds.deadline_hours) -> Facts:
         runs = self.get(f"/actions/workflows/{WORKFLOW}/runs?per_page=100").get("workflow_runs") or []
         active = []
         for status in ACTIVE:
@@ -312,7 +371,8 @@ class GitHubReader:
         closed_at = [c for c in closed_at if c is not None]
         return Facts(now=now, runs=runs, active_runs=active, open_issues=issues,
                      last_task_closed_at=max(closed_at) if closed_at else None, trusted=trusted,
-                     failure_notes=self.failure_notes(runs), has_token=bool(self.token))
+                     failure_notes=self.failure_notes(runs), has_token=bool(self.token),
+                     handed_over=self.handed_over(issues, now - deadline_hours * 3600))
 
     def failure_notes(self, runs: list[dict]) -> list[str] | None:
         """The messages the newest failed run *of the current streak* left on
@@ -483,13 +543,22 @@ def _interval(raw) -> float:
     return value if 1 <= value <= 24 * 60 else 15.0
 
 
+def _deadline(raw) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return Thresholds.deadline_hours
+    return value if 1 <= value <= 24 * 30 else Thresholds.deadline_hours
+
+
 def run(repo: str, env=os.environ, transport=urllib_transport, now: float | None = None,
         dry_run: bool = False, out=sys.stdout, smtp=None) -> int:
     """One watchdog pass. Exit 0 when all is well or alerts were delivered to
     every configured channel; 1 when no channel is set, a channel is set up
     wrongly, or any delivery failed."""
     now = now if now is not None else datetime.now(timezone.utc).timestamp()
-    t = Thresholds(interval_minutes=_interval(env.get("LEDGERSLAB_WATCHDOG_INTERVAL_MIN") or 15))
+    t = Thresholds(interval_minutes=_interval(env.get("LEDGERSLAB_WATCHDOG_INTERVAL_MIN") or 15),
+                   deadline_hours=_deadline(env.get("LEDGERSLAB_WATCHDOG_DEADLINE_HOURS")))
     trusted = _ids(env.get("LEDGERSLAB_WATCHDOG_TRUSTED_IDS")
                    or env.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS") or "")
     token = env.get("LEDGERSLAB_WATCHDOG_TOKEN") or env.get("LEDGERSLAB_TOWER_TOKEN")
@@ -500,7 +569,7 @@ def run(repo: str, env=os.environ, transport=urllib_transport, now: float | None
     except ValueError as exc:
         email, email_error = None, str(exc)
     try:
-        facts = GitHubReader(repo, token, transport).facts(now, trusted)
+        facts = GitHubReader(repo, token, transport).facts(now, trusted, t.deadline_hours)
         alerts = evaluate(facts, t)
     except Exception as exc:  # GitHub unreachable is itself worth an alert (hourly, not every run)
         alerts = []

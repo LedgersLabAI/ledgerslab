@@ -110,7 +110,7 @@ RUNNABLE_TEST = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*_test\.py|[^/]*\.test\.js
 # back to it for review. A test holds the two lists together.
 BRANCH_VENDORS = (("claude/", "anthropic"), ("codex/", "openai"), ("gemini/", "google"),
                   ("grok/", "x-ai"), ("deepseek/", "deepseek"), ("qwen/", "qwen"),
-                  ("kimi/", "moonshotai"), ("mistral/", "mistralai"))
+                  ("kimi/", "moonshotai"), ("mistral/", "mistralai"), ("glm/", "z-ai"))
 AUTHOR_NAMES = {
     "anthropic": ("claude", "anthropic"),
     "openai": ("codex", "openai", "chatgpt", "gpt"),
@@ -120,6 +120,7 @@ AUTHOR_NAMES = {
     "qwen": ("qwen", "qwq", "tongyi", "alibaba"),
     "moonshotai": ("kimi", "moonshot", "moonshotai"),
     "mistralai": ("mistral", "mistralai", "codestral", "devstral", "magistral", "ministral"),
+    "z-ai": ("glm", "z-ai", "z.ai", "zhipu", "zhipuai"),
 }
 AUTHOR_WORDS = tuple((vendor, re.compile(r"(?<![a-z0-9])(?:" + "|".join(map(re.escape, names))
                                          + r")(?![a-z])")) for vendor, names in AUTHOR_NAMES.items())
@@ -1085,6 +1086,10 @@ class Context:
     taken: set = field(default_factory=set)
     publish_status: bool = False   # labels, commit status and a live status comment (runtime/pr_status.py)
     fix_fallbacks: int = 0         # the live command uses FIX_FALLBACKS_PER_PASS
+    # A no-storage round (runtime/qa_repos.py): its last day. Each pull request is
+    # reviewed once in it, and the first reviewer rotates by pull request, so the
+    # models are compared on real work.
+    once: str = ""
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1166,7 +1171,8 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
                                 ctx.secret, {"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                              "kind": "reserve", "step": step, "nonce": spend.nonce,
                                              "route": _route(ctx.providers),
-                                             "counted_usd": cap, "at": ctx.clock()}))
+                                             "counted_usd": cap, "at": ctx.clock(),
+                                             **({"once": ctx.once} if ctx.once else {})}))
     except Exception as exc:  # noqa: BLE001  fail closed: no durable reservation, no paid call
         spend.nonce = None
         detail = str(exc)[:120]
@@ -1370,6 +1376,13 @@ def step(ctx: Context, pr: dict) -> dict:
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
     here = [r for r in history if r.get("head") == head]
+    # Any round's attempt counts, whatever came of it: neither a changed last day nor a
+    # review nobody could read may send the code out again. The attempt is signed before
+    # the first request; one given back unused (_release) was never sent.
+    unused = ({r.get("reserve") for r in history if r.get("kind") == "release"}
+              - {r.get("reserve") for r in history if r.get("kind") == "attempt"})
+    if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
+        return {"pr": n, "status": "reviewed once in this round"}
     if any(r.get("kind") in ("stop", "skip") for r in here):
         return {"pr": n, "status": "waiting for a person"}
     signoffs = [r for r in here if r.get("kind") == "signoff"]
@@ -1429,8 +1442,12 @@ def step(ctx: Context, pr: dict) -> dict:
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
     lessons = _lessons(ctx, pr, m["names"])
     ctx.providers = ranked(ctx.providers, ctx.ranking)
+    if ctx.once:
+        pool = sorted(ctx.providers, key=lambda p: p.vendor)
+        ctx.providers, sticky = pool[n % len(pool):] + pool[:n % len(pool)], None
     spend = Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "review", spend, history)
+    asked = time.monotonic()
     try:
         result = _ask(ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head,
                       total, spend)
@@ -1443,6 +1460,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _stop(ctx, n, head, f"no independent reviewer for {head[:7]}", "every configured vendor "
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
+    took = time.monotonic() - asked       # every vendor asked for this review, together
     mut = None
     can_fix = may_fix(ctx, pr)
     if result.verdict == "pass":
@@ -1474,7 +1492,8 @@ def step(ctx: Context, pr: dict) -> dict:
                                 and not (ctx.reviewer_fixes
                                          and all(f.get("qa_fixes") for f in fixes if f.get("ok")))),
               "mutation": None if mut is None else mut["caught"], "at": ctx.clock(),
-              "authors_known": known, "qa_fixes": ctx.reviewer_fixes}
+              "authors_known": known, "qa_fixes": ctx.reviewer_fixes,
+              "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)
     author = ", ".join(sorted(authors)) if known else "unknown (independence not proven)"
@@ -1798,8 +1817,17 @@ def private_route(ctx: Context) -> None:
     """Another of AJ's repositories (Caliber, AJ Assistant, ...) is private: its
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
     one vendor, as private code. Nothing from it is written to Ledger's Lab's
-    memory, and QA pushes a fix only where AJ said it may. Raises QAError otherwise: refused, never degraded."""
+    memory, and QA pushes a fix only where AJ said it may. The one exception is a
+    no-storage round (AJ, 28 Dec 2026): review only, and every model held to hosts
+    that keep nothing. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
+        return
+    if ctx.once:
+        if not ctx.providers or any(getattr(p, "no_storage", None) is not True for p in ctx.providers):
+            raise QAError("a no-storage round uses only hosts that keep nothing")
+        if ctx.memory is not None or ctx.private_fixes or any(
+                t is not None for t in (ctx.make_ws, ctx.check_ws, ctx.make_agent)):
+            raise QAError("a no-storage round only reviews and comments, and shares no memory")
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
                                 or getattr(p, "data_class", "") != "code" for p in ctx.providers):

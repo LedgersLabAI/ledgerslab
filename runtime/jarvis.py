@@ -64,7 +64,8 @@ HOLD_LABELS = ("hold", "needs-aj", "needs-human", "design:needed")
 # Operator's choice of agent (Quadrahelm live map): an order preference the
 # runtime applies only where the independence rules allow (live_pilot).
 AGENT_LABELS = {f"{role}:{v}" for role in ("agent", "reviewer") for v in ("anthropic", "openai", "google", "xai",
-                                                                     "moonshotai", "deepseek", "qwen", "mistralai")}
+                                                                     "moonshotai", "deepseek", "qwen", "mistralai",
+                                                                     "z-ai")}
 WRITE_LABELS = {"hold", "priority", "agent-task", "ready", "documentation"} | AGENT_LABELS
 # Labels Quadrahelm may only take off: removing needs-human is the administrator
 # letting a paused task continue. Quadrahelm never applies it.
@@ -815,7 +816,8 @@ class Jarvis:
             return "Unidentified " + (vendor or "agent")
         return {"anthropic": "Anthropic peer", "openai": "OpenAI peer", "google": "Google peer",
                 "xai": "xAI peer", "x-ai": "xAI peer", "moonshotai": "Moonshot AI peer",
-                "deepseek": "DeepSeek peer", "qwen": "Qwen peer", "mistralai": "Mistral AI peer"}.get(base.lower(), _safe(peer, 60))
+                "deepseek": "DeepSeek peer", "qwen": "Qwen peer", "mistralai": "Mistral AI peer",
+                "z-ai": "Z.ai peer"}.get(base.lower(), _safe(peer, 60))
 
     @staticmethod
     def _parked(task):
