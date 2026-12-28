@@ -5,21 +5,24 @@ try {
   if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
 } catch (_) { /* private mode: follow the system */ }
 
-// Team sign-in with GitHub (#166): the button shows only when it is switched on.
+// Sign-in by invitation (#166, #336): each button shows only when it is switched on.
 (async () => {
   const box = document.getElementById("team");
   const params = new URLSearchParams(window.location.search);
-  const status = await fetch("/auth/github/status", {cache: "no-store", credentials: "same-origin"})
+  const status = await fetch("/auth/status", {cache: "no-store", credentials: "same-origin"})
     .then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
-  if (!box || !status.on) return;
+  if (!box || !(status.google || status.github)) return;
   box.hidden = false;
+  document.getElementById("with-google").hidden = !status.google;
+  document.getElementById("with-github").hidden = !status.github;
   const problem = params.get("team");
   if (problem) {
-    const who = (params.get("as") || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 39);
+    const who = (params.get("as") || "").replace(/[^A-Za-z0-9@._%+'-]/g, "").slice(0, 254);
+    const provider = params.get("via") === "google" ? "Google" : "GitHub";
     const error = document.getElementById("team-error");
     error.textContent = problem === "not-invited"
-      ? `You signed in to GitHub as ${who || "an account"} that isn't on the invitation list yet. Ask AJ to invite it, then try again.`
-      : "GitHub sign-in didn't finish. Please try again.";
+      ? `${who || "That account"} hasn't been invited yet. Ask AJ to invite it, then try again, or use another account.`
+      : `${provider} sign-in didn't finish. Please try again.`;
     error.hidden = false;
   }
 })();

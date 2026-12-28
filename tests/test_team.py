@@ -1,4 +1,4 @@
-"""Invite-only team sign-in with GitHub (#166, step 1): invites, sessions,
+"""Invite-only team sign-in with GitHub and Google (#166, #336): invites, sessions,
 the OAuth flow with state and PKCE, and members reaching only their routes."""
 import base64
 import hashlib
@@ -16,8 +16,8 @@ from runtime.control import LocalControlStore
 from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import LedgerImporter, SessionAuth
 from runtime.store import Store
-from runtime.team import (MEMBER_PATHS, GitHubSignIn, Invites, TeamError, TeamSessions,
-                          clean_login, team_from_env)
+from runtime.team import (MEMBER_PATHS, GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions,
+                          clean_login, clean_name, team_from_env)
 from runtime.tower import Tower, make_handler
 
 from tests.test_hosting import HOST, PASSWORD, SECRET, _call
@@ -49,6 +49,30 @@ class FakeGitHub:
             user, _ = self.codes[token]
             return 200, json.dumps(user).encode()
         return 404, b"{}"
+
+
+GOOGLE_CLIENT = "123.apps.googleusercontent.com"
+GOOGLE_TOKEN = "ya29." + "G" * 36
+
+
+class FakeGoogle:
+    """Google's token endpoint. The code names the account; ``change`` alters
+    the ID token's claims. The nonce is the one sent at the start."""
+
+    def __init__(self):
+        self.sent, self.change, self.nonce = [], {}, None
+
+    def __call__(self, method, url, headers, body, timeout):
+        assert (method, url) == ("POST", "https://oauth2.googleapis.com/token")
+        form = dict(urllib.parse.parse_qsl(body.decode()))
+        self.sent.append(form)
+        if form["code"] == "bad":
+            return 400, b'{"error":"invalid_grant"}'
+        sub, email = form["code"].split("~")
+        claims = {"iss": "https://accounts.google.com", "aud": GOOGLE_CLIENT, "sub": sub, "email": email,
+                  "email_verified": True, "exp": 9e9, "nonce": self.nonce, **self.change}
+        part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        return 200, json.dumps({"access_token": GOOGLE_TOKEN, "id_token": f"e30.{part}.sig"}).encode()
 
 
 # ------------------------------------------------------------------ units ---
@@ -142,7 +166,15 @@ def test_team_sign_in_is_off_unless_switched_on_and_configured(tmp_path):
         team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a"})
     team = team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
                                        "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"})
-    assert set(team) == {"invites", "sessions", "github"}
+    assert set(team) == {"invites", "sessions", "github", "google"} and team["google"] is None
+    google = {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GOOGLE_CLIENT_ID": "a"}
+    with pytest.raises(TeamError):  # half set, even beside a complete GitHub
+        team_from_env(state, None, {**google, "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
+                                    "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"})
+    team = team_from_env(state, None, {**google, "LEDGERSLAB_GOOGLE_CLIENT_SECRET": "b"})
+    assert team["github"] is None and isinstance(team["google"], GoogleSignIn)
+    with pytest.raises(TeamError):
+        team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on"})
 
 
 # ------------------------------------------------------------------ hosted ---
@@ -154,26 +186,27 @@ def hosted(tmp_path):
     centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), state,
                            AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()),
                            {"ledgerslab": "AJ78607860/ledgerslab"})
-    github = FakeGitHub()
+    github, google = FakeGitHub(), FakeGoogle()
     team = {"invites": Invites(str(tmp_path / "team.db")), "sessions": TeamSessions(),
-            "github": GitHubSignIn("Iv1.client", "client-secret", github)}
+            "github": GitHubSignIn("Iv1.client", "client-secret", github),
+            "google": GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)}
     hosting = {"session": SessionAuth(), "auth": centre.auth, "secure": False,
                "importer": LedgerImporter(state), "ingest_secret": SECRET, "team": team}
     handler = make_handler(Tower(state, {}, None), {"127.0.0.1", "localhost", HOST}, centre, hosting)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "github": github,
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "github": github, "google": google,
            "tmp": tmp_path}
     httpd.shutdown()
     httpd.server_close()
 
 
-def _call_raw_callback(base, code):
+def _call_raw_callback(base, code, provider="github"):
     import urllib.request
-    _, headers, _ = _call(base, "/auth/github")
+    _, headers, _ = _call(base, f"/auth/{provider}")
     state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
     binding = headers["Set-Cookie"].split(";")[0]
-    req = urllib.request.Request(base + f"/auth/github/callback?code={code}&state={state}",
+    req = urllib.request.Request(base + f"/auth/{provider}/callback?code={code}&state={state}",
                                  headers={"Host": HOST, "Cookie": binding, "Sec-Fetch-Site": "cross-site"})
     with urllib.request.urlopen(req, timeout=10) as resp:
         cookies = resp.headers.get_all("Set-Cookie") or []
@@ -190,12 +223,15 @@ def _member_cookie(hosted, login="sam-ledgerslab", code="code-sam", role="member
 
 
 def test_sign_in_button_shows_only_when_on(hosted):
-    assert json.loads(_call(hosted["base"], "/auth/github/status")[2]) == {"on": True}
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": True}
+    hosted["team"]["google"] = None
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": False}
+    assert _call(hosted["base"], "/auth/google")[0] == 404
 
 
 def test_uninvited_person_is_refused_and_gets_no_session(hosted):
     status, cookies, body = _call_raw_callback(hosted["base"], "code-alex")
-    assert status == 200 and b"/login?team=not-invited&as=alex-dev" in body
+    assert status == 200 and b"/login?team=not-invited&amp;via=github&amp;as=alex-dev" in body
     assert not [c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c]
 
 
@@ -376,3 +412,183 @@ def test_members_get_no_administrator_route_by_request(hosted):
     assert checked >= 15
     assert _call(base, "/api/team/me", "POST", b"{}", {**member, "Content-Type": "application/json",
                                                          "X-Requested-With": "ledgerslab-admin"})[0] == 405
+
+
+# ------------------------------------------------------------------ Google (#336) ---
+
+CALLBACK = "https://app.test/auth/google/callback"
+
+
+def _start(flow, google):
+    url, binding = flow.start(CALLBACK)
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    google.nonce = query["nonce"]
+    return query, binding
+
+
+def test_google_sign_in_uses_state_pkce_and_nonce():
+    google = FakeGoogle()
+    now = [0.0]
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google, clock=lambda: now[0])
+    query, binding = _start(flow, google)
+    assert query["scope"] == "openid email" and query["code_challenge_method"] == "S256"
+    assert "google-secret" not in json.dumps(query)
+    user, token = flow.finish("77~Priya@Example.com", query["state"], binding, CALLBACK)
+    assert user == {"id": "77", "login": "priya@example.com"} and token is None
+    sent = google.sent[-1]
+    assert sent["grant_type"] == "authorization_code" and sent["redirect_uri"] == CALLBACK
+    assert base64.urlsafe_b64encode(hashlib.sha256(sent["code_verifier"].encode()).digest()).decode().rstrip(
+        "=") == query["code_challenge"]
+    calls = len(google.sent)
+    with pytest.raises(TeamError):  # replayed
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+    query, binding = _start(flow, google)
+    for state, cookie in ((query["state"], "x"), ("made-up", binding), ("\xe9", binding), (query["state"], None)):
+        with pytest.raises(TeamError):
+            flow.finish("77~priya@example.com", state, cookie, CALLBACK)
+    now[0] += 601
+    with pytest.raises(TeamError):  # expired
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+    assert len(google.sent) == calls  # none of them reached Google
+
+
+@pytest.mark.parametrize("change", [
+    {"iss": "https://evil.test"}, {"aud": "another-app"}, {"aud": [GOOGLE_CLIENT, "another-app"]}, {"exp": 1},
+    {"exp": None}, {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None},
+    {"email": None}, {"email": "a@b.test\"><script>"}, {"sub": ""}, {"sub": 77}, {"sub": None}])
+def test_google_id_token_claims_are_checked(change):
+    google = FakeGoogle()
+    google.change = change
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    query, binding = _start(flow, google)
+    with pytest.raises(TeamError):
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+
+
+@pytest.mark.parametrize("answer", [
+    (400, b"{}"), (200, b"not json"), (200, b"[]"), (200, b"{}"), (200, b'{"id_token": 5}'),
+    (200, b'{"id_token": "one"}'), (200, b'{"id_token": "a.!.c"}'), (200, b'{"id_token": "a.W10.c"}')])
+def test_a_broken_answer_from_google_is_refused(answer):
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", lambda *a: answer)
+    query, binding = _start(flow, FakeGoogle())
+    with pytest.raises(TeamError):
+        flow.finish("code", query["state"], binding, CALLBACK)
+
+
+def test_one_providers_state_cannot_finish_the_others():
+    google = FakeGoogle()
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    url, binding = GitHubSignIn("Iv1.client", "client-secret", FakeGitHub()).start(CALLBACK)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["state"]
+    with pytest.raises(TeamError):
+        flow.finish("77~priya@example.com", state, binding, CALLBACK)
+    assert not google.sent
+
+
+def test_email_invites_bind_the_google_account(tmp_path):
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("Priya@Example.com", "member", "aj")
+    assert invites.admit("88", "other@example.com", "google") is None
+    assert invites.admit("77", "priya@example.com", "google") == "member"
+    assert invites.role_of("77", "google") == "member"
+    # The address was handed to someone else: the invite stays with account 77.
+    assert invites.admit("99", "priya@example.com", "google") is None
+    # An id from the other provider is a different person, whatever its value.
+    assert invites.role_of(77) is None and invites.admit(77, "priya") is None
+    assert [(p["login"], p["via"], p["status"]) for p in invites.people()] == [
+        ("priya@example.com", "google", "active")]
+    assert invites.remove("PRIYA@example.com", "aj") and invites.role_of("77", "google") is None
+    # Invited again, the address may be claimed afresh.
+    invites.invite("priya@example.com", "member", "aj")
+    assert invites.admit("99", "priya@example.com", "google") == "member"
+
+
+def test_spellings_of_one_gmail_address_are_one_invite(tmp_path):
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam.dev+work@gmail.com", "member", "aj")
+    assert invites.admit("5", "samdev@googlemail.com", "google") == "member"
+    assert invites.remove("s.amdev@gmail.com", "aj") and invites.role_of("5", "google") is None
+    # Elsewhere, dots and tags can be different people.
+    invites.invite("sam.dev@example.com", "member", "aj")
+    assert invites.admit("6", "samdev@example.com", "google") is None
+
+
+def test_names_are_an_email_address_or_a_github_username():
+    assert clean_name(" @Sam-Dev ") == "Sam-Dev" and clean_name("A.B+c@Example.co.uk") == "a.b+c@example.co.uk"
+    for bad in ("", "a@b", "a b@example.com", "a@example.com\nb", "<a@example.com>", "@", "a@@example.com",
+                "x" * 250 + "@example.com"):
+        with pytest.raises(TeamError):
+            clean_name(bad)
+
+
+def test_an_invites_database_made_before_google_keeps_working(tmp_path):
+    path = str(tmp_path / "t.db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE invites (login_key TEXT PRIMARY KEY, login TEXT NOT NULL, github_id INTEGER,"
+                   " role TEXT NOT NULL, active INTEGER NOT NULL, invited_by TEXT NOT NULL,"
+                   " invited_at REAL NOT NULL, last_seen REAL, removed_at REAL)")
+        db.execute("INSERT INTO invites VALUES ('sam','sam',1,'member',1,'aj',0,0,NULL)")
+    for _ in range(2):  # and opening it again changes nothing
+        invites = Invites(path)
+    assert invites.role_of(1) == "member"
+    invites.invite("priya@example.com", "member", "aj")
+    assert invites.admit("77", "priya@example.com", "google") == "member"
+
+
+def _google_callback(hosted, code):
+    google, flow = hosted["google"], hosted["team"]["google"]
+    start = flow.start
+
+    def remember(uri):
+        url, binding = start(uri)
+        google.nonce = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["nonce"]
+        return url, binding
+    flow.start = remember
+    return _call_raw_callback(hosted["base"], code, "google")
+
+
+def test_invited_person_signs_in_with_google_as_a_member_only(hosted):
+    base = hosted["base"]
+    hosted["team"]["invites"].invite("priya@example.com", "member", "aj")
+    status, cookies, body = _google_callback(hosted, "77~priya@example.com")
+    assert status == 200 and b'url=/"' in body
+    session = next(c for c in cookies if c.startswith("ll_team="))
+    assert "SameSite=Strict" in session and "HttpOnly" in session
+    member = {"Cookie": session.split(";")[0]}
+    assert json.loads(_call(base, "/api/team/me", headers=member)[2]) == {
+        "login": "priya@example.com", "role": "member", "via": "google"}
+    assert b"team.js" in _call(base, "/", headers=member)[2]
+    for path in ("/api/control", "/api/overview", "/api/jarvis/state", "/api/team/people"):
+        assert _call(base, path, headers=member)[0] == 403, path
+    hosted["team"]["invites"].remove("priya@example.com", "aj")
+    assert _call(base, "/api/team/me", headers=member)[0] == 401
+    stored = b"".join(p.read_bytes() for p in Path(hosted["tmp"]).rglob("*") if p.is_file())
+    assert GOOGLE_TOKEN.encode() not in stored + body + "".join(cookies).encode()
+
+
+def test_uninvited_google_account_gets_no_session(hosted):
+    status, cookies, body = _google_callback(hosted, "88~o'neil%2Bx@example.com")
+    assert status == 200 and b"team=not-invited&amp;via=google&amp;as=o%27neil%2Bx%40example.com" in body
+    assert not [c for c in cookies if c.startswith("ll_team=")]
+    status, cookies, body = _google_callback(hosted, "bad")
+    assert b"team=failed&amp;via=google" in body and not [c for c in cookies if c.startswith("ll_team=")]
+
+
+def test_only_known_sign_in_routes_answer(hosted):
+    for path in ("/auth/", "/auth/gitlab", "/auth/google/other", "/auth/google/callback/x", "/auth/googlex"):
+        assert _call(hosted["base"], path)[0] == 404, path
+
+
+def test_an_invite_needs_its_provider_switched_on(hosted):
+    base = hosted["base"]
+    login = {"Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"}
+    _, headers, _ = _call(base, "/login", "POST", json.dumps({"token": PASSWORD}).encode(), login)
+    post = {"Cookie": headers["Set-Cookie"].split(";")[0], **login}
+    invite = b'{"action":"invite","login":"priya@example.com"}'
+    assert _call(base, "/api/team/people", "POST", invite, post)[0] == 200
+    hosted["team"]["google"] = None
+    status, _, body = _call(base, "/api/team/people", "POST", invite, post)
+    assert status == 400 and b"Google sign-in is off" in body
+    # Someone already invited can still be removed.
+    assert json.loads(_call(base, "/api/team/people", "POST", b'{"action":"remove","login":"priya@example.com"}',
+                            post)[2]) == {"removed": True}

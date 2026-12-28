@@ -269,3 +269,7 @@ h1 .qh-word { display: flex !important; justify-content: center; font-size: 54px
 .intro-title .qh-dot { display: block; flex: none; width: .2em; height: .2em; background: #8EA4FF;
   box-shadow: 0 0 2px 1px #B4C2FF, 0 0 10px 3px #7B93FF, 0 0 26px 6px rgba(123, 147, 255, .6); animation: qh-beat 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .intro-title .qh-dot { animation: none; } }
+a.google { display: inline-flex; align-items: center; justify-content: center; gap: 10px; text-decoration: none; font-weight: 600; min-height: 46px;
+  color: #1F1F1F; background: #fff; border: 1px solid #747775; border-radius: 12px; }
+a.google:hover { background: #F2F4F8; }
+a.google:focus-visible { outline: 2px solid var(--indigo); outline-offset: 2px; }

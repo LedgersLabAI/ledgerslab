@@ -345,6 +345,62 @@
     }
   });
 
+  // ---- people: who may sign in with Google or GitHub (hosted only)
+  const PROVIDERS = {google: "Google", github: "GitHub"};
+  let signin = {};
+  async function loadPeople() {
+    let data;
+    try { data = await api("/api/team/people"); } catch (e) {
+      if (e.status !== 404 || !signedIn) return;
+      $("people-block").hidden = false; $("people-panel").hidden = true;
+      $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
+      return;
+    }
+    signin = data.signin;
+    $("people-block").hidden = false; $("people-panel").hidden = false;
+    $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
+    $("invite-login").placeholder = signin.google && signin.github ? "email address or GitHub username"
+      : signin.google ? "email address of their Google account" : "GitHub username";
+    const body = $("people"); body.replaceChildren();
+    if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
+    for (const p of data.people) {
+      const tr = el("tr");
+      cell(tr, p.login);
+      cell(tr, PROVIDERS[p.via]);
+      cell(tr, p.role === "admin" ? "Administrator" : "Member");
+      cell(tr, pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
+      cell(tr, when(p.last_seen));
+      if (p.status === "removed") { cell(tr, ""); body.append(tr); continue; }
+      const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + p.login);
+      b.addEventListener("click", () => {
+        if (window.confirm("Remove " + p.login + "? They are signed out straight away and can't sign in again unless you invite them.")) {
+          changePeople({action: "remove", login: p.login}, p.login + " no longer has access.");
+        }
+      });
+      cell(tr, b);
+      body.append(tr);
+    }
+  }
+  async function changePeople(change, done) {
+    const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
+    try {
+      await api("/api/team/people", change);
+      $("people-done").textContent = done;
+      await loadPeople();
+      return true;
+    } catch (e) { err.textContent = e.message; err.hidden = false; return false; }
+  }
+  $("invite").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const login = $("invite-login").value.trim(); const role = $("invite-role").value;
+    if (role === "admin" && !window.confirm("Give " + login + " full administrator access, including the kill switch, budgets and inviting others?")) return;
+    const how = PROVIDERS[login.replace(/^@/, "").includes("@") ? "google" : "github"];
+    if (await changePeople({action: "invite", login, role},
+      login + " can now sign in with " + how + " at " + window.location.origin + "/login. Quadrahelm doesn't email them, so send them that link.")) {
+      $("invite-login").value = ""; $("invite-role").value = "member";
+    }
+  });
+
   async function refresh() {
     try {
       view = await api("/api/control");
@@ -378,6 +434,7 @@
       $("login").hidden = true; $("app").hidden = false;
       signedIn = true;
       render();
+      loadPeople();
     } catch (err) { /* not signed in: use the token form */ }
   })();
   setInterval(() => { if ((token || signedIn) && !$("confirm").open) refresh(); }, 10000);
