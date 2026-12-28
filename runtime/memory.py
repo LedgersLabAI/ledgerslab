@@ -41,6 +41,7 @@ LABEL = "ll-memory"
 TITLE = "Ledger's Lab collective memory"
 ENVELOPE = re.compile(r"<!-- ll-lesson-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
 MAX_TEXT = 500
+MAX_GIVEN = 5    # lessons one brief carries
 MIN_OVERLAP = 2  # meaningful words a lesson must share with the task
 CONFIRM = "+1"   # a trusted id's thumbs-up on the lesson comment validates it
 VETO = "-1"      # a trusted id's thumbs-down keeps it unverified, whatever else
@@ -219,6 +220,32 @@ class Memory:
                              "like a standing rule, which is not a lesson")
         return new
 
+    def flag(self, finding: dict) -> bool:
+        """Tell the maintainers that a lesson does harm, once per result. It
+        changes nothing: only their :-1: on the lesson withdraws it."""
+        lesson = next((x for x in self.read() if x.ref == finding["ref"]), None)
+        if finding.get("verdict") != "worse" or lesson is None or lesson.status != "validated":
+            return False
+        mark = "<!-- ll-lesson-flag " + hashlib.sha256(canonical(finding)).hexdigest()[:16] + " -->"
+        for number in self.volumes()[-MAX_VOLUMES:]:
+            for page in range(1, MAX_PAGES + 1):
+                batch = self.gh.get(f"{self.gh.base}/issues/{number}/comments?per_page=100&page={page}")
+                if any(mark in (c.get("body") or "") and (c.get("user") or {}).get("login") == self.login
+                       for c in batch):
+                    return False
+                if len(batch) < 100:
+                    break
+        back = (f"The earlier version, `{lesson.supersedes}`, is then used again if it was confirmed."
+                if lesson.supersedes else "There is no earlier version, so agents are then given none.")
+        self.gh.write("POST", f"/issues/{self.issue(create=True)}/comments", {"body": (
+            f"**A confirmed lesson did harm in tests:** `{lesson.ref}`, \"{lesson.text}\"\n\n"
+            f"Over {finding['pairs']} paired runs, {finding['accepted_with']} were accepted with it and "
+            f"{finding['accepted_without']} without it. Defects missed: {finding['missed_with']} with it, "
+            f"{finding['missed_without']} without it. {finding['unknown']} pairs had an unknown result "
+            "and were left out.\n\nTo withdraw it, a maintainer gives the lesson's own comment a :-1:. "
+            f"{back} Removing the :-1: undoes that. Until then the lesson stays in use.\n\n{mark}")})
+        return True
+
     def withdrawn(self, refs) -> list[str]:
         """Which of these lessons agents may no longer be given, read again now.
         Raises when GitHub can't say, which is never "none"."""
@@ -291,7 +318,11 @@ class Memory:
         lesson.ref = reference(payload)
         return lesson
 
-    def relevant(self, task_text: str, limit: int = 5) -> list[Lesson]:
+    def relevant(self, task_text: str, limit: int = MAX_GIVEN) -> list[Lesson]:
+        """The strongest of the validated lessons that match the task."""
+        return self.matching(task_text)[:limit]
+
+    def matching(self, task_text: str) -> list[Lesson]:
         """Validated lessons that share vocabulary with the task, strongest first.
         A lesson sharing fewer than two meaningful words with the task is never returned."""
         wanted = _words(task_text)
@@ -303,7 +334,88 @@ class Memory:
             if overlap >= MIN_OVERLAP:
                 scored.append((overlap + lesson.confidence, lesson))
         scored.sort(key=lambda pair: -pair[0])
-        return [lesson for _, lesson in scored[:limit]]
+        return [lesson for _, lesson in scored]
+
+
+def lesson_outcomes(records: list[dict]) -> dict:
+    """What happened to each lesson on one task, from its signed journal alone.
+
+    ``retrieval`` is what the newest build's record says: "supplied", "empty" (none
+    matched), "unavailable" (they could not be read) or None (an older record that
+    does not say). Each lesson that matched is one of:
+
+    - ``not supplied``: it matched, but stronger ones filled the brief;
+    - ``withdrawn``: it was withdrawn while the builder worked;
+    - ``supplied``: the builder had it, and the change is not verified yet;
+    - ``evidenced``: the builder had it, the runtime saw the build change a file the
+      lesson is about, and independent reviewers verified that change;
+    - ``not evidenced``: verified, but no file the lesson is about was changed.
+
+    Whatever a model writes about a lesson counts for nothing here. ``evidenced`` says
+    that the lesson was relevant to verified work, not that it caused it: only paired
+    runs with and without the lesson can show that (``regressions``)."""
+    from .handover import READY, Handover
+    builds = []
+    for record in records:
+        if record.get("action") == "recruit":
+            builds = []             # a fresh start: nothing built before it is used
+        elif record.get("stage") == READY and record.get("action") == "passed":
+            builds.append(record)
+
+    def named(key: str) -> set[str]:
+        return {r for b in builds for r in (b.get(key) or []) if isinstance(r, str) and REF.fullmatch(r)}
+    done = Handover(records)
+    verified = bool(done.verified_head) and done.verified_head == done.head
+    given, touched, gone = named("lesson_refs"), named("lessons_touched"), named("lessons_withdrawn")
+    states = {ref: "not supplied" for ref in named("lessons_matched") - given}
+    for ref in given:
+        states[ref] = ("withdrawn" if ref in gone else "supplied" if not verified
+                       else "evidenced" if ref in touched else "not evidenced")
+    return {"retrieval": builds[-1].get("lesson_state") if builds else None,
+            # A build whose record could not say which lessons were withdrawn meanwhile.
+            "withdrawals_unread": any(b.get("lessons_withdrawn", []) is None for b in builds),
+            "lessons": dict(sorted(states.items()))}
+
+
+MIN_PAIRS = 10  # paired runs with a known result before a lesson is judged
+
+
+def regressions(pairs: list[dict]) -> list[dict]:
+    """Judge confirmed lessons on paired held-out runs: the same task and seed, with
+    the lesson and without it. Each pair is ``{"ref", "task", "seed", "with", "without"}``
+    and each side ``{"accepted": bool, "missed": int}``, the independently checked
+    outcome and the defects that got through.
+
+    A lesson is "worse" when fewer runs were accepted with it or more defects were
+    missed, "insufficient" below MIN_PAIRS known pairs, else "no harm shown", which is
+    not proof that it helps. An unknown result is counted, never read as a pass or a
+    zero. Task names are left out of the result, because they are held out."""
+    def known(side) -> bool:
+        return (isinstance(side, dict) and type(side.get("accepted")) is bool
+                and type(side.get("missed")) is int and side["missed"] >= 0)
+    seen, grouped = set(), {}
+    for pair in pairs:
+        ref, key = str(pair.get("ref")), (pair.get("ref"), pair.get("task"), pair.get("seed"))
+        if not REF.fullmatch(ref) or not pair.get("task"):
+            raise ValueError("a paired result names no lesson or no task")
+        if key in seen:
+            raise ValueError(f"the same pair is reported twice for {ref}")
+        seen.add(key)
+        grouped.setdefault(ref, []).append(pair)
+    out = []
+    for ref, rows in sorted(grouped.items()):
+        good = [p for p in rows if known(p.get("with")) and known(p.get("without"))]
+
+        def total(side, field):
+            return sum(int(p[side][field]) for p in good)
+        found = {"ref": ref, "pairs": len(good), "unknown": len(rows) - len(good),
+                 "accepted_with": total("with", "accepted"), "accepted_without": total("without", "accepted"),
+                 "missed_with": total("with", "missed"), "missed_without": total("without", "missed")}
+        worse = (found["accepted_with"] < found["accepted_without"]
+                 or found["missed_with"] > found["missed_without"])
+        out.append({**found, "verdict": "insufficient" if len(good) < MIN_PAIRS
+                    else "worse" if worse else "no harm shown"})
+    return out
 
 
 def lessons_from_corrections(history: list[dict], *, issue: int, pr: int, title: str,

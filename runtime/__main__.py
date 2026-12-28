@@ -1099,12 +1099,12 @@ def cmd_control(args) -> int:
 
 
 def cmd_lessons(args) -> int:
-    """The team's lessons: list them with their references, or post a new wording
-    of one. Free. A new wording waits for a trusted person's thumbs-up, like any
+    """The team's lessons: list them with their references, say what became of them on
+    one task, judge them on paired results, or post a new wording of one. Free. A new wording waits for a trusted person's thumbs-up, like any
     lesson, so this command decides nothing by itself."""
     from . import elastic_cli
     from .autonomous import apply, settings
-    from .memory import Memory
+    from .memory import Memory, lesson_outcomes, regressions
 
     def switch(env):
         if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main":
@@ -1121,10 +1121,25 @@ def cmd_lessons(args) -> int:
             _emit({"recorded": new.ref, "replaces": args.ref, "next": "a trusted person confirms it "
                    "with a thumbs-up on its comment; until then the current lesson stays in use"})
             return 0
+        if args.lessons_command == "outcomes":
+            from .handover import Journal, task_digest
+            issue = ctx.gh.get(f"{ctx.gh.base}/issues/{args.issue}")
+            journal = Journal(ctx.gh, args.issue, task_digest(ctx.gh.repo, issue), ctx.login, ctx.secret,
+                              task=issue)
+            _emit({"issue": args.issue, **lesson_outcomes(journal.read())})
+            return 0
+        if args.lessons_command == "judge":
+            found = regressions(json.loads(Path(args.results).read_text()))
+            if args.flag:
+                elastic_cli._check_stop(ctx)
+                for item in found:
+                    item["flagged"] = memory.flag(dict(item))
+            _emit({"lessons": found})
+            return 0
         _emit({"lessons": [{"ref": x.ref, "status": x.status, "replaces": x.supersedes or None,
                             "issue": x.evidence.get("issue"), "text": x.text} for x in memory.read()]})
         return 0
-    except (AppAuthError, ProviderError, ValueError, KeyError, RuntimeError) as exc:
+    except (AppAuthError, ProviderError, ValueError, KeyError, RuntimeError, OSError) as exc:
         _emit({"error": str(exc)})
         return 2
 
@@ -1917,12 +1932,17 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa)
-    s = sub.add_parser("lessons", help="free: list the team's lessons, or propose a new wording of one")
+    s = sub.add_parser("lessons", help="free: list, judge or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")
     x = lsub.add_parser("replace", help="post a new wording; it takes over once a trusted person confirms it")
     x.add_argument("--ref", required=True, help="the lesson to replace, for example L-0123456789ab")
     x.add_argument("--text", required=True)
+    x = lsub.add_parser("outcomes", help="what became of each lesson on one task, from its signed journal")
+    x.add_argument("--issue", type=int, required=True)
+    x = lsub.add_parser("judge", help="judge lessons on paired runs with and without them")
+    x.add_argument("--results", required=True, help="a JSON list of paired results")
+    x.add_argument("--flag", action="store_true", help="tell the maintainers about each that did harm")
     s.set_defaults(fn=cmd_lessons)
     sub.add_parser("preflight", help="free, read-only: checks every setting the paid paths "
                    "need and lists everything missing in one go").set_defaults(fn=cmd_preflight)

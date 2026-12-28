@@ -518,3 +518,27 @@ sent, and QA reads them again for every request. If they can't be read, none are
 given. The build's signed record names the exact versions the builder was given
 (`lesson_refs`) and any that were withdrawn while it worked
 (`lessons_withdrawn`; `null` means that this could not be read).
+
+### What a lesson did
+
+The build's signed record also says whether lessons could be read
+(`lesson_state`: `supplied`, `empty` or `unavailable`), which ones matched, and
+which name a file the build changed. `python -m runtime lessons outcomes
+--issue N` turns a task's journal into one state per lesson:
+
+| State | Meaning |
+| --- | --- |
+| `not supplied` | It matched, but stronger lessons filled the brief |
+| `withdrawn` | It was withdrawn while the builder worked |
+| `supplied` | The builder had it. The change is not verified yet |
+| `evidenced` | The builder had it, changed a file the lesson is about, and independent reviewers verified the change |
+| `not evidenced` | The change was verified, but touched no file the lesson is about |
+
+Nothing a model says about a lesson counts. `evidenced` shows that a lesson was
+relevant to verified work, not that it caused it. Only paired runs, the same
+held-out task with and without the lesson, can show that. `python -m runtime
+lessons judge --results FILE` judges those: at least 10 pairs with a known
+result, and a lesson is `worse` when fewer runs were accepted with it or more
+defects were missed. `--flag` then tells the maintainers on the memory issue,
+naming the earlier version. A person decides: a :-1: withdraws the lesson, and
+removing it undoes that. No lesson is withdrawn or promoted by itself.

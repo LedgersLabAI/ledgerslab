@@ -164,7 +164,10 @@ def test_the_signed_record_names_versions_and_what_was_withdrawn_meanwhile(hub, 
     runner, write = _runner(hub, tmp_path)
     write()
     ref = hub.first.ref
-    assert runner._lesson_record() == {"lessons": ["#7"], "lesson_refs": [ref], "lessons_withdrawn": []}
+    assert runner._lesson_record(["export.py"]) == {
+        "lesson_state": "supplied", "lessons": ["#7"], "lesson_refs": [ref], "lessons_matched": [ref],
+        "lessons_touched": [ref], "lessons_withdrawn": []}
+    assert runner._lesson_record(["other.py"])["lessons_touched"] == []
     hub.react(ref, "-1")
     assert runner._lesson_record()["lessons_withdrawn"] == [ref]
     hub.down = True
@@ -175,6 +178,7 @@ def test_no_lesson_is_given_when_its_confirmation_cannot_be_read(hub, tmp_path):
     runner, write = _runner(hub, tmp_path)
     hub.down = True
     assert "half up" not in write() and getattr(runner, "lessons_used", None) is None
+    assert runner._lesson_record() == {"lesson_state": "unavailable"}      # said, not left to be guessed
 
 
 def test_a_withdrawal_in_one_repository_says_nothing_about_another(hub):
