@@ -351,10 +351,10 @@
   async function loadPeople() {
     let data;
     try { data = await api("/api/team/people"); } catch (e) {
-      if (e.status !== 404 || !signedIn) return;
+      if (e.status !== 404 || !signedIn) return false;
       $("people-block").hidden = false; $("people-panel").hidden = true;
       $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
-      return;
+      return false;
     }
     signin = data.signin;
     $("people-block").hidden = false; $("people-panel").hidden = false;
@@ -365,28 +365,32 @@
     if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
     for (const p of data.people) {
       const tr = el("tr");
-      cell(tr, p.login);
+      const name = p.login.toLowerCase() === p.invited_as.toLowerCase() ? p.login : p.login + " (invited as " + p.invited_as + ")";
+      cell(tr, name);
       cell(tr, PROVIDERS[p.via]);
       cell(tr, p.role === "admin" ? "Administrator" : "Member");
       cell(tr, pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
       cell(tr, when(p.last_seen));
       if (p.status === "removed") { cell(tr, ""); body.append(tr); continue; }
-      const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + p.login);
+      const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + name);
       b.addEventListener("click", () => {
-        if (window.confirm("Remove " + p.login + "? They are signed out straight away and can't sign in again unless you invite them.")) {
-          changePeople({action: "remove", id: p.id}, p.login + " no longer has access.",
-            "That invitation had already changed, so nobody's access was changed just now. The list is up to date again: check " + p.login + " there.");
+        if (window.confirm("Remove " + name + "? They are signed out straight away and can't sign in again unless you invite them.")) {
+          changePeople({action: "remove", id: p.id}, name + " no longer has access.",
+            "That invitation had already changed, so nobody's access was changed just now. Check " + name + " in the list.");
         }
       });
       cell(tr, b);
       body.append(tr);
     }
+    return true;
   }
   async function changePeople(change, done, unchanged) {
     const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
     try {
       const result = await api("/api/team/people", change);
-      if (result.removed === false) { await loadPeople(); throw new Error(unchanged); }
+      if (result.removed === false) {
+        throw new Error(unchanged + (await loadPeople() ? " It is up to date again." : " It could not be refreshed: reload the page first."));
+      }
       $("people-done").textContent = done;
       await loadPeople();
       return true;
@@ -398,7 +402,7 @@
     if (role === "admin" && !window.confirm("Give " + login + " full administrator access, including the kill switch, budgets and inviting others?")) return;
     const how = PROVIDERS[login.replace(/^@/, "").includes("@") ? "google" : "github"];
     if (await changePeople({action: "invite", login, role},
-      login + " can now sign in with " + how + " at " + window.location.origin + "/login. Quadrahelm doesn't email them, so send them that link.")) {
+      login + " can now sign in with " + how + " at " + window.location.origin + "/login." + (how === "Google" ? " It must be a Gmail or Google Workspace address: Google can't confirm who owns any other." : "") + " Quadrahelm doesn't email them, so send them that link.")) {
       $("invite-login").value = ""; $("invite-role").value = "member";
     }
   });

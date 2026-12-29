@@ -552,6 +552,7 @@ def test_an_invites_database_made_before_google_keeps_working(tmp_path):
     ids = [p["id"] for p in Invites(path).people()]
     invites = Invites(path)  # opening it again changes nothing
     assert [p["id"] for p in invites.people()] == ids and len(set(ids)) == 2 and all(ids)
+    assert [p["invited_as"] for p in invites.people()] == ["kim", "sam"]
     assert invites.role_of(1) == "member"
     assert _remove(invites, "kim", "aj") and invites.role_of(2) is None and invites.role_of(1) == "member"
     invites.invite("priya@example.com", "member", "aj")
@@ -730,3 +731,71 @@ def test_a_new_invite_does_not_show_the_last_holders_sign_in(tmp_path):
     _remove(invites, "priya@example.com", "aj")
     invites.invite("priya@example.com", "member", "aj")
     assert [(p["status"], p["last_seen"]) for p in invites.people()] == [("invited", None)]
+
+
+def test_two_servers_cannot_both_claim_one_invitation(tmp_path):
+    """QA #337 (R3-F1): two processes sharing the database, at the same moment."""
+    path = str(tmp_path / "t.db")
+    servers = [Invites(path) for _ in range(4)]
+    for n in range(15):
+        name = f"p{n}@example.com"
+        servers[0].invite(name, "member", "aj")
+        gate, got = threading.Barrier(4), [None] * 4
+
+        def claim(i):
+            gate.wait()
+            got[i] = servers[i].admit(f"{n}-{i}", name, "google")
+        threads = [threading.Thread(target=claim, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        winners = [i for i in range(4) if got[i]]
+        assert len(winners) == 1
+        assert [i for i in range(4) if servers[0].role_of(f"{n}-{i}", "google")] == winners
+
+
+def test_a_claim_reads_the_invitation_under_the_write_lock(tmp_path):
+    """QA #337 (R3-F1), without relying on timing: while another connection
+    holds the write lock, a claim waits, then sees what that one wrote."""
+    path = str(tmp_path / "t.db")
+    invites = Invites(path)
+    invites.invite("priya@example.com", "member", "aj")
+    other = sqlite3.connect(path, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    got = []
+    claim = threading.Thread(target=lambda: got.append(invites.admit("99", "priya@example.com", "google")))
+    claim.start()
+    claim.join(0.3)
+    assert claim.is_alive()
+    other.execute("UPDATE invites SET google_sub='77'")
+    other.commit()
+    claim.join(10)
+    assert got == [None] and invites.role_of("77", "google") == "member"
+
+
+@pytest.mark.parametrize("provider, first, second", [
+    ("google", "a@example.com", "b@example.com"), ("github", "sam-a", "sam-b")])
+def test_the_list_tells_two_people_with_one_name_apart(tmp_path, provider, first, second):
+    """QA #337 (R3-F2): the last holder of a name still shows it while its new
+    holder does too, until the last holder signs in again."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite(first, "member", "aj")
+    invites.invite(second, "member", "aj")
+    invites.admit("1", first, provider)
+    invites.admit("2", second, provider)
+    invites.admit("1", second, provider)  # 2 gave the name up, and 1 has it now
+    assert {(p["login"], p["invited_as"]) for p in invites.people()} == {(second, first), (second, second)}
+
+
+def test_a_gmail_spelling_of_someones_current_address_is_not_a_second_invite(tmp_path):
+    """QA #337 (R3-F3)."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam@example.com", "member", "aj")
+    invites.admit("5", "sam@example.com", "google")
+    invites.admit("5", "samdev@gmail.com", "google")
+    for name in ("sam.dev+x@googlemail.com", "samdev@gmail.com", "sam@example.com"):
+        with pytest.raises(TeamError, match="samdev@gmail.com already has access"):
+            invites.invite(name, "admin", "aj")
+    assert len(invites.people()) == 1
+

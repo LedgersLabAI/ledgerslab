@@ -30,6 +30,7 @@ provider's client ID and secret are set: ``LEDGERSLAB_GITHUB_CLIENT_ID`` and
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import hmac
 import json
@@ -118,7 +119,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS invites (
   login_key TEXT PRIMARY KEY, login TEXT NOT NULL, github_id INTEGER, role TEXT NOT NULL,
   active INTEGER NOT NULL, invited_by TEXT NOT NULL, invited_at REAL NOT NULL,
-  last_seen REAL, removed_at REAL, google_sub TEXT, invite_id TEXT
+  last_seen REAL, removed_at REAL, google_sub TEXT, invite_id TEXT, invited_as TEXT
 );
 CREATE TABLE IF NOT EXISTS invite_history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, action TEXT NOT NULL,
@@ -144,11 +145,14 @@ class Invites:
         self._lock = threading.Lock()
         with self._db() as db:
             db.executescript(SCHEMA)
+            db.execute("BEGIN IMMEDIATE")
             columns = {row[1] for row in db.execute("PRAGMA table_info(invites)")}
-            for column in ("google_sub", "invite_id"):  # a database made before #336 has neither
+            for column in ("google_sub", "invite_id", "invited_as"):  # missing before #336
                 if column not in columns:
                     db.execute(f"ALTER TABLE invites ADD COLUMN {column} TEXT")
             db.execute("UPDATE invites SET invite_id=lower(hex(randomblob(16))) WHERE invite_id IS NULL")
+            db.execute("UPDATE invites SET invited_as=CASE WHEN lower(login)=login_key THEN login ELSE login_key END"
+                       " WHERE invited_as IS NULL")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_row_per_id ON invites(invite_id)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_active_per_google_account"
                        " ON invites(google_sub) WHERE active=1 AND google_sub IS NOT NULL")
@@ -158,6 +162,14 @@ class Invites:
         db.row_factory = sqlite3.Row
         return db
 
+    @contextlib.contextmanager
+    def _write(self):
+        """One write at a time, also across processes sharing the database:
+        the write lock is taken before anything is read."""
+        with self._lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
     def invite(self, login, role: str, actor: str) -> dict:
         """Every invitation gets its own random id, also when the same name is
         invited again. Removing people and checking sessions both go by it."""
@@ -165,21 +177,20 @@ class Invites:
         if role not in ROLES:
             raise TeamError("role must be member or admin")
         now, key = self.clock(), invite_key(login)
-        with self._lock, self._db() as db:
+        with self._write() as db:
             # Once someone has signed in, the invite is theirs, whoever holds
             # the name now: changing it takes an explicit removal first.
-            taken = db.execute("SELECT login FROM invites WHERE active=1 AND (login_key=? OR lower(login)=?)"
-                               " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)",
-                               (key, login.lower())).fetchone()
-            if taken:
-                raise TeamError(f"{taken['login']} already has access: remove them first, then invite again")
+            for row in db.execute("SELECT login, login_key FROM invites WHERE active=1"
+                                  " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)"):
+                if key in (row["login_key"], invite_key(row["login"])):
+                    raise TeamError(f"{row['login']} already has access: remove them first, then invite again")
             db.execute(
-                "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id)"
-                " VALUES (?,?,NULL,?,1,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
+                "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id,invited_as)"
+                " VALUES (?,?,NULL,?,1,?,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
                 " role=excluded.role, active=1, invited_by=excluded.invited_by,"
                 " invited_at=excluded.invited_at, removed_at=NULL, github_id=NULL, google_sub=NULL,"
-                " last_seen=NULL, invite_id=excluded.invite_id",
-                (key, login, role, actor[:80], now, secrets.token_hex(16)))
+                " last_seen=NULL, invite_id=excluded.invite_id, invited_as=excluded.invited_as",
+                (key, login, role, actor[:80], now, secrets.token_hex(16), login))
             db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,?,?)",
                        (now, "invite", login, role, actor[:80]))
         return {"login": login, "role": role}
@@ -190,7 +201,7 @@ class Invites:
         if not isinstance(invite_id, str) or not invite_id:
             raise TeamError("say which invitation to remove, by its id")
         now = self.clock()
-        with self._lock, self._db() as db:
+        with self._write() as db:
             row = db.execute("SELECT login FROM invites WHERE active=1 AND invite_id=?", (invite_id,)).fetchone()
             if row is None:
                 return False
@@ -208,12 +219,10 @@ class Invites:
         pass it to whoever takes the old login. One person keeps one active
         invite: any older one for the same account id is retired."""
         column = ID_COLUMN[provider]
-        key, name = invite_key(str(login)), str(login).lower()
-        now = self.clock()
-        with self._lock, self._db() as db:
-            row = db.execute("SELECT * FROM invites WHERE active=1 AND (login_key=? OR lower(login)=?)"
-                             f" AND ({column} IS NULL OR {column}=?) ORDER BY {column} IS NULL LIMIT 1",
-                             (key, name, account_id)).fetchone()
+        key, now = invite_key(str(login)), self.clock()
+        with self._write() as db:
+            row = db.execute("SELECT * FROM invites WHERE active=1 AND login_key=?"
+                             f" AND ({column} IS NULL OR {column}=?)", (key, account_id)).fetchone()
             if row is None:
                 row = db.execute(f"SELECT * FROM invites WHERE active=1 AND {column}=?",
                                  (account_id,)).fetchone()
@@ -226,9 +235,9 @@ class Invites:
                            (now, "replaced", old["login"], "sign-in"))
             db.execute(f"UPDATE invites SET active=0, removed_at=? WHERE active=1 AND {column}=? AND login_key<>?",
                        (now, account_id, row["login_key"]))
-            # Show the account's current name, so an administrator can remove it by that name.
-            db.execute(f"UPDATE invites SET {column}=?, login=?, last_seen=? WHERE login_key=?",
-                       (account_id, str(login), now, row["login_key"]))
+            # The list shows the account's current name beside the one it was invited as.
+            db.execute(f"UPDATE invites SET {column}=?, login=?, last_seen=? WHERE invite_id=?",
+                       (account_id, str(login), now, row["invite_id"]))
             return row["role"], row["invite_id"]
 
     def access(self, account_id, provider: str = "github") -> tuple[str, str] | None:
@@ -246,10 +255,10 @@ class Invites:
 
     def people(self) -> list[dict]:
         with self._db() as db:
-            rows = db.execute("SELECT invite_id, login, role, active, invited_by, invited_at, last_seen, removed_at,"
+            rows = db.execute("SELECT invite_id, invited_as, login, role, active, invited_by, invited_at, last_seen, removed_at,"
                               " (github_id IS NOT NULL OR google_sub IS NOT NULL) AS signed_in_once FROM invites ORDER BY active DESC,"
                               " login_key").fetchall()
-        return [{"id": r["invite_id"], "login": r["login"], "role": r["role"],
+        return [{"id": r["invite_id"], "login": r["login"], "invited_as": r["invited_as"], "role": r["role"],
                  "via": "google" if "@" in r["login"] else "github", "status": (
             "removed" if not r["active"] else "active" if r["signed_in_once"] else "invited"),
             "invited_by": r["invited_by"], "invited_at": r["invited_at"], "last_seen": r["last_seen"],
