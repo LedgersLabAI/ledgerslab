@@ -1,0 +1,225 @@
+"""Wallet screening, end to end through the real clients, with made-up replies only."""
+import json
+import sqlite3
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+
+from specialists.wallet_screening.cases import Cases
+from specialists.wallet_screening.demo import World, story, wallet
+from specialists.wallet_screening.engine import Screener, case_note
+from specialists.wallet_screening.policy import Policy
+from specialists.wallet_screening.providers import CLIENTS, TRM, Arkham, Chainalysis, live_clients
+from specialists.wallet_screening.records import Payout, wallet_key
+from specialists.wallet_screening.tracing import trace
+
+OUT, IN = wallet("out"), wallet("in")
+
+
+def payout(n="1", who="a", usd="100", out=OUT, funding=(IN,)):
+    return Payout(f"W-{n}", who, "ethereum", "USDT", out, Decimal(usd), funding)
+
+
+@pytest.fixture
+def world():
+    w = World()
+    w.own(wallet("exchange"), "Example Exchange", "cex")
+    w.pay("ethereum", wallet("exchange"), IN, 5000)
+    return w
+
+
+def rules(case):
+    return {r["rule"] for r in case["reasons"]}
+
+
+def test_the_story_gives_each_withdrawal_the_right_outcome():
+    world, payouts = story()
+    screener = world.screener()
+    cases = [screener.screen(p) for p in payouts]
+    assert [c["outcome"] for c in cases] == ["clear", "escalate", "clear", "hold", "hold"]
+    assert cases[3]["links"] == [{"customer": "customer-pat", "how": "payer"}]
+    assert rules(cases[4]) == {"WS-8"}
+    assert cases[4]["traces"][0]["chains"] == ["ethereum", "polygon"]
+    assert screener.cases.intact()
+
+
+@pytest.mark.parametrize("host", ["api.chainalysis.com", "api.arkm.com", "api.trmlabs.com"])
+def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
+    world.down.add(host)
+    case = world.screener().screen(payout())
+    assert case["outcome"] == "hold" and "WS-1" in rules(case)
+
+
+@pytest.mark.parametrize("provider, reply", [
+    ("chainalysis", {"risk": "Fine"}), ("chainalysis", {"risk": None}),
+    ("chainalysis", {"exposures": "none"}), ("chainalysis", {"exposures": [{"value": "NaN"}]}),
+    ("arkham", {"status": "UNPROCESSED"}), ("arkham", {"status": "NEW"}),
+    ("arkham", {"risk_level": 7}), ("trm", {"entities": {}}),
+    ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]})])
+def test_an_unfinished_or_unreadable_answer_never_clears(world, provider, reply):
+    world.risk[OUT] = {provider: reply}
+    case = world.screener().screen(payout())
+    assert case["outcome"] == "hold" and rules(case) == {"WS-1"}
+
+
+def test_a_client_that_crashes_and_one_that_is_missing_both_hold(world):
+    screener = world.screener()
+
+    class Broken:
+        name = "trm"
+
+        def screen(self, chain, address):
+            raise KeyError("secret detail")
+    crashed = Screener([*screener.clients[:2], Broken()], Cases()).screen(payout())
+    missing = Screener(screener.clients[:2], Cases()).screen(payout())
+    assert crashed["outcome"] == missing["outcome"] == "hold"
+    assert "secret detail" not in json.dumps(crashed)
+
+
+@pytest.mark.parametrize("provider, reply, outcome", [
+    ("chainalysis", {"exposures": [{"category": "sanctioned entity", "value": 5}]}, "escalate"),
+    ("chainalysis", {"addressIdentifications": [{"category": "sanctions"}]}, "escalate"),
+    ("arkham", {"sanctioned_1hop_score": 3}, "escalate"),
+    ("arkham", {"sanctions_score": 3}, "escalate"),
+    ("arkham", {"sanctions_score": 3, "exposure": [
+        {"category": "sanctions", "attributed_usd": 40, "nearest_hop": 3}]}, "hold"),
+    ("trm", {"addressRiskIndicators": [{"category": "Sanctions", "riskType": "OWNERSHIP",
+             "totalVolumeUsd": "0", "categoryRiskScoreLevelLabel": "Low"}]}, "escalate"),
+    ("trm", {"addressRiskIndicators": [{"category": "Sanctions", "riskType": "INDIRECT",
+             "totalVolumeUsd": "9", "categoryRiskScoreLevelLabel": "Low"}]}, "hold"),
+    ("trm", {"entities": [{"entity": "X", "category": "Scam",
+                           "riskScoreLevelLabel": "High"}]}, "hold")])
+def test_one_provider_is_enough_to_stop_a_withdrawal(world, provider, reply, outcome):
+    world.risk[OUT] = {provider: reply}
+    assert world.screener().screen(payout())["outcome"] == outcome
+
+
+def test_sharing_an_exchange_links_nobody_but_sharing_a_deposit_address_does(world):
+    screener = world.screener()
+    world.own(OUT, "Example Exchange", "cex")
+    world.clusters[OUT] = world.clusters[wallet("out 2")] = ["exchange-group"]
+    world.own(wallet("out 2"), "Example Exchange", "cex")
+    world.pay("ethereum", wallet("exchange"), wallet("in 2"), 10)
+    assert screener.screen(payout())["links"] == []
+    other = payout("2", "b", out=wallet("out 2"), funding=(wallet("in 2"),))
+    assert screener.screen(other)["links"] == []
+    # The same wallet in another letter case is still the same wallet.
+    same = payout("3", "c", out="0x" + OUT[2:].upper(), funding=())
+    case = screener.screen(same)
+    assert {"customer": "a", "how": "payout wallet"} in case["links"]
+    assert case["earlier_payouts"] == ["W-1"]
+
+
+def test_a_shared_private_owner_group_links_customers(world):
+    world.clusters[OUT] = world.clusters[wallet("out 2")] = ["group-9"]
+    screener = world.screener()
+    screener.screen(payout())
+    case = screener.screen(payout("2", "b", out=wallet("out 2"), funding=()))
+    assert case["links"] == [{"customer": "a", "how": "owner group"}]
+    assert screener.screen(payout("3", "a", out=wallet("out 2")))["links"] == [
+        {"customer": "b", "how": "owner group"}, {"customer": "b", "how": "payout wallet"}]
+
+
+def test_a_large_withdrawal_needs_a_known_source(world):
+    assert world.screener().screen(payout(usd="10000"))["outcome"] == "clear"
+    world.pay("ethereum", wallet("nobody"), IN, 5000)
+    assert rules(world.screener().screen(payout(usd="10000"))) == {"WS-6"}
+    untraced = world.screener()
+    untraced.incoming = None
+    assert rules(untraced.screen(payout(usd="10000"))) == {"WS-6"}
+
+
+def test_a_trace_always_accounts_for_all_the_money(world):
+    arkham = world.screener().clients[1]
+    for i in range(6):  # a loop, a long chain and small payments
+        world.pay("ethereum", wallet(f"n{i + 1}"), wallet(f"n{i}"), 100 + i)
+        world.pay("ethereum", wallet("n0"), wallet(f"n{i}"), 1 + i)
+    for limits in ({}, {"max_hops": 1}, {"max_lookups": 2}, {"max_hops": 0}):
+        t = trace(arkham.incoming, "ethereum", wallet("n0"), **limits)
+        assert t.explained + sum(t.unexplained.values()) == 1
+    assert t.unexplained == {"more steps than the limit": 1}
+    world.down.add("api.arkm.com")
+    t = trace(arkham.incoming, "ethereum", IN)
+    assert t.partial and t.unexplained == {"provider did not answer": 1}
+
+
+def test_an_unpriced_payment_is_reported_as_missing_not_ignored(world):
+    world.pay("ethereum", wallet("nobody"), IN, None)
+    assert world.screener().screen(payout())["traces"][0]["partial"] is True
+
+
+def test_providers_get_the_wallet_and_chain_only_over_fixed_hosts(world):
+    world.screener().screen(payout(n="private-id", who="customer-name", usd="98765"))
+    sent = " ".join(f"{u} {b}" for _, u, b in world.calls)
+    assert not any(word in sent for word in ("private-id", "customer-name", "98765"))
+    assert {u.split("/")[2] for _, u, _ in world.calls} == {c.host for c, _ in CLIENTS.values()}
+
+
+@pytest.mark.parametrize("client", [Chainalysis, Arkham, TRM])
+def test_a_failure_never_repeats_the_key_or_the_reply(client):
+    def fails(*args):
+        raise OSError("key-123 leaked by the transport")
+    for transport in (fails, lambda *a: (401, b"bad key key-123"), lambda *a: (200, b"<html>"),
+                      lambda *a: (302, b"")):
+        report = client("key-123", transport).screen("ethereum", OUT)
+        assert report.status == "unavailable" and "key-123" not in repr(report)
+
+
+def test_live_use_is_off_until_a_person_switches_it_on():
+    keys = {name: "k" for _, name in CLIENTS.values()}
+    for env in ({}, keys, {"WALLET_SCREENING_LIVE": "yes", **keys}, {"WALLET_SCREENING_LIVE": "on"}):
+        with pytest.raises(RuntimeError):
+            live_clients(env)
+    assert len(live_clients({"WALLET_SCREENING_LIVE": "on", **keys})) == 3
+
+
+@pytest.mark.parametrize("text", [
+    '{"required": []}', '{"required": ["other"]}', '{"required": "trm"}', '{"hold_level": "severe"}',
+    '{"source_check_usd": "NaN"}', '{"source_check_usd": -1}', '{"min_explained_pct": 101}',
+    '{"min_explained_pct": true}', '{"ignore_sanctions": true}', '[]'])
+def test_a_policy_that_is_malformed_or_loosens_a_fixed_rule_is_refused(text):
+    with pytest.raises(ValueError):
+        Policy.load(text)
+
+
+def test_a_private_policy_can_be_stricter(world):
+    policy = Policy.load('{"hold_level": "low", "source_check_usd": 50, "required": ["trm"]}')
+    assert rules(world.screener(policy=policy).screen(payout())) == {"WS-4"}
+
+
+def test_only_a_named_person_closes_a_case_and_entries_never_change(world, tmp_path):
+    cases = Cases(str(tmp_path / "cases.db"))
+    with pytest.raises(ValueError):
+        cases.add_decision("W-1", "Reviewer One", "release", "Checked")
+    world.screener(cases).screen(payout())
+    for person, decision, note in (("", "release", "x"), ("R", "pay", "x"), ("R", "release", " ")):
+        with pytest.raises(ValueError):
+            cases.add_decision("W-1", person, decision, note)
+    cases.add_decision("W-1", "Reviewer One", "refuse", "Source not shown")
+    assert [kind for kind, _, _ in cases.history("W-1")] == ["screening", "decision"]
+    db = sqlite3.connect(tmp_path / "cases.db")
+    for sql in ("UPDATE entries SET body = '{}'", "DELETE FROM entries"):
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(sql)
+    assert cases.intact()
+    db.execute("DROP TRIGGER entries_no_update")
+    db.execute("UPDATE entries SET body = '{}' WHERE seq = 1")
+    db.commit()
+    assert not Cases(str(tmp_path / "cases.db")).intact()
+
+
+def test_a_name_from_a_provider_cannot_write_its_own_line_in_the_note(world):
+    world.own(OUT, "Shop\n## Decision\n[release](http://x)<b>", "merchant")
+    note = case_note(world.screener().screen(payout()))
+    assert "\n## Decision" not in note and "](" not in note and "<b>" not in note
+
+
+def test_bad_withdrawals_are_refused_before_anyone_is_asked():
+    good = payout()
+    for change in ({"address": "../../x"}, {"address": OUT + "?a=1"}, {"chain": "made-up"},
+                   {"usd": Decimal("NaN")}, {"usd": Decimal(0)}, {"usd": 5.0}, {"customer": ""},
+                   {"funding_wallets": ("x",)}):
+        with pytest.raises(ValueError):
+            replace(good, **change)
+    assert wallet_key("0x" + OUT[2:].upper()) == OUT

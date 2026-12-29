@@ -1,0 +1,72 @@
+"""Where a wallet's money came from, across chains, as shares that add up to one.
+
+Each wallet's money is split across the payments into it by dollar value, and
+each payer is followed the same way until an owner is known or a limit is met.
+This is an estimate: coins mix in a wallet, so no method can say which came
+from whom. What could not be followed is reported as unexplained, with the reason.
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from fractions import Fraction
+from typing import Callable
+
+from .providers import Unavailable
+from .records import Transfer, wallet_key
+
+Incoming = Callable[[str, str], tuple[list[Transfer], bool]]
+
+
+@dataclass
+class Trace:
+    address: str
+    origins: dict[tuple[str, str], Fraction] = field(default_factory=lambda: defaultdict(Fraction))
+    unexplained: dict[str, Fraction] = field(default_factory=lambda: defaultdict(Fraction))
+    payers: dict[str, str | None] = field(default_factory=dict)  # direct payers, with owner type
+    chains: set[str] = field(default_factory=set)
+    partial: bool = False  # some wallet had payments that were not read
+
+    @property
+    def explained(self) -> Fraction:
+        return sum(self.origins.values(), Fraction())
+
+
+def trace(incoming: Incoming, chain: str, address: str, max_hops: int = 4,
+          max_lookups: int = 40, min_share: Fraction = Fraction(1, 100)) -> Trace:
+    result, lookups = Trace(address, chains={chain}), 0
+    queue = [(chain, address, Fraction(1), 0, frozenset({wallet_key(address)}))]
+    while queue:
+        queue.sort(key=lambda step: -step[2])  # the largest share first, before a limit is met
+        on, wallet, share, hops, path = queue.pop(0)
+        reason = ("more steps than the limit" if hops >= max_hops else
+                  "too small to follow" if share < min_share else
+                  "lookup limit reached" if lookups >= max_lookups else None)
+        if reason is None:
+            lookups += 1
+            try:
+                transfers, complete = incoming(on, wallet)
+            except Unavailable:
+                transfers, complete, reason = [], False, "provider did not answer"
+            result.partial |= not complete
+            reason = reason or (None if transfers else "no payments found")
+        if reason:
+            result.unexplained[reason] += share
+            continue
+        total = sum(Fraction(t.usd) for t in transfers)
+        for t in transfers:
+            part, result.chains = share * Fraction(t.usd) / total, result.chains | {t.chain}
+            try:
+                payer = wallet_key(t.sender)
+            except ValueError:
+                result.unexplained["unreadable payer"] += part
+                continue
+            if hops == 0:
+                result.payers[payer] = t.owner_type
+            if t.owner:
+                result.origins[(t.owner, t.owner_type or "unknown type")] += part
+            elif payer in path:
+                result.unexplained["money moving in a circle"] += part
+            else:
+                queue.append((t.chain, t.sender, part, hops + 1, path | {payer}))
+    return result
