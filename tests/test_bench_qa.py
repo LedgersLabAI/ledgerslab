@@ -1,5 +1,6 @@
 """The review cases judged by Quadrahelm QA's own reviewer. No paid call."""
 import json
+import subprocess
 
 import pytest
 
@@ -91,6 +92,27 @@ def test_a_review_the_cap_refused_is_never_scored(cases):
     report = bench.run_qa_suite(cases, [Model(lambda _: next(answers))])
     assert report["completed"] == report["review_models"]["openai/fake"]["cases"] == 1
     assert report["refused"]["case"] == cases[1].id
+
+
+def test_the_callers_git_settings_never_change_what_qa_reads(cases, tmp_path, monkeypatch):
+    task = {t.id: t for t in bench.frozen_tasks("public")}[cases[0].task]
+    clean = bench.qa_material(cases[0], task)
+    other = tmp_path / "other"
+    other.mkdir()
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert bench.qa_material(cases[0], task) == clean and clean["names"]
+
+
+def test_a_paid_run_without_a_results_file_is_refused_before_any_call(monkeypatch, tmp_path, capsys):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "pilot_providers", lambda *a, **k: pytest.fail("a provider was built"))
+    assert main(["bench", "run", "--suite", "qa", "--paid", "--max-usd", "1"]) == 2
+    assert "--out" in capsys.readouterr().out
+    assert main(["bench", "run", "--suite", "qa", "--paid", "--max-usd", "1",
+                 "--out", str(tmp_path / "missing" / "qa.json")]) == 2
+    assert "cannot write" in capsys.readouterr().out
 
 
 def test_the_command_needs_paid_and_a_sane_repeat_count(capsys):

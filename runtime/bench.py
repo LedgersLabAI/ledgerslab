@@ -320,11 +320,12 @@ def public_reviews(only: list[str] | None = None) -> list[ReviewCase]:
     return load_reviews(REVIEW_DIR, only or names)
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=120,
-                   env={"GIT_AUTHOR_NAME": "bench", "GIT_AUTHOR_EMAIL": "bench@example.invalid",
-                        "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@example.invalid",
-                        "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)})
+def _git(cwd: Path, *args: str) -> str:
+    """Git in a benchmark checkout, with none of the caller's Git settings."""
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=120,
+                          env={"GIT_AUTHOR_NAME": "bench", "GIT_AUTHOR_EMAIL": "bench@example.invalid",
+                               "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@example.invalid",
+                               "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)}).stdout
 
 
 def _known_usd(value) -> float | None:
@@ -460,8 +461,7 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
         copy_tree(case.root / "files", repo)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "change under review")
-        diff = subprocess.run(["git", "diff", "HEAD~1", "HEAD"], cwd=repo, capture_output=True,
-                              text=True, timeout=60).stdout
+        diff = _git(repo, "diff", "HEAD~1", "HEAD")
         ws = Workspace(repo)
         ws.test_image = test_image
         meter = Meter(provider)
@@ -501,11 +501,8 @@ def qa_material(case: ReviewCase, task: BenchTask, rules: str = "") -> dict:
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "change under review")
 
-        def git(*args):
-            return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True,
-                                  timeout=60, check=True).stdout
-        names = git("diff", "--name-only", "HEAD~1", "HEAD").split("\n")[:-1]
-        diff = "\n\n".join(f"--- {n}\n{git('diff', 'HEAD~1', 'HEAD', '--', n)}" for n in names)
+        names = _git(repo, "diff", "--name-only", "HEAD~1", "HEAD").split("\n")[:-1]
+        diff = "\n\n".join(f"--- {n}\n{_git(repo, 'diff', 'HEAD~1', 'HEAD', '--', n)}" for n in names)
         context = "\n\n".join(f"=== {n} at the head ===\n{(repo / n).read_text()}"
                               for n in names if (repo / n).is_file())
         return {"names": names, "diff": diff, "context": context, "binary": [], "rules": rules,

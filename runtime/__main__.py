@@ -1556,6 +1556,15 @@ def cmd_bench(args) -> int:
         _emit({"error": "a benchmark run calls paid models: pass --paid and --max-usd",
                "tasks": [t.id for t in tasks], "reviews": [c.id for c in reviews]})
         return 2
+    if args.suite == "qa" and not args.out:
+        _emit({"error": "--suite qa needs --out: a person judges its findings, and only that file has them"})
+        return 2
+    if args.out:
+        try:
+            Path(args.out).open("a").close()     # before anything is paid for
+        except OSError as exc:
+            _emit({"error": f"cannot write --out: {type(exc).__name__}"})
+            return 2
     from .budget import Budget, BudgetPolicy
     from .pilot_spend import pilot_providers
     from .providers import ProviderError
