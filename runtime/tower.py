@@ -785,7 +785,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(200, {"ok": True})
             if not self._gate(parsed.path):
                 return None
-            if parsed.path == "/" and hosting is not None and self._member():
+            if parsed.path == "/" and hosting is not None and not self._signed_in():
+                # Anyone who isn't an administrator right now, also someone
+                # removed since the check above, gets the members' page.
                 return self._reply(200, "text/html; charset=utf-8", (ASSETS / "team.html").read_bytes())
             if parsed.path.startswith("/api/team/"):
                 return self._team_api("GET", parsed.path)
@@ -988,6 +990,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             try:
                 self.wfile.write(b"retry: 3000\n\n")
                 while time.monotonic() < deadline:
+                    if hosting is not None and not self._signed_in():
+                        break  # signed out or removed since the stream opened
                     batch = jarvis.events.after(last, 200)
                     for event in batch:
                         last = event["seq"]

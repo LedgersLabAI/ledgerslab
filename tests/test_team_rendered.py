@@ -9,7 +9,7 @@ import shutil
 import pytest
 
 from tests.test_hosting import PASSWORD
-from tests.test_team import hosted  # noqa: F401  (a fixture)
+from tests.test_team import _remove, hosted  # noqa: F401  (hosted is a fixture)
 
 playwright = pytest.importorskip("playwright.sync_api")
 CHROME = next((c for c in map(shutil.which, ("google-chrome", "chromium", "chromium-browser")) if c), None)
@@ -35,8 +35,46 @@ def test_only_the_provider_that_is_on_is_offered(hosted, browser, on, off):  # n
     assert not page.is_visible(f"#with-{off}")
 
 
+# The page's ten-second timer runs only when a test says so (``_tick``), and each
+# request for the list is noted once the page has dealt with its answer: its own
+# code runs before the zero timeout that follows the answer.
+WATCH = """
+window.ticks = []; window.setInterval = (f) => window.ticks.push(f);
+window.asked = 0; window.dealtWith = [];
+const real = window.fetch;
+window.fetch = async (url, opts) => {
+  if (url !== "/api/team/people" || (opts && opts.method === "POST")) return real(url, opts);
+  const n = window.asked++, note = () => setTimeout(() => window.dealtWith.push(n));
+  let r; try { r = await real(url, opts); } catch (e) { note(); throw e; }
+  const read = r.json.bind(r);
+  r.json = async () => { try { return await read(); } finally { note(); } };
+  return r;
+};
+"""
+
+
+def _until(page, ready):
+    for _ in range(400):
+        if ready():
+            return
+        page.wait_for_timeout(25)
+    raise AssertionError("it never happened")
+
+
+def _dealt_with(page, n):
+    """Wait until the page has handled the answer to its n-th request for the list."""
+    _until(page, lambda: page.evaluate("n => window.dealtWith.includes(n)", n))
+
+
+def _tick(page):
+    n = page.evaluate("() => { const n = window.asked; window.ticks.forEach((f) => f()); return n; }")
+    assert page.evaluate("window.asked") == n + 1
+    _dealt_with(page, n)
+
+
 def _panel(hosted, browser, before_admin=None):  # noqa: F811
     page = browser.new_page(reduced_motion="reduce")
+    page.add_init_script(WATCH)
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(hosted["base"] + "/login")
     page.fill("#token", PASSWORD)
@@ -69,8 +107,9 @@ def test_a_list_that_could_not_be_refreshed_says_so_until_it_is(hosted, browser)
     page.wait_for_selector("#people-stale", state="visible")
     assert "no longer has access" in page.text_content("#people-done")
     assert hosted["team"]["invites"].people()[0]["status"] == "removed"
+    asked = page.evaluate("window.asked")
     page.click("#people-retry")  # still unreachable: the warning stays
-    page.wait_for_timeout(300)
+    _dealt_with(page, asked)
     assert page.is_visible("#people-stale")
     page.unroute("**/api/team/people")
     page.click("#people-retry")
@@ -101,7 +140,7 @@ def test_a_late_older_answer_never_replaces_a_newer_one(hosted, browser, late): 
         hosted["team"]["invites"].invite(name, "member", "aj")
     page = _panel(hosted, browser)
     page.wait_for_selector('[aria-label="Remove kim-dev"]')
-    held = []
+    held, older_request = [], page.evaluate("window.asked")
 
     def hold_first(route):
         if route.request.method == "GET" and not held:
@@ -111,11 +150,141 @@ def test_a_late_older_answer_never_replaces_a_newer_one(hosted, browser, late): 
     page.route("**/api/team/people", hold_first)
     page.click('[aria-label="Remove sam-dev"]')
     page.wait_for_selector("#people-done:has-text('sam-dev')")
-    page.wait_for_timeout(300)
-    assert held and page.is_visible('[aria-label="Remove kim-dev"]')
+    _until(page, lambda: held)
+    assert page.is_visible('[aria-label="Remove kim-dev"]')
     page.click('[aria-label="Remove kim-dev"]')
     page.wait_for_selector('[aria-label="Remove kim-dev"]', state="detached")
     route, older = held[0]
     route.fulfill(response=older) if late == "answer" else route.abort()
-    page.wait_for_timeout(300)
+    _dealt_with(page, older_request)
     assert not page.query_selector("#people button") and not page.is_visible("#people-stale")
+
+
+# ------------------------------------------- the review of #337 that passed it ---
+
+def test_the_list_keeps_itself_up_to_date(hosted, browser):  # noqa: F811
+    """N1: another administrator's invitation appears by itself, and unchanged rows are left alone."""
+    invites = hosted["team"]["invites"]
+    invites.invite("sam-dev", "member", "aj")
+    page = _panel(hosted, browser)
+    row = page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    assert "List last updated at" in page.text_content("#people-loaded")
+    row.focus()
+    _tick(page)
+    assert row.evaluate("b => b.isConnected && b === document.activeElement")
+    invites.invite("kim-dev", "member", "someone else")
+    _tick(page)
+    assert page.is_visible('[aria-label="Remove kim-dev"]')
+    page.route("**/api/team/people", lambda r: r.abort())
+    _tick(page)
+    assert page.is_visible("#people-stale")
+    page.unroute("**/api/team/people")
+    _tick(page)
+    assert not page.is_visible("#people-stale")
+
+
+@pytest.mark.parametrize("answer", ["lost", "unreadable"])
+def test_a_change_whose_answer_is_lost_says_so_and_shows_what_was_saved(hosted, browser, answer):  # noqa: F811
+    """N1 and N8."""
+    page = _panel(hosted, browser)
+
+    def lose(route):
+        if route.request.method == "GET":
+            return route.continue_()
+        route.fetch()  # it reaches the server and is saved
+        route.abort() if answer == "lost" else route.fulfill(status=200, body="<html>")
+    page.route("**/api/team/people", lose)
+    page.fill("#invite-login", "sam-dev")
+    page.click("#invite button[type=submit]")
+    page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    page.wait_for_selector("#people-error", state="visible")
+    said = page.text_content("#people-error")
+    assert "may or may not have been saved" in said and "up to date" in said
+    assert not page.text_content("#people-done")
+
+
+def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser):  # noqa: F811
+    """N8."""
+    hosted["team"]["invites"].invite("sam-dev", "member", "aj")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    page.route("**/api/team/people", lambda r: r.fulfill(status=200, body="<html>"))
+    _tick(page)
+    assert page.is_visible("#people-stale") and page.is_visible('[aria-label="Remove sam-dev"]')
+
+
+def test_unlocking_with_the_password_loads_the_list(hosted, browser):  # noqa: F811
+    """N8: the controls' first request failed, so the page asked for the password."""
+    hosted["team"]["invites"].invite("sam-dev", "member", "aj")
+    page = browser.new_page(reduced_motion="reduce")
+    page.goto(hosted["base"] + "/login")
+    page.fill("#token", PASSWORD)
+    page.click("#submit")
+    page.wait_for_url(hosted["base"] + "/")
+    page.route("**/api/control", lambda r: r.abort())
+    page.goto(hosted["base"] + "/admin")
+    page.wait_for_selector("#login", state="visible")
+    page.unroute("**/api/control")
+    page.fill("#token", PASSWORD)
+    page.click("#login-form button[type=submit]")
+    page.wait_for_selector('[aria-label="Remove sam-dev"]', state="visible")
+
+
+def test_nobody_is_shown_as_active_through_a_provider_that_is_off(hosted, browser):  # noqa: F811
+    """N2 and QA's R6-F1."""
+    invites = hosted["team"]["invites"]
+    for name, account, provider in (("sam-dev", 1, "github"), ("kim@example.com", "2", "google")):
+        invites.invite(name, "admin", "aj")
+        invites.admit(account, name, provider)
+    hosted["team"]["github"] = None
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    rows = {r.split("\t")[0]: r for r in page.inner_text("#people").splitlines() if "\t" in r}
+    assert "github sign-in is off" in rows["sam-dev"].lower() and "active" not in rows["sam-dev"].lower()
+    assert "active" in rows["kim@example.com"].lower()
+    page.click('[aria-label="Remove sam-dev"]')
+    page.wait_for_selector('[aria-label="Remove sam-dev"]', state="detached")
+
+
+def test_a_removal_that_changed_nothing_says_so(hosted, browser):  # noqa: F811
+    """N7: someone else had already removed them; the list's state is told truthfully."""
+    invites = hosted["team"]["invites"]
+    for name in ("sam-dev", "kim-dev"):
+        invites.invite(name, "member", "aj")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove kim-dev"]')
+    _remove(invites, "sam-dev", "someone else")
+    page.click('[aria-label="Remove sam-dev"]')
+    page.wait_for_selector("#people-error", state="visible")
+    said = page.text_content("#people-error")
+    assert "nobody's access was changed" in said and "The list is up to date" in said
+    assert not page.text_content("#people-done")
+    _remove(invites, "kim-dev", "someone else")
+    page.route("**/api/team/people", lambda r: r.abort() if r.request.method == "GET" else r.continue_())
+    page.click('[aria-label="Remove kim-dev"]')
+    page.wait_for_selector("#people-stale", state="visible")
+    page.wait_for_selector("#people-error:has-text('kim-dev')")
+    assert "up to date" not in page.text_content("#people-error")
+
+
+def test_a_renamed_person_is_listed_under_both_names(hosted, browser):  # noqa: F811
+    """N7."""
+    invites = hosted["team"]["invites"]
+    invites.invite("old-name", "member", "aj")
+    invites.admit(1, "old-name")
+    invites.admit(1, "new-name")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove new-name (invited as old-name)"]')
+
+
+@pytest.mark.parametrize("github", [True, False])
+def test_a_refused_address_is_explained(hosted, browser, github):  # noqa: F811
+    """N7 and N9: GitHub is suggested only where it is on."""
+    if not github:
+        hosted["team"]["github"] = None
+    page = browser.new_page(reduced_motion="reduce")
+    page.goto(hosted["base"] + "/login?team=unproven&as=sam%40corp.test")
+    page.wait_for_selector("#team-error", state="visible")
+    said = page.text_content("#team-error")
+    assert "sam@corp.test" in said and "isn't a Gmail or Google Workspace address" in said
+    assert ("GitHub" in said) == github

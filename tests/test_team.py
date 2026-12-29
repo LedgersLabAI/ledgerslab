@@ -2,19 +2,25 @@
 the OAuth flow with state and PKCE, and members reaching only their routes."""
 import base64
 import hashlib
+import http.client
 import json
 import re
 import sqlite3
 import threading
+import urllib.error
 import urllib.parse
-from http.server import ThreadingHTTPServer
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from runtime.control import LocalControlStore
 from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import LedgerImporter, SessionAuth
+from runtime.jarvis import EventLog
+from runtime.providers import no_redirect_transport
 from runtime.store import Store
 from runtime.team import (MEMBER_PATHS, GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions,
                           UnprovenEmail, clean_login, clean_name, team_from_env)
@@ -472,9 +478,9 @@ def test_google_sign_in_uses_state_pkce_and_nonce():
 
 
 @pytest.mark.parametrize("change", [
-    {"iss": "https://evil.test"}, {"aud": "another-app"}, {"aud": [GOOGLE_CLIENT, "another-app"]}, {"exp": 1},
+    {"iss": "https://evil.test"}, {"azp": "another-app"}, {"aud": "another-app"}, {"aud": [GOOGLE_CLIENT, "another-app"]}, {"exp": 1},
     {"exp": None}, {"exp": float("inf")}, {"exp": float("nan")}, {"exp": True}, {"exp": "9e9"}, {"exp": 10**400}, {"exp": 10**11},
-    {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None},
+    {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None}, {"email_verified": "true"}, {"email_verified": 1},
     {"email": None}, {"email": "a@b.test\"><script>"}, {"sub": ""}, {"sub": 77}, {"sub": None}])
 def test_google_id_token_claims_are_checked(change):
     google = FakeGoogle()
@@ -718,7 +724,7 @@ def test_removing_takes_an_invitation_id(tmp_path):
     assert invites.remove("sam", "aj") is False  # a name is not an id
     # A row someone still has open from before a new invitation changes nothing.
     old = invites.people()[0]["id"]
-    invites.invite("sam", "admin", "aj")
+    invites.invite("sam", "member", "aj")
     assert invites.remove(old, "aj") is False and invites.people()[0]["status"] == "invited"
 
 
@@ -834,3 +840,126 @@ def test_history_from_before_ids_is_kept_as_it_was(tmp_path):
         Invites(path)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT login, invite_id FROM invite_history").fetchall() == [("sam", None)]
+
+
+# --------------------------------------------- the review of #337 that passed it ---
+
+def test_letters_that_only_look_ascii_and_empty_gmail_names_are_refused():
+    """N5: the Kelvin sign lower-cases to a plain k; "+x" leaves Gmail no name."""
+    for bad in ("\u212aim@gmail.com", "sam@\u212ate.com", "+x@gmail.com", ".@gmail.com", "..+y@googlemail.com"):
+        with pytest.raises(TeamError):
+            clean_name(bad)
+    assert clean_name("+x@example.com") == "+x@example.com"  # only Gmail drops tags
+
+
+def test_a_waiting_invitation_keeps_its_role_until_it_is_removed(tmp_path):
+    """N4."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam.dev@gmail.com", "admin", "aj")
+    with pytest.raises(TeamError, match="already invited as an administrator"):
+        invites.invite("samdev@gmail.com", "member", "aj")
+    assert [(p["role"], p["status"]) for p in invites.people()] == [("admin", "invited")]
+    invites.invite("samdev@gmail.com", "admin", "aj")  # the same access again changes nothing for them
+    assert _remove(invites, "samdev@gmail.com", "aj")
+    invites.invite("samdev@gmail.com", "member", "aj")
+    assert invites.admit("5", "samdev@gmail.com", "google")[0] == "member"
+
+
+@pytest.mark.parametrize("problem", [urllib.error.URLError("no route"), TimeoutError(), ConnectionResetError(),
+                                     http.client.RemoteDisconnected()])
+def test_a_provider_that_cannot_be_reached_is_a_failed_sign_in(hosted, problem):
+    """N6."""
+    def down(*_):
+        raise problem
+    for provider in ("github", "google"):
+        hosted["team"][provider].transport = down
+        status, cookies, body = _call_raw_callback(hosted["base"], "code-sam", provider)
+        assert status == 200 and f"team=failed&amp;via={provider}".encode() in body
+        assert not [c for c in cookies if c.startswith("ll_team=")]
+
+
+def test_a_crafted_session_cookie_is_refused_not_an_error(hosted):
+    """N6."""
+    member = _member_cookie(hosted)["Cookie"]
+    assert TeamSessions().read("ll_team=abc.\xe9") is None
+    assert _call(hosted["base"], "/api/team/me", headers={"Cookie": member + "\xe9"})[0] == 401
+
+
+def test_one_active_invite_per_google_account_is_enforced(tmp_path):
+    """N7: by the database itself."""
+    invites = Invites(str(tmp_path / "t.db"))
+    for name in ("a@example.com", "b@example.com"):
+        invites.invite(name, "member", "aj")
+    invites.admit("5", "a@example.com", "google")
+    with invites._db() as db, pytest.raises(sqlite3.IntegrityError):
+        db.execute("UPDATE invites SET google_sub='5' WHERE login_key='b@example.com'")
+
+
+def test_sign_in_secrets_never_follow_a_redirect():
+    """N3: the transport hosted mode hands to team sign-in answers with the redirect itself."""
+    hits = []
+
+    class Redirecting(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.end_headers()
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        status, _ = no_redirect_transport("POST", f"http://127.0.0.1:{httpd.server_address[1]}/token", {}, b"a=b", 5)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert status == 302 and hits == ["/token"]
+    main = (Path(__file__).resolve().parents[1] / "runtime" / "__main__.py").read_text()
+    assert "import no_redirect_transport as _transport" in main and "team_from_env(args.state, _transport)" in main
+
+
+def test_someone_removed_between_two_checks_never_gets_the_administrators_page(hosted):
+    """N10: the first check still sees the member, every later one doesn't."""
+    member = _member_cookie(hosted)
+    invites = hosted["team"]["invites"]
+    access, calls = invites.access, []
+
+    def removed_after_the_gate(*args):
+        calls.append(args)
+        return access(*args) if len(calls) <= 2 else None  # the gate looks twice: administrator? member?
+    invites.access = removed_after_the_gate
+    status, _, body = _call(hosted["base"], "/", headers=member)
+    assert len(calls) > 2 and status == 200 and b"team.js" in body
+
+
+def test_a_removed_administrators_open_event_stream_ends(hosted):
+    """N10: nothing more is sent on a stream opened before the removal."""
+    events, invites = EventLog(), hosted["team"]["invites"]
+    events.add("one", 1, "note", {"text": "before"})
+    hosting = {"session": SessionAuth(), "auth": None, "secure": False, "importer": None, "ingest_secret": SECRET,
+               "team": hosted["team"]}
+    admin = _member_cookie(hosted, role="admin")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
+        Tower(str(hosted["tmp"] / "dash.db"), {}, None), {HOST}, None, hosting, SimpleNamespace(events=events)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/jarvis/stream",
+                                     headers={"Host": HOST, **admin})
+        with urllib.request.urlopen(req, timeout=10) as stream:
+            seen = b""
+            while b"before" not in seen:
+                seen += stream.read1(65536)
+            assert _remove(invites, "sam-ledgerslab", "aj")
+            events.add("two", 2, "note", {"text": "after"})  # wakes the stream
+            assert b"after" not in seen + stream.read()  # read to its end
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
