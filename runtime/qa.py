@@ -1558,7 +1558,8 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
-            ctx.events.append({"pr": n, "vendor": provider.vendor, "error": type(exc).__name__})
+            ctx.events.append({"pr": n, "vendor": provider.vendor, "error": type(exc).__name__,
+                               "why": failure_reason(exc)})
             errors += 1
             if getattr(exc, "possibly_billed", False):
                 # The request was sent, so it may have been billed: it counts at its
@@ -1571,7 +1572,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                           "which is what it counts" if billed is not None else
                           "the call may have been billed, so it counts at its worst case")
                 ctx.say(n, note_comment(f"`{provider.vendor}` failed after the request was sent",
-                                        f"{type(exc).__name__}: {charge}. The next independent vendor reviews.",
+                                        f"{failure_reason(exc)}: {charge}. The next independent vendor reviews.",
                                         ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n,
                                                                 "head": head, "kind": "attempt",
                                                                 "vendor": provider.vendor, "signoff": signoff,
@@ -2039,6 +2040,14 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                             {**base_record, "pushed": sha, **charged(), "ok": True,
                              **({"tests": "not run"} if untested else {})}))
     return {"pr": n, "status": "fix pushed", "vendor": provider.vendor, "sha": sha}
+
+
+def failure_reason(exc) -> str:
+    """What a failed call may say in public: a provider's own error carries the service's
+    status and short error code, never a credential; any other gives only its type."""
+    from .providers import ProviderError
+    kind = type(exc).__name__
+    return f"{kind}, {safe(str(exc)[:120])}" if isinstance(exc, ProviderError) and str(exc) else kind
 
 
 def reported_charge(exc) -> float | None:

@@ -359,3 +359,38 @@ def test_a_request_that_may_have_been_billed_keeps_its_share_of_the_credit():
     now[0] = 3601.0
     with flight.hold(10.0, lambda: 10.0):
         pass
+
+
+# ------------------------------------------- why a model refused (29 Dec 2026) ---
+
+@pytest.mark.parametrize("status", [402, 403, 404, 502])
+def test_a_refusal_says_why_without_quoting_the_service(monkeypatch, caplog, status):
+    """GPT was refused within two seconds for an hour, and nothing said why."""
+    from runtime.pilot_spend import pilot_providers
+    from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+
+    class Refuses(OpenRouter):
+        def __call__(self, method, url, *rest):
+            if method == "POST":
+                return status, b'{"error": {"code": "blocked_by_rules", "message": "a long text with sk-or-secret"}}'
+            return super().__call__(method, url, *rest)
+    ledger = budget()
+    gpt = pilot_providers(ENV, ledger, Refuses(), qa=True)[0]
+    with pytest.raises(ProviderError) as caught:
+        gpt.complete("s", "code")
+    assert getattr(caught.value, "possibly_billed", True) and ledger.spent() > 0     # still counted in full
+    assert qa.failure_reason(caught.value) == f"ProviderError, openrouter HTTP {status} (blocked_by_rules)"
+    assert f"HTTP {status} (blocked_by_rules)" in caplog.text and "sk-or-secret" not in caplog.text
+
+
+def test_a_failed_review_says_the_reason_on_the_pull_request():
+    failed = ProviderError("openrouter HTTP 502 (upstream)")
+    failed.possibly_billed = True
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", error=failed), Model("x-ai", [PASS])])
+    c.ranking = ["openai", "x-ai"]
+    qa.run(c)
+    said = [b["body"] for b in gh.comments[7] if "failed after" in b["body"]]
+    assert len(said) == 1 and "openrouter HTTP 502 (upstream)" in said[0]
+    assert qa.failure_reason(OSError("a path or a token")) == "OSError"

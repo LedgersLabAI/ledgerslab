@@ -275,6 +275,7 @@ class Provider:
                 kind = err if isinstance(err, str) else (err.get("type") or err.get("code") or kind)
             except (ValueError, AttributeError):
                 pass
+            log.warning("%s refused %s: HTTP %s (%s)", self.name, self.model, status, str(kind)[:60])
             raise ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
         try:
             return json.loads(body)
