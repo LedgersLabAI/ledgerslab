@@ -53,9 +53,11 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 | Host | `LEDGERSLAB_CONTROL_PUBLISH_TOKEN` | secret | fine-grained token, Issues read and write on this repository only |
 | GitHub | `LEDGERSLAB_TOWER_INGEST_URL` | variable | `https://<host>/api/ingest` |
 | GitHub | `LEDGERSLAB_TOWER_INGEST_SECRET` | secret | same value as on the host |
-| Host | `LEDGERSLAB_TEAM_SIGNIN` | setting | `on` switches on invite-only GitHub sign-in (#166); off by default |
+| Host | `LEDGERSLAB_TEAM_SIGNIN` | setting | `on` switches on invite-only sign-in with GitHub (#166), Google (#336) or both; off by default. It needs at least one provider's client ID and secret below |
 | Host | `LEDGERSLAB_GITHUB_CLIENT_ID` | setting | the Ledger's Lab GitHub App's client ID |
 | Host | `LEDGERSLAB_GITHUB_CLIENT_SECRET` | secret | a client secret generated in the App's settings; entered by AJ in Render only |
+| Host | `LEDGERSLAB_GOOGLE_CLIENT_ID` | setting | the client ID of a Google OAuth client (type "Web application") |
+| Host | `LEDGERSLAB_GOOGLE_CLIENT_SECRET` | secret | that client's secret; entered by AJ in Render only |
 
 ### Switching the administrator controls on safely
 
@@ -68,14 +70,19 @@ Do these in order. AJ changes the settings; no code does. Once a hosted run is t
 
 To undo it, remove `LEDGERSLAB_CONTROL_REQUIRED` first, then `LEDGERSLAB_CONTROL_ISSUE`.
 
-### Team sign-in with GitHub (invite only, #166)
+### Team sign-in with GitHub or Google (invite only, #166, #336)
 
-People invited by an administrator sign in with their GitHub account. It uses the existing Ledger's Lab GitHub App's user sign-in (OAuth with a one-time `state` bound to the browser, and PKCE).
+People invited by an administrator sign in with the Google or GitHub account they were invited with. There is no separate sign-up: the first sign-in after an invitation is it. GitHub uses the existing Ledger's Lab GitHub App's user sign-in; Google uses OpenID Connect. Both use a one-time `state` bound to the browser, and PKCE.
 
-- **Invites.** Administrators invite and remove people by GitHub username (`/api/team/people`; the People screen follows once AJ approves the design). An invite is tied to the person's GitHub id at their first sign-in, so a renamed login can't pass it on. Removing someone ends their session at their next request. Every invite and removal is kept in an append-only history.
+- **Invites.** Administrators invite and remove people in the Control Centre (`/admin`), under **People**: an email address for Google, a username for GitHub. Quadrahelm doesn't send an email, so give the person the sign-in link. An invite is tied to the person's account id at their first sign-in, so a renamed login or a reassigned address can't pass it on. Each invitation has its own id: the list shows the name someone uses now and, if it differs, the one they were invited as, **Remove** ends exactly the one on that row, and a session works only for the invitation it was signed in with. Removing someone ends their session at their next request. Every invite and removal is kept in an append-only history, with the invitation's id.
+- **Email addresses.** Only Gmail and Google Workspace addresses work, because those are the ones Google vouches for today. Google checked any other address when the account was made, not since, so a former owner could still carry it: those sign-ins are refused with a message that says so. Different spellings of one Gmail address (dots, `+tags`, `googlemail.com`) count as the same person.
+- **Changing access.** Once someone has signed in, change their role by removing them and inviting them again. They then sign in again: a session from before the removal never works again.
 - **Roles.** An invited `admin` has the same access as the administrator password. A `member` reaches only `/`, `/team.js`, `/api/team/me` and sign-out. Every other route stays administrator-only (`MEMBER_PATHS` in `runtime/team.py`, guarded by a test).
-- **Tokens.** The person's GitHub token stays in the Tower process's memory. It is never sent to the browser, logged, or stored in a database or ledger. A restart signs everyone out.
-- **Setup (AJ).** In the GitHub App's settings, add the callback URLs `https://app.ledgerslab.ai/auth/github/callback` and `https://<staging host>/auth/github/callback`, and generate a client secret. In Render, set the three variables above. Then invite people.
+- **Tokens.** The person's GitHub token stays in the Tower process's memory. Google's tokens are dropped as soon as the account id and address are read. Neither is ever sent to the browser, logged, or stored in a database or ledger. A restart signs everyone out.
+- **Storage.** Invites are kept next to the ledger (`<state>-team.db`). On a host without a persistent disk, a deploy or restart loses them.
+- **Setup for GitHub (AJ).** In the GitHub App's settings, add the callback URLs `https://app.ledgerslab.ai/auth/github/callback` and `https://<staging host>/auth/github/callback`, and generate a client secret. In Render, set the client ID and secret.
+- **Setup for Google (AJ).** In Google Cloud, under Google Auth Platform, set up the consent screen for external users with the scopes `openid` and `email`, and publish it (while it is in testing, only listed test users can sign in). Create an OAuth client of type "Web application" with the redirect URIs `https://app.ledgerslab.ai/auth/google/callback` and `https://<staging host>/auth/google/callback`. In Render, set the client ID and secret.
+- **Switch it on.** Set `LEDGERSLAB_TEAM_SIGNIN` to `on`, then invite people. Leave a provider's two settings empty to keep that one off. A provider with only one of the two set stops the service from starting.
 
 ## Limitations
 
