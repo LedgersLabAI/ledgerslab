@@ -345,6 +345,80 @@
     }
   });
 
+  // ---- people: who may sign in with Google or GitHub (hosted only)
+  const PROVIDERS = {google: "Google", github: "GitHub"};
+  let signin = {}, newestLoad = 0, newestResult;
+  // Whether the list shown is up to date. Only the newest answer counts: an older one can arrive after it.
+  function loadPeople() { newestResult = fetchPeople(++newestLoad); return newestResult; }
+  async function fetchPeople(load) {
+    let data, problem;
+    try { data = await api("/api/team/people"); } catch (e) { problem = e; }
+    if (load !== newestLoad) return newestResult;
+    if (problem) {
+      if (!signedIn) return false;
+      $("people-block").hidden = false;
+      $("people-stale").hidden = problem.status === 404;
+      $("people-stale-why").textContent = $("people-panel").hidden ? "The list of people couldn't be loaded."
+        : "This list couldn't be refreshed, so it may be out of date.";
+      if (problem.status !== 404) return false;
+      $("people-panel").hidden = true;
+      $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
+      return false;
+    }
+    signin = data.signin; $("people-stale").hidden = true;
+    $("people-block").hidden = false; $("people-panel").hidden = false;
+    $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
+    $("invite-login").placeholder = signin.google && signin.github ? "Gmail or Google Workspace address, or GitHub username"
+      : signin.google ? "Gmail or Google Workspace address" : "GitHub username";
+    const body = $("people"); body.replaceChildren();
+    if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
+    for (const p of data.people) {
+      const tr = el("tr");
+      const name = p.login.toLowerCase() === p.invited_as.toLowerCase() ? p.login : p.login + " (invited as " + p.invited_as + ")";
+      cell(tr, name);
+      cell(tr, PROVIDERS[p.via]);
+      cell(tr, p.role === "admin" ? "Administrator" : "Member");
+      cell(tr, pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
+      cell(tr, when(p.last_seen));
+      if (p.status === "removed") { cell(tr, ""); body.append(tr); continue; }
+      const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + name);
+      b.addEventListener("click", () => {
+        if (window.confirm("Remove " + name + "? They are signed out straight away and can't sign in again unless you invite them.")) {
+          changePeople({action: "remove", id: p.id}, name + " no longer has access.",
+            "That invitation had already changed, so nobody's access was changed just now. Check " + name + " in the list.");
+        }
+      });
+      cell(tr, b);
+      body.append(tr);
+    }
+    return true;
+  }
+  async function changePeople(change, done, unchanged) {
+    const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
+    try {
+      const result = await api("/api/team/people", change);
+      if (result.removed === false) {
+        throw new Error(unchanged + (await loadPeople() ? " It is up to date again." : ""));
+      }
+      $("people-done").textContent = done;
+      await loadPeople();
+      return true;
+    } catch (e) { err.textContent = e.message; err.hidden = false; return false; }
+  }
+  $("people-retry").addEventListener("click", loadPeople);
+  $("invite").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const login = $("invite-login").value.trim(); const role = $("invite-role").value;
+    if (role === "admin" && !window.confirm("Give " + login + " full administrator access, including the kill switch, budgets and inviting others?")) return;
+    const link = window.location.origin + "/login";
+    const how = login.replace(/^@/, "").includes("@")
+      ? "The invitation for " + login + " is saved. It works only if Google confirms that this is a Gmail or Google Workspace address. Quadrahelm doesn't email them, so send them this link: " + link
+      : login + " can now sign in with GitHub. Quadrahelm doesn't email them, so send them this link: " + link;
+    if (await changePeople({action: "invite", login, role}, how)) {
+      $("invite-login").value = ""; $("invite-role").value = "member";
+    }
+  });
+
   async function refresh() {
     try {
       view = await api("/api/control");
@@ -378,6 +452,7 @@
       $("login").hidden = true; $("app").hidden = false;
       signedIn = true;
       render();
+      loadPeople();
     } catch (err) { /* not signed in: use the token form */ }
   })();
   setInterval(() => { if ((token || signedIn) && !$("confirm").open) refresh(); }, 10000);
