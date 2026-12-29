@@ -844,6 +844,15 @@ def mutation(make_ws, pr: dict, m: dict, left=None, command: str = "") -> dict |
     run. None when there is nothing to check (no tests and code together).
     ``left``: the seconds this pass still has, which the test runs share.
     ``command``: how another repository runs its tests, when it ends in plain pytest."""
+    from .workspace import GIT_LEFT
+    token = GIT_LEFT.set(left)           # the checkout and its git commands end with this pass too
+    try:
+        return _mutation(make_ws, pr, m, left, command)
+    finally:
+        GIT_LEFT.reset(token)
+
+
+def _mutation(make_ws, pr, m, left, command):
     files = m["files"]
     tests = [f["filename"] for f in files if RUNNABLE_TEST.search(f["filename"])
              and f.get("status") != "removed"]
@@ -861,6 +870,9 @@ def mutation(make_ws, pr: dict, m: dict, left=None, command: str = "") -> dict |
         + ([_with_tests(plain, rest)] if (rest := [t for t in py if t not in inside]) else []) \
         + [f"node --test {shlex.quote(t)}" for t in js]
     out = {"tests": tests, "reverted": [f["filename"] for f in code], "caught": None, "error": None}
+    late = "this run had too little time left to run the tests"
+    if left is not None and left() < TESTS_S:
+        return {**out, "error": late}
     def run(command: str) -> int:
         if left is not None and left() < TESTS_S:
             raise OutOfTime
@@ -890,10 +902,10 @@ def mutation(make_ws, pr: dict, m: dict, left=None, command: str = "") -> dict |
                 ws._git("checkout", "FETCH_HEAD", "--", f.get("previous_filename") or f["filename"])
         broken = [run(c) for c in commands]
     except OutOfTime:
-        out["error"] = "this run had too little time left to run the tests"
+        out["error"] = late
         return out
     except Exception as exc:  # noqa: BLE001  said, never assumed
-        out["error"] = f"{type(exc).__name__} while running it"
+        out["error"] = late if left is not None and left() < TESTS_S else f"{type(exc).__name__} while running it"
         return out
     finally:
         try:
@@ -919,12 +931,13 @@ REVIEW_TOKENS = 16_000
 LEAST_TOKENS = 6_000
 
 
-def allowance(provider, text: str, room: float, limit: float) -> int:
-    """The reply length to pay for. A dear route (the LLM Layer is reserved at its most
-    expensive model) gets a shorter one, so that a review still fits what is left and,
-    where it can, a second vendor could be asked after it. Never below LEAST_TOKENS:
-    if that does not fit either, the limit stops the review."""
-    for most in (min(room, limit / 2), room):
+def allowance(provider, text: str, room: float, others=()) -> int:
+    """The reply length to pay for: the longest that fits ``room``, what is left for this
+    pull request. Where it can, it leaves enough for the cheapest of ``others``, the
+    vendors that could still be asked after this one. Never below LEAST_TOKENS: if
+    that does not fit either, the limit stops the review."""
+    after = [w for p in others if (w := worst_case(p, text, LEAST_TOKENS)) is not None]
+    for most in ((room - min(after), room) if after else (room,)):
         for tokens in range(REVIEW_TOKENS, LEAST_TOKENS - 1, -1000):
             worst = worst_case(provider, text, tokens)
             if worst is None or worst <= most:
@@ -1519,7 +1532,8 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             raise (OutOfTime("too little of this run is left to ask another vendor") if asked
                    else Deferred("too little of this run is left to ask a vendor"))
         asked = True
-        tokens = allowance(provider, text, ctx.per_pr_usd - counted - spend.counted, ctx.per_pr_usd)
+        tokens = allowance(provider, text, ctx.per_pr_usd - counted - spend.counted,
+                           [p for p in ctx.providers if p.vendor not in excluded | {provider.vendor}])
         worst = worst_case(provider, text, tokens)
         ctx.afford(counted + spend.counted, spend.reserve(worst))
         excluded = excluded | {provider.vendor}

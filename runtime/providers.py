@@ -46,8 +46,8 @@ class _Limit:
     """Once ``end`` is called, every connection of this exchange is shut down, and
     one still being set up is refused before a request can be sent on it."""
 
-    def __init__(self):
-        self.late, self.sockets, self.lock = False, [], threading.Lock()
+    def __init__(self, ends: float):
+        self.ends, self.late, self.sockets, self.lock = ends, False, [], threading.Lock()
 
     def end(self):
         with self.lock:
@@ -67,7 +67,7 @@ class _Limit:
                 super().connect()
                 with limit.lock:
                     limit.sockets.append(self.sock)
-                    late = limit.late
+                    late = limit.late or time.monotonic() >= limit.ends
                 if late:
                     self.close()
                     raise TimeoutError("connected after the time limit")
@@ -78,8 +78,8 @@ def _exchange(method, url, headers, body, timeout, *handlers):
     """One request and its whole reply within ``MAX_REPLY_S``, or what its call has left. It runs beside the
     caller, who stops waiting at the limit whatever it is doing: looking up the
     address and the TLS handshake have no socket yet that could be shut down."""
-    limit, ctx, done = _Limit(), ssl.create_default_context(), {}
     ends = min(time.monotonic() + MAX_REPLY_S, _CALL_ENDS.get() or math.inf)
+    limit, ctx, done = _Limit(ends), ssl.create_default_context(), {}
 
     class Http(urllib.request.HTTPHandler):
         def http_open(self, req):
@@ -264,6 +264,8 @@ class Provider:
             self.retries += 1
             log.warning("%s HTTP %s; retrying in %.0f s", self.name, status or "unreachable", delay)
             self.sleep(pause)
+            if time.monotonic() >= ends:     # the wait took longer than asked: nothing more is sent
+                break
         if status == 0:
             raise ProviderError(f"{self.name} unreachable")
         if status >= 300:  # includes a redirect that was not followed

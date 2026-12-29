@@ -1,4 +1,6 @@
 """Nothing paid may start too late in a run, inside a step as well as at its start."""
+from types import SimpleNamespace
+
 import pytest
 
 from runtime import qa
@@ -139,8 +141,40 @@ def test_a_mutation_check_with_no_time_left_did_not_run(left):
     m = {"files": [{"filename": "tests/test_x.py", "status": "added"},
                    {"filename": "runtime/x.py", "status": "added"}]}
     out = qa.mutation(lambda branch: ws, pr(), m, lambda: START + left - clock.now)
-    assert out["caught"] is None and "too little time" in out["error"] and ws.removed
+    assert out["caught"] is None and "too little time" in out["error"] and ws.removed is (left == 40)
     assert len(ws.ran) == (0 if left == 10 else 1)
+
+
+def test_a_mutation_check_too_late_makes_no_checkout_and_its_git_ends_with_the_pass(tmp_path, monkeypatch):
+    from runtime import workspace
+    made, given = [], []
+    m = {"files": [{"filename": "tests/test_x.py", "status": "added"},
+                   {"filename": "runtime/x.py", "status": "added"}]}
+    out = qa.mutation(made.append, pr(), m, lambda: qa.TESTS_S - 1)
+    assert made == [] and out["caught"] is None and "too little time" in out["error"]
+    monkeypatch.setattr(workspace.subprocess, "run", lambda *a, timeout, **k: given.append(timeout) or (
+        SimpleNamespace(stdout="", stderr="", returncode=0)))
+
+    def checkout(branch):
+        ws = workspace.Workspace(tmp_path)
+        ws._git("status")
+        return ws
+    qa.mutation(checkout, pr(), m, lambda: 45)
+    assert given and set(given) == {45}
+    given.clear()
+    workspace.Workspace(tmp_path)._git("status")                   # other work keeps its own limit
+    assert given == [600]
+
+
+def test_git_starts_nothing_with_no_time_left(tmp_path):
+    from runtime import workspace
+    token = workspace.GIT_LEFT.set(lambda: 0)
+    try:
+        with pytest.raises(workspace.WorkspaceError, match="no time is left"):
+            workspace.Workspace(tmp_path)._git("init")
+    finally:
+        workspace.GIT_LEFT.reset(token)
+    assert not (tmp_path / ".git").exists()
 
 
 def test_a_checkout_near_the_end_cuts_its_test_run_short(tmp_path):
@@ -237,6 +271,34 @@ def test_one_call_has_one_time_limit_whatever_is_retried(monkeypatch, slow, sent
     assert providers._CALL_ENDS.get() is None
 
 
+def test_a_wait_that_overshoots_the_limit_sends_nothing_more(monkeypatch):
+    from runtime import providers
+    from tests.test_provider_failover import provider
+    wall, sent = Wall(monkeypatch, providers), []
+    p, _ = provider(providers.AnthropicProvider, lambda *a: sent.append(1) or (503, b"{}"), "claude-x")
+    p.sleep = lambda s: setattr(wall, "now", wall.now + providers.MAX_REPLY_S)
+    with pytest.raises(providers.ProviderError, match="503"):
+        p._post("/v1/messages", {}, {})
+    assert sent == [1]
+
+
+def test_a_connection_ready_after_the_limit_sends_nothing(monkeypatch):
+    import http.client
+    from runtime import providers
+    closed = []
+
+    class Kind(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = SimpleNamespace(close=lambda: closed.append(1))
+    wall = Wall(monkeypatch, providers)
+    limit = providers._Limit(5.0)
+    limit.connection(Kind)("example.invalid").connect()
+    wall.now = 5.0
+    with pytest.raises(TimeoutError):
+        limit.connection(Kind)("example.invalid").connect()
+    assert closed == [1]
+
+
 def test_a_reply_that_finished_just_after_the_limit_is_late(monkeypatch):
     import http.server
     import threading
@@ -283,16 +345,18 @@ def test_a_fixer_whose_preparation_used_up_the_time_is_never_started(monkeypatch
 
 def test_the_longest_affordable_reply_is_asked_for():
     from types import SimpleNamespace
-    dear = SimpleNamespace(price=1e-4)
+    dear, other, unpriced = (SimpleNamespace(price=x) for x in (1e-4, 1e-4, None))
 
     def worst(provider, text, tokens):
-        return tokens * provider.price
+        return provider.price and tokens * provider.price
     real, qa.worst_case = qa.worst_case, worst
     try:
-        assert qa.allowance(dear, "", 3.0, 3.0) == 15_000          # half the limit, so another could be asked
-        dear.price = 3e-4                                          # half fits nothing: all that is left counts
-        assert qa.allowance(dear, "", 3.0, 3.0) == 10_000
-        assert qa.allowance(dear, "", 1.0, 3.0) == qa.LEAST_TOKENS
+        assert qa.allowance(dear, "", 3.0) == qa.REVIEW_TOKENS
+        assert qa.allowance(dear, "", 1.5) == 15_000               # nobody else to ask: all that is left
+        assert qa.allowance(dear, "", 1.5, [unpriced]) == 15_000
+        assert qa.allowance(dear, "", 1.5, [other]) == 9_000       # another vendor's shortest reply still fits
+        assert qa.allowance(dear, "", 1.1, [other]) == 11_000      # two never fit: all of it is for this one
+        assert qa.allowance(dear, "", 0.3, [other]) == qa.LEAST_TOKENS
     finally:
         qa.worst_case = real
 

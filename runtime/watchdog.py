@@ -62,6 +62,7 @@ ICON = {"critical": "🔴", "warning": "🟠", "decision": "🟡", "ok": "🟢"}
 FAILED = ("failure", "startup_failure", "timed_out")
 ACTIVE = ("queued", "waiting", "pending", "requested", "in_progress")
 MAX_LATE = 20                         # late tasks looked into in one pass; the rest count from creation
+MAX_EVENT_PAGES = 30                  # of one issue's history (3,000 events)
 
 
 @dataclass(frozen=True)
@@ -349,11 +350,13 @@ class GitHubReader:
         for issue in late[:MAX_LATE]:
             events: list[dict] = []
             try:
-                for page in range(1, 6):
+                for page in range(1, MAX_EVENT_PAGES + 1):
                     batch = self.get(f"/issues/{int(issue['number'])}/events?per_page=100&page={page}") or []
                     events += batch
                     if len(batch) < 100:
                         break
+                else:                  # the newest events come last: a part proves nothing
+                    raise ValueError("too many events")
                 at = handed_over_at(events)
             except (OSError, RuntimeError, ValueError, TypeError, AttributeError):   # the last two: not a list of events
                 print(f"watchdog: the history of #{issue['number']} could not be read; "
