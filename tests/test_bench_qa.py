@@ -135,7 +135,22 @@ def test_a_paid_run_without_a_results_file_is_refused_before_any_call(monkeypatc
                  "--out", str(tmp_path / "missing" / "qa.json")]) == 2
     assert "cannot write" in capsys.readouterr().out
     assert main(["bench", "run", "--suite", "qa", "--paid", "--max-usd", "1", "--out", os.devnull]) == 2
-    assert "cannot write" in capsys.readouterr().out
+    assert "not a regular file" in capsys.readouterr().out
+
+
+def test_an_earlier_report_is_never_emptied_or_replaced(monkeypatch, tmp_path, capsys):
+    from runtime import pilot_spend
+
+    def refuse(*a, **k):
+        raise ProviderError("no key")
+    monkeypatch.setattr(pilot_spend, "pilot_providers", refuse)
+    out = tmp_path / "earlier.json"
+    out.write_text('{"judged": true}')
+    for suite, why in (("qa", "already holds a report"), ("review", "no key")):
+        assert main(["--state", str(tmp_path / "s.db"), "bench", "run", "--suite", suite, "--paid",
+                     "--max-usd", "1", "--out", str(out)]) == 2
+        assert why in capsys.readouterr().out
+        assert out.read_text() == '{"judged": true}' and not list(tmp_path.glob("*.part"))
 
 
 def test_the_command_leaves_a_report_a_person_can_judge(cases, monkeypatch, tmp_path, capsys):

@@ -1505,9 +1505,13 @@ def cmd_economics(args) -> int:
     return 0
 
 
+def _part(path: Path) -> Path:
+    return path.with_name(path.name + ".part")
+
+
 def _replace_file(path: Path, text: str) -> None:
     """Write a file whole or not at all: a write cut short keeps the last version."""
-    part = path.with_name(path.name + ".part")
+    part = _part(path)
     part.write_text(text)
     os.replace(part, path)
 
@@ -1568,11 +1572,16 @@ def cmd_bench(args) -> int:
         return 2
     if args.out:
         try:                                     # before anything is paid for
-            if Path(args.out).exists() and not Path(args.out).is_file():
+            out = Path(args.out)
+            if out.exists() and not out.is_file():
                 raise OSError("not a regular file")
-            _replace_file(Path(args.out), "")
+            if args.suite == "qa" and out.exists() and out.stat().st_size:
+                raise OSError("the file already holds a report, which may have been judged: name a new one")
+            part = _part(out)                    # never the file itself: it may hold an earlier run
+            part.write_text("")
+            part.unlink()
         except OSError as exc:
-            _emit({"error": f"cannot write --out: {type(exc).__name__}"})
+            _emit({"error": f"cannot write --out: {exc.strerror or exc}"})
             return 2
     from .budget import Budget, BudgetPolicy
     from .pilot_spend import pilot_providers
