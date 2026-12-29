@@ -291,10 +291,12 @@ def pull_body(result: dict) -> str:
             f"{json.dumps(card, indent=1, sort_keys=True)}\n```\n\n</details>\n")
 
 
-def publish(gh, records: Journal, result: dict, secret: bytes, baseline: str, tasks: list) -> dict:
+def publish(gh, records: Journal, result: dict, secret: bytes, baseline: str, tasks: list,
+            repo: Path = ROOT) -> dict:
     """Open the pull request for an accepted version whose branch is pushed. Its
     scorecard must be this cycle's, against the version in use (``baseline``, its
-    digest) and on today's benchmark ``tasks``."""
+    digest) and on today's benchmark ``tasks``. Staging is compared last, so
+    nothing else is read between that check and opening it."""
     card = result["card"]
     rsi.require_card_for(card, secret, evaluation=result["cycle"], baseline=baseline,
                          commit=result.get("commit"), candidate=result.get("candidate_digest"), tasks=tasks)
@@ -305,6 +307,7 @@ def publish(gh, records: Journal, result: dict, secret: bytes, baseline: str, ta
     if (ref.get("object") or {}).get("sha") != card["versions"]["candidate"]["commit"]:
         raise rsi.Refused("RSI-2", "the branch is not the version that was scored")
     check_room(gh)
+    check_same_version(gh, repo)
     pull = gh.write("POST", "/pulls", {
         "title": f"Self-improvement: {card['versions']['candidate']['tag']}", "head": branch,
         "base": BASE, "body": pull_body(result)})
@@ -359,7 +362,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     waiting = pending(past)
     if waiting:
         if still_current(waiting, old.digest, tasks):
-            return publish(client(), records, waiting, secret, old.digest, tasks)
+            return publish(client(), records, waiting, secret, old.digest, tasks, repo)
         retire(records, waiting, now())
     check_due(past, now())
     files = files_at(repo, head)
@@ -421,8 +424,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     if not still_current(result, old.digest, tasks):
         retire(records, result, now())
         raise Skipped("the benchmark changed during the evaluation: the result is out of date")
-    check_same_version(client(), repo)
-    return publish(client(), records, result, secret, old.digest, tasks)
+    return publish(client(), records, result, secret, old.digest, tasks, repo)
 
 
 def push_branch(repo: Path = ROOT):

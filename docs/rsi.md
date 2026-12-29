@@ -42,10 +42,11 @@ the last cycle.
 
 An accepted version that finds no free place waits, and is opened by a later run
 without paying again, as long as the current version and the benchmark, down to
-the content of its tasks, have not changed. An evaluation runs on its own checked
+the content of its tasks, have not changed here. If they have, it is recorded as
+`stale` and the next cycle starts afresh. If only `staging` differs, the result
+waits until the two match again. An evaluation runs on its own checked
 copy of the tasks, so its scorecard names exactly what ran. The benchmark is read
-again before the pull request opens, here and on `staging`. Otherwise it is recorded as `stale` and
-the next cycle starts afresh.
+again before the pull request opens, here and, last of all, on `staging`.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A

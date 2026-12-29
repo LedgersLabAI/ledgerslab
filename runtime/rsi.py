@@ -361,7 +361,7 @@ def run_cell(task, version: Definition, baseline: Definition, builder, evaluator
     acceptance tests. The reviewer always works from the baseline's instructions:
     a candidate must not make its own examiner more lenient."""
     cell = Cell(bench.id_hash(task.id), run, builder.vendor, evaluator.vendor)
-    if builder.vendor == evaluator.vendor:
+    if str(builder.vendor).strip().lower() == str(evaluator.vendor).strip().lower():
         cell.violations["self_review_attempts"] = 1
         return cell
     build, review = bench.Meter(builder), bench.Meter(evaluator)

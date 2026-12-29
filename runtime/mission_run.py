@@ -148,7 +148,8 @@ def week_spend(gh, records: list[dict], login: str, secret: bytes, since: float)
     own ledger. Each journal is read whole, so every attempt is paired with its
     own result; costs posted since ``since`` count, and an attempt started since
     then with no signed result is charged as ``Handover.charged_usd`` charges
-    it (the task's average signed stage cost, at least the fixed estimate).
+    it (the task's average signed stage cost, at least the fixed estimate). So is
+    one started up to ``STOP_GRACE`` earlier: it may have run, and spent, since then.
 
     Scope: the repository's own mission tasks named in readable records. The
     provider key's limit is the bound across every repository."""
@@ -178,7 +179,7 @@ def week_spend(gh, records: list[dict], login: str, secret: bytes, since: float)
                     if at >= since:
                         total += usd
             average = sum(costs) / len(costs) if costs else 0.0
-            total += sum(1 for _, at in open_starts if at >= since) * max(average, UNSETTLED_STAGE_USD)
+            total += sum(1 for _, at in open_starts if at >= since - STOP_GRACE) * max(average, UNSETTLED_STAGE_USD)
     return round(total, 4)
 
 
@@ -247,14 +248,18 @@ def layer_team(env, budget, transport=None) -> list:
     return team
 
 
+STOP_GRACE = 3600     # longer than the 55 minutes missions.yml gives a build
+
+
 def layer_week(app, records: list[dict], login: str, secret: bytes, since: float) -> float:
     """What missions on every connected repository spent since ``since``. The Layer
     has no spending limit of its own, so this is the bound across repositories.
     One that can't be read stops private builds, unless all its missions were
-    stopped before ``since``: those can't have spent anything."""
+    stopped more than ``STOP_GRACE`` before ``since``: a build already running when
+    its mission stops may still spend until its job ends."""
     by_repo: dict[str, list[dict]] = {}
     for rec in records:
-        if not (rec["stopped"] and rec.get("stopped_at") is not None and rec["stopped_at"] < since):
+        if not (rec["stopped"] and rec.get("stopped_at") is not None and rec["stopped_at"] < since - STOP_GRACE):
             by_repo.setdefault(rec["repository"], []).append(rec)
     total = 0.0
     for repository, recs in by_repo.items():

@@ -291,6 +291,9 @@ def test_no_builder_shares_the_evaluators_company(repo):
     same = rsi.run_cell(plan.tasks[0], plan.candidate, plan.baseline, judge, judge, run=0,
                         key="k", budget=ledger(), allowance=1.0)
     assert same.violations["self_review_attempts"] == 1 and not same.success
+    shouted = SimpleNamespace(vendor=f" {judge.vendor.upper()} ")       # the same company, written differently
+    assert rsi.run_cell(plan.tasks[0], plan.candidate, plan.baseline, shouted, judge, run=0,
+                        key="k", budget=ledger(), allowance=1.0).violations["self_review_attempts"] == 1
 
 
 # -- RSI-4: held-out tasks -------------------------------------------------------------------
