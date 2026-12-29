@@ -41,13 +41,11 @@ MAX_REPLY_S = 600.0
 
 
 class _Limit:
-    """Ends an exchange still running after ``MAX_REPLY_S`` by shutting its
-    connections down, which wakes whatever read is waiting on them."""
+    """Once ``end`` is called, every connection of this exchange is shut down, and
+    one still being set up is refused before a request can be sent on it."""
 
     def __init__(self):
         self.late, self.sockets, self.lock = False, [], threading.Lock()
-        self.timer = threading.Timer(MAX_REPLY_S, self.end)
-        self.timer.daemon = True
 
     def end(self):
         with self.lock:
@@ -58,10 +56,6 @@ class _Limit:
                 except OSError:
                     pass                 # it has closed already
 
-    def check(self):
-        if self.late:
-            raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
-
     def connection(self, kind):
         """``kind`` of connection, whose socket is shut down at the limit."""
         limit = self
@@ -71,12 +65,18 @@ class _Limit:
                 super().connect()
                 with limit.lock:
                     limit.sockets.append(self.sock)
-                limit.check()
+                    late = limit.late
+                if late:
+                    self.close()
+                    raise TimeoutError("connected after the time limit")
         return Limited
 
 
 def _exchange(method, url, headers, body, timeout, *handlers):
-    limit, ctx = _Limit(), ssl.create_default_context()
+    """One request and its whole reply within ``MAX_REPLY_S``. It runs beside the
+    caller, who stops waiting at the limit whatever it is doing: looking up the
+    address and the TLS handshake have no socket yet that could be shut down."""
+    limit, ctx, done = _Limit(), ssl.create_default_context(), {}
 
     class Http(urllib.request.HTTPHandler):
         def http_open(self, req):
@@ -86,22 +86,27 @@ def _exchange(method, url, headers, body, timeout, *handlers):
         def https_open(self, req):
             return self.do_open(limit.connection(http.client.HTTPSConnection), req, context=ctx)
     opener = urllib.request.build_opener(Http, Https, *handlers)
-    limit.timer.start()
-    try:
+
+    def run():
         try:
-            with opener.open(urllib.request.Request(url, data=body, method=method, headers=headers),
-                             timeout=timeout) as resp:
-                out = resp.status, resp.read()
-        except urllib.error.HTTPError as exc:
-            with exc:
-                out = exc.code, exc.read()
-    except Exception:
-        limit.check()                    # cut off here, whatever that looked like to the reader
-        raise
-    finally:
-        limit.timer.cancel()
-    limit.check()
-    return out
+            try:
+                with opener.open(urllib.request.Request(url, data=body, method=method, headers=headers),
+                                 timeout=timeout) as resp:
+                    done["reply"] = resp.status, resp.read()
+            except urllib.error.HTTPError as exc:
+                with exc:
+                    done["reply"] = exc.code, exc.read()
+        except BaseException as exc:  # noqa: BLE001  raised again in the caller
+            done["error"] = exc
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(MAX_REPLY_S)
+    if worker.is_alive():
+        limit.end()
+        raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
+    if "error" in done:
+        raise done["error"]
+    return done["reply"]
 
 
 def urllib_transport(method, url, headers, body, timeout):
