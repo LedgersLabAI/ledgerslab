@@ -609,14 +609,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
         @contextmanager
         def _hand_over(self):
-            """Whether an administrator is signed in, true until the block ends:
-            removing someone waits for it, so what the block sends never follows
-            their removal. A reader too slow to take it is cut off."""
+            """Whether this reader may have what administrators see (anyone on a
+            local, unhosted Tower), true until the block ends: removing someone
+            waits for it, so what the block sends never follows their removal.
+            A reader too slow to take it is cut off."""
             with team["invites"].held() if team else nullcontext():
                 waited = self.connection.gettimeout()
                 self.connection.settimeout(HAND_OVER_SECONDS)
                 try:
-                    yield self._signed_in()
+                    yield hosting is None or self._signed_in()
                 finally:
                     self.connection.settimeout(waited)
 
@@ -997,21 +998,22 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                            (parse_qs(urlsplit(self.path).query).get("after") or ["0"])[0])
             except ValueError:
                 last = 0
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Accel-Buffering", "no")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
+            with self._hand_over() as allowed:
+                if not allowed:
+                    return self._json(401, {"error": "sign in required"})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
             deadline = time.monotonic() + 60
 
             def send(frame):
                 """Checked again before every frame, after its event was read: once
                 someone is signed out or removed, nothing newer reaches them."""
-                if hosting is None:
-                    return self.wfile.write(frame)
-                with self._hand_over() as administrator:
-                    if not administrator:
+                with self._hand_over() as allowed:
+                    if not allowed:
                         raise ConnectionResetError("signed out")
                     return self.wfile.write(frame)
             try:

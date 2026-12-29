@@ -355,7 +355,8 @@
       && Array.isArray(data.people) && data.people.every((p) => p && Object.keys(PROVIDERS).includes(p.via)
         && ["id", "login", "invited_as"].every((k) => p[k] && typeof p[k] === "string")
         && ["admin", "member"].includes(p.role) && ["active", "invited", "removed"].includes(p.status)
-        && (p.last_seen === null || (typeof p.last_seen === "number" && p.last_seen >= 0 && p.last_seen < 1e12))));
+        && (p.last_seen === null || (typeof p.last_seen === "number" && p.last_seen >= 0 && p.last_seen < 1e12)))
+      && new Set(data.people.map((p) => p.id)).size === data.people.length);
   }
   async function fetchPeople(load) {
     let data, problem;
@@ -367,12 +368,12 @@
     if (problem) {
       if (!signedIn && $("people-panel").hidden) return false;
       $("people-block").hidden = false;
-      $("people-stale").hidden = problem.status === 404;
+      // Nothing listed yet and no such page: sign-in for other people is off here. A list on screen is kept, and marked.
+      const off = problem.status === 404 && $("people-panel").hidden;
+      $("people-stale").hidden = off;
       $("people-stale-why").textContent = $("people-panel").hidden ? "The list of people couldn't be loaded."
         : "This list couldn't be refreshed, so it may be out of date.";
-      if (problem.status !== 404) return false;
-      $("people-panel").hidden = true;
-      $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
+      if (off) $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
       return false;
     }
     const signin = data.signin; $("people-stale").hidden = true;
@@ -422,7 +423,8 @@
     try {
       const result = await api("/api/team/people", change);
       const readable = result && (change.action === "remove" ? typeof result.removed === "boolean"
-        : result.login && typeof result.login === "string" && result.role === change.role);
+        : typeof result.login === "string" && result.role === change.role
+          && result.login.toLowerCase() === change.login.trim().replace(/^@+/, "").toLowerCase());
       if (!readable) throw new Error("unreadable response");
       if (result.removed === false) problem = unchanged;
     } catch (e) {

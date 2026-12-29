@@ -210,7 +210,8 @@ ON = {"github": True, "google": True}
 
 @pytest.mark.parametrize("body", [
     "<html>", "null", "[]", "{}", json.dumps({"people": [ROW]}), json.dumps({"people": {}, "signin": ON}),
-    json.dumps({"people": [ROW, None], "signin": ON}), json.dumps({"people": [ROW], "signin": {"github": True}}),
+    json.dumps({"people": [ROW, None], "signin": ON}),
+    json.dumps({"people": [ROW, {**ROW, "role": "admin"}], "signin": ON}), json.dumps({"people": [ROW], "signin": {"github": True}}),
     *(json.dumps({"people": [{**ROW, **bad}], "signin": ON}) for bad in (
         {"id": None}, {"login": 5}, {"invited_as": None}, {"role": ""}, {"via": "other"}, {"status": "odd"},
         {"last_seen": "yesterday"}, {"last_seen": 1e300}, {"last_seen": False}, {"last_seen": []}, {"last_seen": -1},
@@ -227,9 +228,33 @@ def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser, 
     assert page.is_visible("#people-stale") and page.is_visible('[aria-label="Remove sam-dev"]')
 
 
+def test_a_list_on_screen_is_marked_when_its_page_is_gone(hosted, browser):  # noqa: F811
+    """QA on #347 (R3-F4): "not found" means switched off only before a list was ever shown."""
+    hosted["team"]["invites"].invite("sam-dev", "member", "aj")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    page.route("**/api/team/people", lambda r: r.fulfill(status=404, json={"error": "not found"}))
+    _tick(page)
+    assert page.is_visible("#people-stale") and page.is_visible('[aria-label="Remove sam-dev"]')
+    page.reload()
+    page.wait_for_selector("#people-hint:has-text('switched off on this host')")
+    assert not page.is_visible("#people-stale") and not page.is_visible("#people-panel")
+
+
+@pytest.mark.parametrize("typed, kept", [(" @Sam-Dev ", "Sam-Dev"), ("Sam@Example.com", "sam@example.com")])
+def test_a_name_the_server_tidied_up_is_still_the_one_that_was_invited(hosted, browser, typed, kept):  # noqa: F811
+    """QA on #347 (R3-F5)."""
+    page = _panel(hosted, browser)
+    page.fill("#invite-login", typed)
+    page.click("#invite button[type=submit]")
+    page.wait_for_selector(f'[aria-label="Remove {kept}"]')
+    assert page.text_content("#people-done") and not page.is_visible("#people-error")
+
+
 @pytest.mark.parametrize("action, body", [
     ("remove", {"removed": "false"}), ("remove", {"removed": 1}), ("remove", {"login": "sam-dev", "role": "member"}),
     ("invite", {"removed": True}), ("invite", {"login": "kim-dev", "role": "admin"}), ("invite", {"login": 5, "role": "member"}),
+    ("invite", {"login": "lee-dev", "role": "member"}),
     ("invite", None)])
 def test_only_an_answer_to_the_change_that_was_asked_for_counts(hosted, browser, action, body):  # noqa: F811
     """QA on #347 (R2-F4)."""

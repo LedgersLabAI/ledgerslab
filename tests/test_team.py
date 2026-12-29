@@ -986,34 +986,47 @@ def test_a_removed_administrators_open_event_stream_ends(hosted, streaming):
         assert b"after" not in seen + stream.read()  # read to its end
 
 
-@pytest.mark.parametrize("removed_after", ["nothing", "retry", "one"])
+@pytest.mark.parametrize("removed_after", ["nothing", "headers", "retry", "one"])
 def test_a_removal_in_the_middle_of_a_batch_stops_the_stream_there(hosted, streaming, removed_after):
     """QA on #347 (R1-F1): access is checked again before every frame, the first one included."""
     base, events, admin = streaming
     for n in ("one", "two", "three"):
         events.add(n, 1, "note", {"text": n + "-sent"})
     access, calls = hosted["team"]["invites"].access, []
-    allowed = {"nothing": 1, "retry": 2, "one": 3}[removed_after]  # the request itself is the first check
+    # The request itself is the first check, then the headers, then each frame.
+    allowed = {"nothing": 1, "headers": 2, "retry": 3, "one": 4}[removed_after]
 
     def removed_later(*args):
         calls.append(args)
         return access(*args) if len(calls) <= allowed else None
     hosted["team"]["invites"].access = removed_later
     status, _, body = _call(base, "/api/jarvis/stream", headers=admin)
-    assert status == 200 and (b"retry:" in body) == (removed_after != "nothing")
+    assert status == (401 if removed_after == "nothing" else 200)  # refused before a stream is opened (R3-F1)
+    assert (b"retry:" in body) == (removed_after in ("retry", "one"))
     assert [n for n in ("one", "two", "three") if f"{n}-sent".encode() in body] == (["one"] if removed_after == "one" else [])
 
 
-@pytest.mark.parametrize("path, checked", [("/api/jarvis/stream", 3), ("/", 2)])
-def test_a_removal_waits_for_what_was_just_allowed_and_nothing_follows_it(hosted, streaming, path, checked):
+@pytest.mark.parametrize("remover", ["this server", "another process"])
+@pytest.mark.parametrize("path, checked", [("/api/jarvis/stream", 2), ("/api/jarvis/stream", 4), ("/", 2)])
+def test_a_removal_waits_for_what_was_just_allowed_and_nothing_follows_it(hosted, streaming, path, checked, remover):
     """QA on #347 (R2-F1, R2-F2): a removal that starts between the last check and the
-    sending ends after the sending, so nothing is ever sent after a removal."""
+    sending ends after the sending, so nothing is ever sent after a removal. That holds for
+    another process sharing the database too (R3-F2)."""
     base, events, admin = streaming
     for n in ("one", "two"):
         events.add(n, 1, "note", {"text": n + "-sent"})
     invites = hosted["team"]["invites"]
-    access, calls, early = invites.access, [], []
-    removal = threading.Thread(target=_remove, args=(invites, "sam-ledgerslab", "aj"))
+    access, people, calls, early = invites.access, invites.people, [], []
+    removing = invites if remover == "this server" else Invites(invites.path)
+    answered = threading.Event()
+
+    def remove_then_wake_the_stream():
+        _remove(removing, "sam-ledgerslab", "aj")
+        events.add("later", 2, "note", {"text": "after-sent"})
+        while not answered.wait(0.05):  # whenever it starts to wait
+            with events.changed:
+                events.changed.notify_all()
+    removal = threading.Thread(target=remove_then_wake_the_stream)
 
     def removal_starts_here(*args):
         calls.append(args)
@@ -1021,16 +1034,20 @@ def test_a_removal_waits_for_what_was_just_allowed_and_nothing_follows_it(hosted
         if len(calls) == checked:  # allowed, but not sent yet
             removal.start()
             removal.join(0.3)
-            early.append(not removal.is_alive())
+            early.append(people()[0]["status"] == "removed")
         return found
     invites.access = removal_starts_here
-    status, _, body = _call(base, path, headers=admin)
+    try:
+        status, _, body = _call(base, path, headers=admin)
+    finally:
+        answered.set()
     removal.join(10)
+    assert b"after-sent" not in body
     assert status == 200 and early == [False] and invites.people()[0]["status"] == "removed"
     if path == "/":
         assert b"jarvis.js" in body and b"team.js" in _call(base, "/", headers=_member_cookie(hosted))[2]
     else:
-        assert b"one-sent" in body  # it had been allowed; a frame after the removal had to ask again
+        assert checked == 2 or b"one-sent" in body  # it had been allowed; what came later had to ask again
         assert _call(base, path, headers=admin)[0] == 401
 
 
@@ -1044,9 +1061,9 @@ def test_a_reader_that_stops_reading_cannot_hold_up_a_removal(hosted, streaming,
 
     def noted(*args):
         found = access(*args)
-        if invites.held().locked():
+        if invites._lock.locked():
             noted.frames += 1
-            if noted.frames == 2:
+            if noted.frames == 3:  # the headers, the first frame, the big one
                 sending.set()
         return found
     noted.frames = 0
