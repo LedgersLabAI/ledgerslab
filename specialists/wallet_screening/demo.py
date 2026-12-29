@@ -78,6 +78,7 @@ class World:
         if path.startswith("/tx/"):
             return {"any": {"bridges": self.bridges.get(path.rsplit("/", 1)[1], [])}}
         found = self.paid.get((query["chains"][0], query["base"][0]), [])
+        found = sorted(found, key=lambda row: -(row["historicalUSD"] or 0))[:int(query["limit"][0])]
         return {"transfers": [{**{k: v for k, v in row.items() if k != "from"},
                                "fromAddress": self._who(row["from"])} for row in found]}
 

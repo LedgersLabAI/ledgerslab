@@ -17,7 +17,7 @@ from urllib.parse import quote, urlencode
 
 from runtime.providers import Transport, no_redirect_transport
 
-from .records import EVM, OK, PENDING, UNAVAILABLE, Exposure, Report, Transfer
+from .records import EVM, OK, PENDING, UNAVAILABLE, Exposure, Report, Transfer, wallet_key
 
 TIMEOUT = 20.0
 TRANSFER_GAP = 1.1  # seconds
@@ -120,6 +120,8 @@ class Client:
             return Report(self.name, UNAVAILABLE, detail="chain not covered")
         try:
             return self.fetch(chain, address)
+        except ValueError:
+            return Report(self.name, UNAVAILABLE, detail="unreadable reply")
         except Unavailable as exc:
             return Report(self.name, UNAVAILABLE, detail=str(exc))
 
@@ -220,7 +222,7 @@ class Arkham(Client):
                 if other:
                     (on, start), owner, kind = other, None, None
             found.append(Transfer(tx, on, start, usd, owner, kind))
-        return found, len(listed) < MAX_TRANSFERS
+        return found, len(listed) < MAX_TRANSFERS  # a full page may have more behind it
 
     def _pace(self) -> None:
         """Arkham allows one transfer lookup a second, and refuses the rest."""
@@ -257,7 +259,8 @@ class TRM(Client):
     def fetch(self, chain, address):
         answer = rows({"all": self.call("POST", "/public/v2/screening/addresses",
                                         [{"address": address, "chain": self.chains[chain]}])}, "all")
-        if len(answer) != 1:
+        # TRM names the wallet it screened. A reply that doesn't is not a result, however empty.
+        if len(answer) != 1 or wallet_key(text(answer[0].get("address")) or "-") != wallet_key(address):
             raise Unavailable("unreadable reply")
         entities, found, worst = rows(answer[0], "entities"), [], "none"
         for entity in entities:  # any of the wallet's owners being sanctioned is direct contact

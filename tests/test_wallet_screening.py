@@ -59,7 +59,8 @@ def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
     ("arkham", {"status": "UNPROCESSED"}), ("arkham", {"status": "NEW"}),
     ("arkham", {"risk_level": 7}), ("chainalysis", {"cluster": {"category": ["x"]}}), ("trm", {"entities": {}}),
     ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]}), ("trm", {"entities": None}),
-    ("trm", {"addressRiskIndicators": None}), ("chainalysis", {"exposures": None}),
+    ("trm", {"addressRiskIndicators": None}), ("trm", {"address": None}),
+    ("trm", {"address": wallet("another")}), ("trm", {"address": ["x"]}), ("chainalysis", {"exposures": None}),
     ("chainalysis", {"addressIdentifications": None}), ("arkham", {"exposure": None})])
 def test_an_unfinished_or_unreadable_answer_never_clears(world, provider, reply):
     world.risk[OUT] = {provider: reply}
@@ -160,8 +161,11 @@ def test_a_failed_trace_holds_even_a_small_withdrawal(world):
 
 
 def test_a_wallet_with_too_many_payments_holds_a_large_withdrawal(world):
-    for i in range(100):
+    for i in range(98):
         world.pay("ethereum", wallet("exchange"), IN, 100 + i)
+    assert world.screener().screen(payout(usd="10000"))["outcome"] == "clear"  # 99, all read
+    for i in range(2):  # Arkham answers with 100 of these 101
+        world.pay("ethereum", wallet("exchange"), IN, 50 + i)
     assert world.screener().screen(payout())["outcome"] == "clear"
     assert rules(world.screener().screen(payout(usd="10000"))) == {"WS-6"}
 
