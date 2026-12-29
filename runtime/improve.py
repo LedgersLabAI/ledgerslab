@@ -91,11 +91,32 @@ def week_spend(records: list[dict], now: float) -> float:
 
 
 def pending(records: list[dict]) -> dict | None:
-    """The newest accepted version that has no pull request yet."""
-    opened = {r.get("cycle") for r in records if r.get("kind") == "opened"}
+    """The newest accepted version that has no pull request yet and is not out of date."""
+    done = {r.get("cycle") for r in records if r.get("kind") in ("opened", "stale")}
     results = [r for r in records if r.get("kind") == "result"]
     last = results[-1] if results else None
-    return last if last and last.get("verdict") == "accept" and last["cycle"] not in opened else None
+    return last if last and last.get("verdict") == "accept" and last["cycle"] not in done else None
+
+
+def todays_tasks() -> list:
+    """The held-out set as it is on disk now, not as this process first read it."""
+    bench.manifest.cache_clear()
+    return bench.frozen_tasks("held_out")
+
+
+def still_current(result: dict, baseline: str, tasks: list) -> bool:
+    """Whether a waiting result was scored against today's version and benchmark,
+    and names the evaluation and candidate that ``publish`` checks. One recorded
+    before those were kept can never be published."""
+    card = result["card"]
+    return bool(card.get("evaluation") and result.get("commit") and result.get("candidate_digest")
+                and card["versions"]["baseline"]["digest"] == baseline
+                and card["benchmark"] == rsi.benchmark(tasks))
+
+
+def retire(records: Journal, result: dict, at: float) -> None:
+    """It needs a fresh evaluation, so it no longer waits: a cycle starts again when due."""
+    records.write({"kind": "stale", "cycle": result["cycle"], "at": at})
 
 
 def tried(records: list[dict]) -> list[dict]:
@@ -131,12 +152,12 @@ def check_due(records: list[dict], now: float) -> None:
 
 
 def check_same_version(gh, repo: Path) -> None:
-    """The version tested must be the one the change would replace."""
-    tree = gh.get(f"{gh.base}/git/trees/{BASE}")
-    theirs = next((e.get("sha") for e in tree.get("tree") or [] if e.get("path") == "agents"), None)
-    ours = git(repo, "rev-parse", "HEAD:agents").decode().strip()
-    if theirs != ours:
-        raise Skipped(f"{BASE} has another agent version than this checkout: promote it first")
+    """The version tested must be the one the change would replace, and the
+    benchmark the one in use there."""
+    tree = {e.get("path"): e.get("sha") for e in gh.get(f"{gh.base}/git/trees/{BASE}").get("tree") or []}
+    for path, what in (("agents", "agent version"), ("bench", "benchmark")):
+        if tree.get(path) != git(repo, "rev-parse", f"HEAD:{path}").decode().strip():
+            raise Skipped(f"{BASE} has another {what} than this checkout: promote it first")
 
 
 # -- the proposal ----------------------------------------------------------------------
@@ -270,11 +291,15 @@ def pull_body(result: dict) -> str:
             f"{json.dumps(card, indent=1, sort_keys=True)}\n```\n\n</details>\n")
 
 
-def publish(gh, records: Journal, result: dict, secret: bytes) -> dict:
-    """Open the pull request for an accepted version whose branch is pushed."""
+def publish(gh, records: Journal, result: dict, secret: bytes, baseline: str, tasks: list) -> dict:
+    """Open the pull request for an accepted version whose branch is pushed. Its
+    scorecard must be this cycle's, against the version in use (``baseline``, its
+    digest) and on today's benchmark ``tasks``."""
     card = result["card"]
-    if not rsi.verify(card, secret) or card["verdict"] != "accept":
-        raise rsi.Refused("RSI-2", "the scorecard is not a signed acceptance")
+    rsi.require_card_for(card, secret, evaluation=result["cycle"], baseline=baseline,
+                         commit=result.get("commit"), candidate=result.get("candidate_digest"), tasks=tasks)
+    if card["verdict"] != "accept":
+        raise rsi.Refused("RSI-2", "the scorecard is not an acceptance")
     branch = BRANCH + card["versions"]["candidate"]["tag"]
     ref = gh.get(f"{gh.base}/git/ref/heads/{branch}")
     if (ref.get("object") or {}).get("sha") != card["versions"]["candidate"]["commit"]:
@@ -330,15 +355,17 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
         raise Skipped("the work is stopped")
     head = git(repo, "rev-parse", "HEAD").decode().strip()
     old = at_commit(repo, head)
+    tasks = todays_tasks()
     waiting = pending(past)
-    if waiting and waiting["card"]["versions"]["baseline"]["digest"] == old.digest:
-        return publish(client(), records, waiting, secret)
+    if waiting:
+        if still_current(waiting, old.digest, tasks):
+            return publish(client(), records, waiting, secret, old.digest, tasks)
+        retire(records, waiting, now())
     check_due(past, now())
     files = files_at(repo, head)
     rule = policy("evaluation")
     runs = rule["min_runs"] if runs is None else runs
-    tasks = len(bench.frozen_tasks("held_out"))
-    reserve = PROPOSAL_USD + 2 * runs * tasks * rule["cell_allowance_usd"]
+    reserve = PROPOSAL_USD + 2 * runs * len(tasks) * rule["cell_allowance_usd"]
     spent = week_spend(past, now())
     if spent + reserve > rule["weekly_share_usd"] + rsi.EPSILON:
         raise Skipped(f"a cycle can cost ${reserve:.2f}, and ${spent:.2f} of the "
@@ -349,8 +376,7 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     prompt = brief(files, evidence(client(), login, secret), tried(past))
     if rsi._names_held_out(prompt):
         raise rsi.Refused("RSI-4", "the proposer's brief names a held-out benchmark task")
-    if hasattr(proposer, "verify_cap") and reserve > proposer.verify_cap():
-        raise BudgetRefused(f"a cycle's ${reserve:.2f} does not fit what is left this week")
+    rsi.check_caps(providers, reserve)
     models = [Stoppable(p, stopped) for p in providers]
     name = secrets.token_hex(6)
     records.write({"kind": "start", "cycle": name, "at": now(), "reserved_usd": reserve,
@@ -370,8 +396,10 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
         result.update(version=version, target=target, files=sorted(changed), reason=reason)
         sha = commit(repo, changed, proposer.vendor, version)
         plan = rsi.prepare(old.version, sha, runs, target=target, repo=repo, env=env)
-        card = rsi.evaluate(plan, models, budget, secret, test_image=test_image, env=env)
-        result.update(verdict=card["verdict"], card=card,
+        card = rsi.evaluate(plan, models, budget, secret, test_image=test_image, env=env,
+                            evaluation=name)
+        result.update(verdict=card["verdict"], card=card, commit=sha,
+                      candidate_digest=plan.candidate.digest,
                       before=card["metrics"]["baseline"][target]["median"],
                       after=card["metrics"]["candidate"][target]["median"])
         if card["verdict"] == "accept":
@@ -388,7 +416,13 @@ def cycle(client: Client, login: str, secret: bytes, issue: int, providers: list
     records.write(result)
     if result["verdict"] != "accept":
         return {k: v for k, v in result.items() if k not in ("kind", "card", "reason")}
-    return publish(client(), records, result, secret)
+    # An evaluation takes hours: look again at the benchmark here and on staging.
+    tasks = todays_tasks()
+    if not still_current(result, old.digest, tasks):
+        retire(records, result, now())
+        raise Skipped("the benchmark changed during the evaluation: the result is out of date")
+    check_same_version(client(), repo)
+    return publish(client(), records, result, secret, old.digest, tasks)
 
 
 def push_branch(repo: Path = ROOT):
