@@ -516,12 +516,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     "importer": LedgerImporter | None, "ingest_secret": bytes, "secure": bool,
     "team": team_from_env(...) | None}.
     Every page then requires a signed-in administrator. With team sign-in on
-    (#166), invited people may also sign in with GitHub: an invited
+    (#166), invited people may also sign in with GitHub or Google: an invited
     administrator counts as one, and a member reaches only ``MEMBER_PATHS``."""
-    from .team import MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError
+    from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
     public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
-              "/auth/github/status"}
+              "/auth/status"}
     assets = {
         "/login": ("text/html; charset=utf-8", "login.html"),
         "/login.js": ("text/javascript; charset=utf-8", "login.js"),
@@ -583,20 +583,22 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 "cross-site", "same-site")
 
         def _person(self):
-            """The person signed in with GitHub (team sign-in), with their
+            """The person signed in with GitHub or Google (team sign-in), with their
             current role, or None. The invite is checked on every request, so
             removing it ends the session at once."""
             if team is None:
                 return None
             who = team["sessions"].read(self.headers.get("Cookie"))
-            if not who or not isinstance(who.get("id"), int):
+            if not who or who.get("via") not in ID_COLUMN:
                 return None
-            role = team["invites"].role_of(who["id"])
-            return {**who, "role": role} if role else None
+            access = team["invites"].access(who["id"], who["via"])
+            if access is None or who["invitation"] != access[1]:
+                return None
+            return {**who, "role": access[0]}
 
         def _signed_in(self):
             """An administrator: the administrator password session, or an
-            invited administrator signed in with GitHub."""
+            invited administrator signed in with GitHub or Google."""
             if hosting is None:
                 return False
             if hosting["session"].valid(self.headers.get("Cookie")):
@@ -645,15 +647,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             return f"; HttpOnly; SameSite={same_site}; Path={path}" + (
                 "; Secure" if hosting["secure"] else "")
 
-        def _callback_uri(self):
+        def _callback_uri(self, provider):
             host = self.headers.get("Host", "").partition(":")[0].lower()
             scheme = "https" if hosting["secure"] else "http"
             port = self.headers.get("Host", "").partition(":")[2]
-            return f"{scheme}://{host}{':' + port if port and not hosting['secure'] else ''}/auth/github/callback"
+            return f"{scheme}://{host}{':' + port if port and not hosting['secure'] else ''}/auth/{provider}/callback"
 
         def _hop(self, location, cookies=()):
             """A tiny same-origin page that moves on to ``location``: after
-            GitHub's cross-site redirect, a SameSite=Strict session cookie is
+            the provider's cross-site redirect, a SameSite=Strict session cookie is
             only sent on a navigation that starts on this site."""
             body = (f'<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={location}">'
                     f'<title>Signing in</title><a href="{location}">Continue</a>').encode()
@@ -668,39 +670,42 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.end_headers()
             self.wfile.write(body)
 
-        def _github_signin(self, parsed):
-            """/auth/github/status (is it on), /auth/github (start) and
-            /auth/github/callback (finish)."""
+        def _provider_signin(self, parsed):
+            """/auth/status (which providers are on) and, for each provider,
+            /auth/<provider> (start) and /auth/<provider>/callback (finish)."""
             host = self.headers.get("Host", "").partition(":")[0].lower()
             if host not in allowed_hosts:
                 return self._json(403, {"error": "untrusted request origin"})
-            if parsed.path == "/auth/github/status":
-                return self._json(200, {"on": team is not None})
-            if team is None:
-                return self._json(404, {"error": "team sign-in is off"})
-            if parsed.path == "/auth/github":
-                try:
-                    url, binding = team["github"].start(self._callback_uri())
-                except TeamError as exc:
-                    return self._json(503, {"error": str(exc)})
-                return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600"
-                                            + self._flags("Lax", "/auth/github")])
-            if parsed.path != "/auth/github/callback":
+            if parsed.path == "/auth/status":
+                return self._json(200, {name: bool(team and team.get(name)) for name in ID_COLUMN})
+            _, _, provider, *rest = parsed.path.split("/")
+            if provider not in ID_COLUMN or rest not in ([], ["callback"]):
                 return self._json(404, {"error": "not found"})
+            flow = team.get(provider) if team else None
+            if flow is None:
+                return self._json(404, {"error": "this sign-in is off"})
+            cookie_flags = self._flags("Lax", f"/auth/{provider}")
+            if not rest:
+                url, binding = flow.start(self._callback_uri(provider))
+                return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600" + cookie_flags])
             try:
-                query = parse_qs(parsed.query, max_num_fields=8)
+                query = parse_qs(parsed.query, max_num_fields=12)
             except ValueError:
                 query = {}
-            clear_state = f"{STATE_COOKIE}=; Max-Age=0" + self._flags("Lax", "/auth/github")
+            clear_state = f"{STATE_COOKIE}=; Max-Age=0" + cookie_flags
             try:
-                user, token = team["github"].finish(
+                user, token = flow.finish(
                     (query.get("code") or [""])[0], (query.get("state") or [""])[0],
-                    _cookie_value(self.headers.get("Cookie"), STATE_COOKIE), self._callback_uri())
+                    _cookie_value(self.headers.get("Cookie"), STATE_COOKIE), self._callback_uri(provider))
+            except UnprovenEmail as exc:
+                return self._hop("/login?team=unproven&amp;as=" + quote(exc.email, safe=""), [clear_state])
             except TeamError:
-                return self._hop("/login?team=failed", [clear_state])
-            if team["invites"].admit(user["id"], user["login"]) is None:
-                return self._hop("/login?team=not-invited&as=" + quote(user["login"]), [clear_state])
-            session = team["sessions"].issue(user["id"], user["login"], token)
+                return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
+            admitted = team["invites"].admit(user["id"], user["login"], provider)
+            if admitted is None:
+                return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
+                                 + quote(user["login"], safe=""), [clear_state])
+            session = team["sessions"].issue(user["id"], user["login"], token, provider, admitted[1])
             return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
 
         def _team_api(self, method, path):
@@ -714,11 +719,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._json(200, {"login": None, "role": "admin", "via": "password"})
                 if person is None:
                     return self._json(401, {"error": "sign in required"})
-                return self._json(200, {"login": person["login"], "role": person["role"], "via": "github"})
+                return self._json(200, {"login": person["login"], "role": person["role"], "via": person["via"]})
             if path != "/api/team/people" or not self._signed_in():
                 return self._json(403, {"error": "administrators only"})
             if method == "GET":
-                return self._json(200, {"people": team["invites"].people()})
+                return self._json(200, {"people": team["invites"].people(),
+                                        "signin": {name: bool(team.get(name)) for name in ID_COLUMN}})
             if not self._trusted() or self.headers.get("X-Requested-With") != "ledgerslab-admin":
                 return self._json(403, {"error": "untrusted request origin"})
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
@@ -729,9 +735,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     raise ValueError
                 actor = (self._person() or {}).get("login") or "administrator"
                 if body.get("action") == "invite":
+                    provider = "google" if "@" in clean_name(body.get("login")) else "github"
+                    if not team.get(provider):
+                        raise TeamError({"google": "Google sign-in is off: invite a GitHub username instead",
+                                         "github": "GitHub sign-in is off: invite an email address instead"}[provider])
                     result = team["invites"].invite(body.get("login"), str(body.get("role") or "member"), actor)
                 elif body.get("action") == "remove":
-                    result = {"removed": team["invites"].remove(body.get("login"), actor)}
+                    result = {"removed": team["invites"].remove(body.get("id"), actor)}
                 else:
                     raise TeamError("action must be invite or remove")
             except TeamError as exc:
@@ -765,10 +775,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
         def do_GET(self):
             parsed = urlsplit(self.path)
-            if hosting is not None and parsed.path.startswith("/auth/github"):
-                # GitHub sends the person back cross-site: checked by host, a
+            if hosting is not None and parsed.path.startswith("/auth/"):
+                # The provider sends the person back cross-site: checked by host, a
                 # one-time state bound to this browser, and PKCE instead.
-                return self._github_signin(parsed)
+                return self._provider_signin(parsed)
             if not self._trusted():
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/healthz":
@@ -870,7 +880,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if not raw:
                 person = self._person()
                 if person and person.get("sid"):
-                    # An administrator signed in with GitHub: bound to their own session.
+                    # An invited administrator: bound to their own session.
                     raw = "t:" + str(person["sid"])
             return hashlib.sha256(raw.encode()).hexdigest()[:32] if raw else None
 
