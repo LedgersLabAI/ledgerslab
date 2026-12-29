@@ -68,7 +68,7 @@ import secrets
 import shlex
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote
@@ -160,6 +160,11 @@ class CommitListCapped(QAError):
 class Deferred(Exception):
     """Nothing could be done now (a stop switch, a budget refusal, an
     administrator control): nothing is recorded and a later pass tries again."""
+
+
+class Busy(Deferred):
+    """The repository's money for this pass is held by pull requests still being worked on.
+    Tried again in the same pass, as soon as one of them gives back what it did not spend."""
 
 
 class OutOfTime(Deferred):
@@ -1379,6 +1384,9 @@ def _take_slot(ctx: Context, n: int, spend: Spend) -> None:
         if (ctx.max_prs is not None and len(ctx.taken) >= ctx.max_prs
                 or ctx.pass_usd is not None and ctx.pot["spent"] + held > ctx.pass_usd + 1e-9):
             # The repository's dollar limit for one pass: nothing reserved, nothing spent.
+            if (ctx.taken and ctx.max_prs is None
+                    and ctx.pot["spent"] + ctx.per_pr_usd <= ctx.pass_usd + 1e-9):
+                raise Busy("this repository's limit for one pass")
             raise Deferred("this repository's limit for one pass")
         ctx.taken.add(n)
         spend.took_slot = True
@@ -1880,7 +1888,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         ws = ctx.make_ws(pr["head"]["ref"])
     except Exception as exc:  # noqa: BLE001  nothing ran and nothing was spent: try again later
         raise Deferred(f"could not prepare the fixer's checkout ({type(exc).__name__})") from None
-    spend = Spend(UNKNOWN_FIX_USD)
+    spend, untested = Spend(UNKNOWN_FIX_USD), False
 
     def before(text: str, max_tokens: int):
         """Before every model call the fixer makes: a stop switch or an
@@ -1930,6 +1938,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             agent.test_command = focused_tests(whole, ws, names, items)
             if ctx.suite_in_ci and agent.test_command == whole:
                 agent.test_command = "true"     # no test beside this change: CI and the next review judge it
+                untested = True
         with attributed("build"):
             outcome = in_time(agent.run("build", brief_))
             if whole and not ctx.suite_in_ci and agent.test_command != whole and outcome.status == "finished" and outcome.tests_passed:
@@ -1937,6 +1946,9 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                 code_, output = ws.run(whole)
                 if code_ != 0:
                     agent.test_command = whole
+                    # One fixer, one allowance of turns: this goes on with what the first run left.
+                    if isinstance(getattr(agent, "max_steps", None), int):
+                        agent.max_steps = max(agent.max_steps - (getattr(outcome, "steps", None) or 0), 0)
                     outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the whole test suite "
                                         "fails with it. Make it pass (untrusted output):\n<untrusted>\n"
                                         + inert(output[-6000:]) + "\n</untrusted>"))
@@ -2017,12 +2029,15 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         except Exception:  # noqa: BLE001, S110  cleanup only
             pass
     ctx.say(n, note_comment(f"fix pushed {sha[:7]}", f"`{provider.vendor}` fixed the blocking checklist "
-                            f"items of the review at {head[:7]}, with the tests passing in the isolated "
-                            f"container (cost {money(cost)}). " + (
+                            f"items of the review at {head[:7]}, " + (
+                                "with no tests run here, because none sits beside this change (its own CI "
+                                "runs them) " if untested else "with the tests passing in the isolated container ")
+                            + f"(cost {money(cost)}). " + (
                                 "A vendor that neither wrote nor fixed this change re-checks the new head "
                                 if ctx.reviewer_fixes else f"QA (`{qa_vendor}`) re-checks the new head ") +
                             "against the checklist once CI has run.", ctx.secret,
-                            {**base_record, "pushed": sha, **charged(), "ok": True}))
+                            {**base_record, "pushed": sha, **charged(), "ok": True,
+                             **({"tests": "not run"} if untested else {})}))
     return {"pr": n, "status": "fix pushed", "vendor": provider.vendor, "sha": sha}
 
 
@@ -2237,9 +2252,41 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
     if lanes == 1:
         results = [one(pr) for pr in prs]
     else:
-        with ThreadPoolExecutor(lanes, thread_name_prefix="qa") as pool:
-            results = list(pool.map(one, prs))
+        results = _in_lanes(ctx, prs, one, lanes)
     return [r for r in results if r is not None]
+
+
+def _in_lanes(ctx: Context, prs: list, one, lanes: int) -> list:
+    """``one`` for every pull request, ``lanes`` at a time, results in order. One that found
+    the repository's money held by the others waits outside the lanes and is read afresh and
+    tried again when any of them ends, so cheap reviews make room in the same pass."""
+    results, waiting = [None] * len(prs), []
+    with ThreadPoolExecutor(lanes, thread_name_prefix="qa") as pool:
+        running = {pool.submit(one, pr): i for i, pr in enumerate(prs)}
+        while running:
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            ended = False
+            for future in done:
+                i, res = running.pop(future), future.result()
+                results[i] = res
+                if res is not None and res.pop("busy", False):
+                    waiting.append(i)
+                else:
+                    ended = True
+            if waiting and (ended or not running):
+                for i in waiting:
+                    running[pool.submit(one, _afresh(ctx, prs[i]))] = i
+                waiting = []
+    return results
+
+
+def _afresh(ctx: Context, pr: dict) -> dict:
+    """The pull request as it is now: it may have been pushed to while it waited."""
+    try:
+        live = ctx.gh.get(f"{ctx.gh.base}/pulls/{pr['number']}")
+    except Exception:  # noqa: BLE001  step() reads its head again before anything is paid for
+        return pr
+    return live if isinstance(live, dict) and live.get("head") else pr
 
 
 def _one(ctx: Context, pr: dict) -> dict:
@@ -2269,6 +2316,7 @@ def _one(ctx: Context, pr: dict) -> dict:
                 publish(ctx, pr, {"status": "deferred"})
             except Exception:  # noqa: BLE001, S110  publication is best effort
                 pass
-        return {"pr": pr["number"], "status": f"deferred: {exc}"[:200]}
+        return {"pr": pr["number"], "status": f"deferred: {exc}"[:200],
+                **({"busy": True} if isinstance(exc, Busy) else {})}
     except Exception as exc:  # noqa: BLE001  one pull request never stops the others
         return {"pr": pr["number"], "status": "error", "error": type(exc).__name__, "detail": str(exc)[:160]}

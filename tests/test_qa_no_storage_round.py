@@ -182,6 +182,38 @@ def test_the_setting_turns_the_round_into_one_that_fixes_until_the_same_day(monk
     assert out == {REPO: [{"status": "the no-storage round is over"}]} and seen == {}
 
 
+def test_a_fix_begun_before_midnight_is_not_pushed_after_it(monkeypatch):
+    writer = {"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "write", "checks": "read"}
+    env = {**ENV, "LEDGERSLAB_QA_FIXES": json.dumps({REPO: {"suite": "ci"}}), "LEDGERSLAB_TEST_IMAGE": "sha256:" + "a" * 64}
+    clock = [datetime(2026, 12, 30, 23, 50, tzinfo=timezone.utc).timestamp()]
+    gh, out = GH([pr(branch="claude/x")]), {}
+
+    def one_pass(ctx, base):
+        c, made = fixing(gh, [quiet("openai", [CHANGES]), quiet("z-ai")], stopped=ctx.stopped)
+
+        class Slow(Fixer):
+            def run(self, *args):
+                clock[0] += 1200                             # the tests end after midnight
+                return super().run(*args)
+        c.make_agent = Slow
+        assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
+        out.update(last=qa.run(c)[0]["status"], pushed=[w for w in made["ws"] if w.pushed], ws=made["ws"])
+        return []
+    real = qa.run
+    calls = []
+
+    def dispatch(ctx, *args, **kw):
+        if calls:
+            return real(ctx, *args, **kw)
+        calls.append(1)
+        return one_pass(ctx, kw.get("base"))
+    monkeypatch.setattr(qa, "run", dispatch)
+    done = run(env, now=clock[0], clock=lambda: clock[0], app=App(perms=writer, transport=API()),
+               transport=OpenRouter(), round_budget=budget())
+    assert done == {REPO: []} and len(out["ws"]) == 1 and out["pushed"] == []
+    assert out["last"] == "deferred: stopped"
+
+
 def test_each_pull_request_is_reviewed_once_even_after_a_new_push():
     gh = GH([pr(branch="claude/x")])
     ps = [quiet("openai"), quiet("z-ai")]

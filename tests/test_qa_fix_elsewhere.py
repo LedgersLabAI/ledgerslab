@@ -165,6 +165,16 @@ def test_a_suite_too_long_to_run_here_is_left_to_that_repositorys_ci(tmp_path):
     c.gh = GH([pr(branch="claude/x")])
     assert qa.run(c)[0]["status"] == "fix pushed"
     assert used == ["cd gateway && python -m pytest -q tests/test_books.py", "true"]
+    said = [c["body"] for c in c.gh.comments[7] if "fix pushed" in c["body"]]
+    assert len(said) == 1 and "no tests run here" in said[0] and "tests passing" not in said[0]   # never told as a pass
+
+
+@pytest.mark.parametrize("test", ["pytest -q", "make test", "python -m pytest -q tests/unit"])
+def test_a_command_that_cannot_be_narrowed_is_refused_when_ci_runs_the_suite(test):
+    """It would look the same as a change with no tests beside it, and be pushed untested."""
+    with pytest.raises(ValueError, match="LEDGERSLAB_QA_FIXES"):
+        parse_fixes(json.dumps({REPO: {"test": test, "suite": "ci"}}), TARGETS)
+    assert parse_fixes(json.dumps({REPO: {"test": test}}), TARGETS)[REPO.lower()].test == test
 
 
 def test_the_mutation_check_runs_the_tests_as_that_repository_does():

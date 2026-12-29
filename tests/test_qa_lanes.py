@@ -80,9 +80,11 @@ def test_requests_under_way_count_against_the_remaining_credit():
         with flight.hold(4.0, lambda: 10.0):
             pass
     assert flight.usd == 0.0
-    with pytest.raises(RuntimeError), flight.hold(6.0, lambda: 10.0):
-        raise RuntimeError
-    with flight.hold(10.0, lambda: 10.0):                   # a failed request gave its share back
+    unsent = ProviderError("refused")
+    unsent.possibly_billed = False
+    with pytest.raises(ProviderError, match="refused"), flight.hold(6.0, lambda: 10.0):
+        raise unsent
+    with flight.hold(10.0, lambda: 10.0):                   # a request never sent gave its share back
         pass
     with pytest.raises(ProviderError), flight.hold(None, lambda: 10.0):
         pass
@@ -251,3 +253,109 @@ def test_a_model_that_would_think_its_reply_away_is_asked_for_less(monkeypatch):
     for entry in (None, {}, {"reasoning": None}, {"reasoning": {"default_effort": "max"}},
                   {"reasoning": {"default_effort": "max", "supported_efforts": ["max", "none"]}}):
         assert calmer_effort(entry) is None
+
+
+# ---------------------------------------------- QA round 1 on #348 (R1-F3, F4, F6) ---
+
+def test_a_fixer_has_one_allowance_of_turns_for_both_runs(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("")
+    gh, allowed = GH([pr()]), []
+
+    class Suite(WS):
+        root = tmp_path
+
+        def run(self, command):
+            return 1, "FAILED tests/test_far_away.py"
+
+    class Agent(Fixer):
+        test_command, max_steps = "python -m pytest -q", 40
+
+        def run(self, mode, brief):
+            allowed.append(self.max_steps)
+            return SimpleNamespace(status="finished", tests_passed=True, cost_usd=0.1, failure=None, summary="", steps=33)
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])
+    c.make_ws, c.make_agent = (lambda branch: Suite(gh, 7)), Agent
+    qa.run(c)
+    qa.run(c)
+    assert allowed == [40, 7]
+
+
+def test_an_agent_with_no_turns_left_makes_no_call(tmp_path):
+    from runtime.agent import Agent
+    asked = []
+    provider = SimpleNamespace(vendor="openai", name="openrouter", model="m", chat=lambda *a, **k: asked.append(a))
+    ws = SimpleNamespace(root=tmp_path, shown=str)
+    try:
+        assert Agent(provider, ws, "true", max_steps=0, task_key="t").run("build", "b").status != "finished"
+    except AttributeError:
+        pytest.fail("the agent worked on with no turns left")
+    assert asked == []
+
+
+def test_pull_requests_kept_out_by_others_get_their_turn_in_the_same_pass():
+    """$6 for the pass and $3 held for each: two at a time. Each review costs $0.20."""
+    class FirstTwo(Together):                               # under way together; the rest as they come
+        def chat(self, *args):
+            return super().chat(*args) if len(self.calls) < 2 else Model.chat(self, *args)
+    gh = GH([pr(n) for n in range(7, 13)])
+    m = FirstTwo(2, "openai", [PASS] * 6)
+    c = ctx(gh, [Model("anthropic"), m])
+    c.pass_usd, c.lanes = 6.0, 4
+    out = qa.run(c)
+    assert [(o["pr"], o["status"]) for o in out] == [(n, "reviewed: qa:pass") for n in range(7, 13)]
+    assert c.pot["spent"] == pytest.approx(1.2) and c.taken == set() and len(m.calls) == 6
+
+
+def test_what_no_longer_fits_the_pass_is_left_for_the_next_one():
+    gh = GH([pr(n) for n in range(7, 11)])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [PASS] * 4, cost=2.0)])
+    c.pass_usd, c.lanes = 6.0, 4
+    out = qa.run(c)
+    assert sorted(o["status"] for o in out) == ["deferred: this repository's limit for one pass"] * 2 + ["reviewed: qa:pass"] * 2
+    assert not any("busy" in o for o in out)
+
+
+def test_a_waiting_pull_request_is_read_again_before_its_turn():
+    gh = GH([pr(n) for n in (7, 8)])
+    release = threading.Event()
+
+    class First(Model):
+        def chat(self, *args):
+            if not self.calls:
+                assert release.wait(5)
+            return super().chat(*args)
+    m = First("openai", [PASS] * 2)
+    c = ctx(gh, [Model("anthropic"), m])
+    c.pass_usd, c.lanes, seen = 3.0, 2, []
+    real = qa._afresh
+
+    def closes(ctx_, pr_):
+        gh.prs[pr_["number"]]["draft"] = True
+        seen.append(pr_["number"])
+        return real(ctx_, pr_)
+    threading.Timer(0.3, release.set).start()
+    from unittest import mock
+    with mock.patch.object(qa, "_afresh", closes):
+        out = qa.run(c)
+    assert len(seen) == 1 and len(m.calls) == 1
+    assert sorted(o["status"] for o in out) == ["draft: not reviewed", "reviewed: qa:pass"]
+
+
+def test_a_request_that_may_have_been_billed_keeps_its_share_of_the_credit():
+    from runtime.providers import ReplyTimeout
+    now = [0.0]
+    flight = InFlight(clock=lambda: now[0])
+    with pytest.raises(ReplyTimeout), flight.hold(6.0, lambda: 10.0):
+        raise ReplyTimeout("no answer")
+    with pytest.raises(ProviderError, match="does not cover"), flight.hold(6.0, lambda: 10.0):
+        pass                                                # the credit reading hasn't caught up
+    unsent = ProviderError("refused")
+    unsent.possibly_billed = False
+    with pytest.raises(ProviderError, match="refused"), flight.hold(4.0, lambda: 10.0):
+        raise unsent
+    with flight.hold(4.0, lambda: 10.0):                    # nothing was sent: nothing is kept for it
+        pass
+    now[0] = 3601.0
+    with flight.hold(10.0, lambda: 10.0):
+        pass

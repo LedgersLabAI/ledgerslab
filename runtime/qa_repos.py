@@ -138,6 +138,11 @@ def parse_fixes(raw: str, targets: list[Target]) -> dict[str, Fix]:
             raise ValueError(f"{name}: setup needs an image to start from, pinned to a sha256 digest")
         if suite not in ("here", "ci"):
             raise ValueError(f"{name}: suite must be here or ci")
+        from .qa import PLAIN_PYTEST
+        if suite == "ci" and not PLAIN_PYTEST.search(test.strip()):
+            # Only this form can be narrowed to the tests beside a change. Any other would
+            # look like "no tests there", and a fix would be pushed without running one.
+            raise ValueError(f"{name}: with suite ci, test must end in: python -m pytest, and options only")
         out[key] = Fix(test.strip(), image, setup.strip(), suite)
     return out
 
@@ -410,8 +415,12 @@ def build_image(image: str, setup: str, source: Path, run=subprocess.run) -> str
             f"FROM {image}\nCOPY . /src\nWORKDIR /src\nRUN {json.dumps(['/bin/sh', '-c', setup])}\n")
         (Path(tmp) / "Dockerfile.dockerignore").write_text(".git\n")
         env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
+        left = GIT_LEFT.get()            # read again: fetching the image took some of it
+        limit = 900 if left is None else min(left(), 900)
+        if limit < 30:
+            raise ValueError("too little of this pass is left to build the repository's test image")
         done = run(["docker", "build", "-q", "--iidfile", f"{tmp}/id", "-f", f"{tmp}/Dockerfile", str(source)],
-                   env={**env, "DOCKER_BUILDKIT": "1"}, capture_output=True, timeout=900)
+                   env={**env, "DOCKER_BUILDKIT": "1"}, capture_output=True, timeout=limit)
         if done.returncode != 0:
             raise ValueError("the repository's test image could not be built")
         built = (Path(tmp) / "id").read_text().strip()
@@ -568,8 +577,11 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             fix = fixes.get(t.repo.lower())
             tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
                               redact=redact, max_steps=max_steps, base=base) if fix else {}
+            # Every request is already held to the round's last day (until_the_deadline). A pass
+            # that fixes must also push nothing after it: from midnight it counts as stopped.
+            halt = (lambda: bool(stopped and stopped()) or round_.over(clock())) if in_round and fix else stopped
             ctx = qa.Context(gh, login, secret, providers,
-                             trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
+                             trusted, stopped=halt, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, pass_usd=repo_usd, lanes=qa.LANES,
                              once=round_.until if in_round and not fix else "", no_storage=in_round,
                              protected=frozenset({base, default}), ends=ends, chain=qa.MAX_CHAIN if fix else 0,

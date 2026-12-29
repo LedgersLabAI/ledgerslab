@@ -101,25 +101,34 @@ def weekly_remaining(data: dict, cap: float) -> float:
     return remaining
 
 
+DOUBT_S = 3600.0        # how long a request that may have been billed still counts as under way
 METADATA_S = 60.0       # a whole look at the key, before a paid call's own time limit starts
 
 
 class InFlight:
     """The most the requests now under way on one key may cost. Agents working at
-    once see the same remaining credit, so each request must fit beside the others."""
+    once see the same remaining credit, so each request must fit beside the others.
+    A request that was sent and brought no answer may still be running at the service,
+    with its charge not yet in the credit reading: it keeps counting for ``DOUBT_S``."""
 
-    def __init__(self):
-        self.lock, self.usd = threading.Lock(), 0.0
+    def __init__(self, clock=time.monotonic):
+        self.lock, self.usd, self.doubtful, self.clock = threading.Lock(), 0.0, [], clock
 
     @contextmanager
     def hold(self, bound: float | None, remaining):
         """``remaining``: called under the lock, so no request ends between the reading and the claim."""
         with self.lock:
-            if bound is None or bound + self.usd > remaining():
+            self.doubtful = [(until, usd) for until, usd in self.doubtful if until > self.clock()]
+            if bound is None or bound + self.usd + sum(usd for _, usd in self.doubtful) > remaining():
                 raise ProviderError("remaining provider credit does not cover the requested token bound")
             self.usd += bound
         try:
             yield
+        except Exception as exc:
+            if getattr(exc, "possibly_billed", True):
+                with self.lock:
+                    self.doubtful.append((self.clock() + DOUBT_S, bound))
+            raise
         finally:
             with self.lock:
                 self.usd -= bound

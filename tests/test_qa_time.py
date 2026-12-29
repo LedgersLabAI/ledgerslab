@@ -571,3 +571,26 @@ def test_fetching_a_test_image_ends_with_the_pass():
     finally:
         workspace.GIT_LEFT.reset(token)
     assert given == [600, 45]
+
+
+def test_building_a_test_image_ends_with_the_pass_too(tmp_path):
+    from runtime import qa_repos, workspace
+    left, given = [100.0], []
+
+    def docker(cmd, timeout, **kw):
+        given.append((cmd[1], timeout))
+        left[0] -= pull if cmd[1] == "pull" else 0
+        if cmd[1] == "build":
+            open(cmd[cmd.index("--iidfile") + 1], "w").write("sha256:" + "a" * 64)
+        return SimpleNamespace(returncode=0)
+    image = "python@sha256:" + "a" * 64
+    token = workspace.GIT_LEFT.set(lambda: left[0])
+    try:
+        pull = 40
+        qa_repos.build_image(image, "x", tmp_path, docker)
+        with pytest.raises(ValueError, match="too little"):     # the second fetch leaves 20 seconds
+            qa_repos.build_image(image, "x", tmp_path, docker)
+    finally:
+        workspace.GIT_LEFT.reset(token)
+    qa_repos.build_image(image, "x", tmp_path, docker)
+    assert given == [("pull", 100.0), ("build", 60.0), ("pull", 60.0), ("pull", 600), ("build", 900)]
