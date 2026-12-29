@@ -1362,13 +1362,13 @@ def test_a_dear_route_gets_a_shorter_reply_so_ordinary_changes_still_fit():
     assert qa.LEAST_TOKENS < small < qa.REVIEW_TOKENS
     assert qa.worst_case(p, "x" * 5_000, small) <= 1.5            # a second vendor could still be asked
     big = qa.allowance(p, "x" * 80_000, 3.0, 3.0)
-    assert big == qa.LEAST_TOKENS and qa.worst_case(p, "x" * 80_000, big) <= 3.0
+    assert qa.LEAST_TOKENS < big < small and qa.worst_case(p, "x" * 80_000, big) <= 3.0
     # Through the real client and the production prices: a 50,000-character diff is reviewed.
     t = Layer()
     files = [{"filename": "runtime/big.py", "status": "added", "patch": "+" + "x" * 50_000}]
     out = qa.run(qa.Context(GH([pr()], files=files), LOGIN, SECRET, [layer(t, pin="openai")], {AJ}))
     assert "limit" not in out[0]["status"] and len(t.calls) == 1
-    assert t.calls[0]["max_tokens"] == qa.LEAST_TOKENS
+    assert qa.LEAST_TOKENS <= t.calls[0]["max_tokens"] < qa.REVIEW_TOKENS
 
 
 def test_a_layer_reply_cut_off_at_its_length_is_known_to_be():

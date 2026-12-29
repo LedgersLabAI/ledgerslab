@@ -208,6 +208,111 @@ def test_the_time_limit_covers_connecting_too(monkeypatch, scheme):
         server.close()
 
 
+class Wall:
+    """``time.monotonic`` for one module, moved by the test."""
+
+    def __init__(self, monkeypatch, module):
+        import time
+        from types import SimpleNamespace
+        self.now = 0.0
+        monkeypatch.setattr(module, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: self.now}))
+
+
+@pytest.mark.parametrize("slow,sent", [(1, None), (560, 2), (599.5, 1)])
+def test_one_call_has_one_time_limit_whatever_is_retried(monkeypatch, slow, sent):
+    from runtime import providers
+    from tests.test_provider_failover import provider
+    wall, given = Wall(monkeypatch, providers), []
+
+    def busy(*args):
+        given.append(providers._CALL_ENDS.get() - wall.now)
+        wall.now += slow if len(given) == 1 else 38
+        return 503, b"{}"
+    p, _ = provider(providers.AnthropicProvider, busy, "claude-x")
+    p.sleep = lambda s: setattr(wall, "now", wall.now + s)
+    with pytest.raises(providers.ProviderError, match="503"):
+        p._post("/v1/messages", {}, {})
+    assert len(given) == (sent or len(providers.RETRY_DELAYS) + 1)
+    assert given[0] == providers.MAX_REPLY_S and given == sorted(given, reverse=True) and given[-1] > 0
+    assert providers._CALL_ENDS.get() is None
+
+
+def test_a_reply_that_finished_just_after_the_limit_is_late(monkeypatch):
+    import http.server
+    import threading
+    from runtime import providers
+
+    class Hello(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    server = http.server.HTTPServer(("127.0.0.1", 0), Hello)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    join = threading.Thread.join
+    # The caller's wait runs out, and the reply finishes before the caller looks.
+    monkeypatch.setattr(threading.Thread, "join", lambda self, timeout=None: join(self))
+    try:
+        assert providers.urllib_transport("POST", url, {}, b"{}", 5) == (200, b"{}")
+        monkeypatch.setattr(providers, "MAX_REPLY_S", 0.0)
+        with pytest.raises(TimeoutError):
+            providers.urllib_transport("POST", url, {}, b"{}", 5)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_fixer_whose_preparation_used_up_the_time_is_never_started(monkeypatch):
+    gh, clock = GH([pr()]), Clock()
+    fixer = Slow(clock, 1, "anthropic")
+    c = timed(gh, clock, [fixer, Model("openai", [CHANGES])], qa.PASS_S)
+    c.chain = 0
+    c.make_agent = lambda provider, ws: setattr(clock, "now", clock.now + 60) or Calls(provider, ws)
+    qa.run(c)
+    before = qa._counted(qa.records(gh, 7, LOGIN, SECRET))
+    c.ends = clock.now + qa.STEP_S["fix"] + 30
+    assert qa.run(c)[0]["status"] == "deferred: too little of this run is left for a fix"
+    assert fixer.calls == [] and qa._counted(qa.records(gh, 7, LOGIN, SECRET)) == before
+
+
+def test_the_longest_affordable_reply_is_asked_for():
+    from types import SimpleNamespace
+    dear = SimpleNamespace(price=1e-4)
+
+    def worst(provider, text, tokens):
+        return tokens * provider.price
+    real, qa.worst_case = qa.worst_case, worst
+    try:
+        assert qa.allowance(dear, "", 3.0, 3.0) == 15_000          # half the limit, so another could be asked
+        dear.price = 3e-4                                          # half fits nothing: all that is left counts
+        assert qa.allowance(dear, "", 3.0, 3.0) == 10_000
+        assert qa.allowance(dear, "", 1.0, 3.0) == qa.LEAST_TOKENS
+    finally:
+        qa.worst_case = real
+
+
+@pytest.mark.parametrize("error,reason,again", [(qa.DiffTooLong("long"), "too large", True),
+                                                (qa.QAError("too many files"), "not whole", False)])
+def test_only_a_length_stop_is_reopened_when_the_limit_grows(monkeypatch, error, reason, again):
+    gh, clock = GH([pr()]), Clock()
+    c = timed(gh, clock, [Model("x-ai", [PASS])], qa.PASS_S)
+
+    def refuse(*args):
+        raise error
+    monkeypatch.setattr(qa, "material", refuse)
+    qa._signoff(c, pr(), {"authors": ["anthropic"]}, [])
+    stop = qa.records(gh, 7, LOGIN, SECRET)[-1]
+    assert stop["reason"] == reason and not qa._outgrown(stop)
+    monkeypatch.setattr(qa, "MAX_PATCH_CHARS", qa.MAX_PATCH_CHARS + 1)
+    assert qa._outgrown(stop) is again
+
+
 def test_an_old_sign_off_stop_is_looked_at_once_more():
     """Before limits were recorded, a sign-off stop said only "too large"."""
     gh, clock = GH([pr()]), Clock()

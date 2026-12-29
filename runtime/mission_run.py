@@ -148,7 +148,8 @@ def week_spend(gh, records: list[dict], login: str, secret: bytes, since: float)
     own ledger. Each journal is read whole, so every attempt is paired with its
     own result; costs posted since ``since`` count, and an attempt started since
     then with no signed result is charged as ``Handover.charged_usd`` charges
-    it (the task's average signed stage cost, at least the fixed estimate).
+    it (the task's average signed stage cost, at least the fixed estimate). So is
+    one started up to ``STOP_GRACE`` earlier: it may have run, and spent, since then.
 
     Scope: the repository's own mission tasks named in readable records. The
     provider key's limit is the bound across every repository."""
@@ -178,7 +179,7 @@ def week_spend(gh, records: list[dict], login: str, secret: bytes, since: float)
                     if at >= since:
                         total += usd
             average = sum(costs) / len(costs) if costs else 0.0
-            total += sum(1 for _, at in open_starts if at >= since) * max(average, UNSETTLED_STAGE_USD)
+            total += sum(1 for _, at in open_starts if at >= since - STOP_GRACE) * max(average, UNSETTLED_STAGE_USD)
     return round(total, 4)
 
 

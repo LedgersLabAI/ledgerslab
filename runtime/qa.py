@@ -913,11 +913,11 @@ def allowance(provider, text: str, room: float, limit: float) -> int:
     expensive model) gets a shorter one, so that a review still fits what is left and,
     where it can, a second vendor could be asked after it. Never below LEAST_TOKENS:
     if that does not fit either, the limit stops the review."""
-    most = min(room, limit / 2)
-    for tokens in range(REVIEW_TOKENS, LEAST_TOKENS, -1000):
-        worst = worst_case(provider, text, tokens)
-        if worst is None or worst <= most:
-            return tokens
+    for most in (min(room, limit / 2), room):
+        for tokens in range(REVIEW_TOKENS, LEAST_TOKENS - 1, -1000):
+            worst = worst_case(provider, text, tokens)
+            if worst is None or worst <= most:
+                return tokens
     return LEAST_TOKENS
 
 
@@ -1611,8 +1611,9 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         m = material(ctx.gh, pr, head, ctx.trusted)
         m["check"] = ctx.required_check
     except QAError as exc:
-        return _stop(ctx, n, head, "sign-off by a person", f"{safe(exc)}.", "too large",
-                     {"patch_limit": MAX_PATCH_CHARS})
+        return _stop(ctx, n, head, "sign-off by a person", f"{safe(exc)}.",
+                     *(("too large", {"patch_limit": MAX_PATCH_CHARS}) if isinstance(exc, DiffTooLong)
+                       else ("not whole",)))
     same_head(ctx.gh, pr, head)
     if pick(ctx.providers, excluded) is None:
         return _stop(ctx, n, head, "sign-off by a person", "No independent third vendor is available. "
@@ -1723,8 +1724,10 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         limit. Returns the call's worst case, which it counts as if its cost
         comes back unknown."""
         ctx.check(provider, "build")
-        if (left := ctx.left()) is not None and left < CALL_S:
-            raise OutOfTime("too little of this run is left for another model call")
+        # The first call needs a whole fix's time: getting ready took some of it.
+        first = counted.completed == 0 and spend.counted == 0
+        if (left := ctx.left()) is not None and left < (STEP_S["fix"] if first else CALL_S):
+            raise OutOfTime("too little of this run is left for " + ("a fix" if first else "another model call"))
         worst = worst_case(provider, text, max_tokens)
         ctx.afford(_counted(history) + spend.counted, spend.reserve(worst))
         return worst

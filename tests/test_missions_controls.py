@@ -319,6 +319,16 @@ def test_week_spend_charges_a_crash_like_the_handover_and_pairs_across_the_windo
     assert run.week_spend(gh, [rec], LOGIN, SECRET, NOW - 7 * 86400) == 9.0
 
 
+@pytest.mark.parametrize("before,counted", [(600, 0.5), (3601, 0.0)])
+def test_a_build_started_just_before_the_week_and_never_settled_counts(before, counted):
+    gh, digest, since = Repo(), "e" * 64, NOW - 7 * 86400
+    gh.at = since - before
+    Journal(gh, 14, digest, LOGIN, SECRET).write({"action": "start", "stage": "ready", "attempt": 1, "vendor": "x",
+                                                  "peer": "p", "head": "a"})
+    rec = {"tasks": [{"issue": 14, "digest": digest}]}
+    assert run.week_spend(gh, [rec], LOGIN, SECRET, since) == counted
+
+
 def test_a_stopped_mission_halts_before_the_next_stage():
     from runtime.live_pilot import PilotRunner
     runner = PilotRunner.__new__(PilotRunner)
