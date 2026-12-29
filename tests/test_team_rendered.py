@@ -213,7 +213,8 @@ ON = {"github": True, "google": True}
     json.dumps({"people": [ROW, None], "signin": ON}), json.dumps({"people": [ROW], "signin": {"github": True}}),
     *(json.dumps({"people": [{**ROW, **bad}], "signin": ON}) for bad in (
         {"id": None}, {"login": 5}, {"invited_as": None}, {"role": ""}, {"via": "other"}, {"status": "odd"},
-        {"last_seen": "yesterday"}, {"last_seen": 1e300}))])
+        {"last_seen": "yesterday"}, {"last_seen": 1e300}, {"last_seen": False}, {"last_seen": []}, {"last_seen": -1},
+        {"via": "constructor"}, {"via": ["github"]}, {"role": "owner"}, {"role": ["admin"]}))])
 def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser, body):  # noqa: F811
     """N8, and QA on #347 (R1-F2): the rows and the time they were loaded stay as they were."""
     hosted["team"]["invites"].invite("sam-dev", "member", "aj")
@@ -224,6 +225,26 @@ def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser, 
     _tick(page)
     assert page.text_content("#people-loaded") == "as before"
     assert page.is_visible("#people-stale") and page.is_visible('[aria-label="Remove sam-dev"]')
+
+
+@pytest.mark.parametrize("action, body", [
+    ("remove", {"removed": "false"}), ("remove", {"removed": 1}), ("remove", {"login": "sam-dev", "role": "member"}),
+    ("invite", {"removed": True}), ("invite", {"login": "kim-dev", "role": "admin"}), ("invite", {"login": 5, "role": "member"}),
+    ("invite", None)])
+def test_only_an_answer_to_the_change_that_was_asked_for_counts(hosted, browser, action, body):  # noqa: F811
+    """QA on #347 (R2-F4)."""
+    hosted["team"]["invites"].invite("sam-dev", "member", "aj")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove sam-dev"]')
+    page.route("**/api/team/people", lambda r: r.continue_() if r.request.method == "GET" else r.fulfill(json=body))
+    if action == "remove":
+        page.click('[aria-label="Remove sam-dev"]')
+    else:
+        page.fill("#invite-login", "kim-dev")
+        page.click("#invite button[type=submit]")
+    page.wait_for_selector("#people-error", state="visible")
+    assert "may or may not have been saved" in page.text_content("#people-error")
+    assert not page.text_content("#people-done")
 
 
 def test_unlocking_with_the_password_loads_the_list(hosted, browser):  # noqa: F811

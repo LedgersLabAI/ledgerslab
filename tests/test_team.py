@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import re
+import socket
 import sqlite3
 import threading
 import urllib.error
@@ -940,56 +941,121 @@ def test_someone_removed_between_two_checks_never_gets_the_administrators_page(h
     assert len(calls) > 2 and status == 200 and b"team.js" in body
 
 
-def test_a_removed_administrators_open_event_stream_ends(hosted):
-    """N10: nothing more is sent on a stream opened before the removal."""
-    events, invites = EventLog(), hosted["team"]["invites"]
-    events.add("one", 1, "note", {"text": "before"})
+class _Watched(threading.Condition):
+    """Says when a stream has started to wait. It says so while holding the lock,
+    which only the wait itself gives up, so a notification after it isn't missed."""
+
+    def __init__(self):
+        super().__init__()
+        self.waiting = threading.Event()
+
+    def wait(self, timeout=None):
+        self.waiting.set()
+        return super().wait(timeout)
+
+
+@pytest.fixture
+def streaming(hosted):
+    """The same team, on a host with an event log: (address, events, an administrator's cookie)."""
+    events = EventLog()
+    events.changed = _Watched()
     hosting = {"session": SessionAuth(), "auth": None, "secure": False, "importer": None, "ingest_secret": SECRET,
                "team": hosted["team"]}
-    admin = _member_cookie(hosted, role="admin")
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
         Tower(str(hosted["tmp"] / "dash.db"), {}, None), {HOST}, None, hosting, SimpleNamespace(events=events)))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}/api/jarvis/stream",
-                                     headers={"Host": HOST, **admin})
-        with urllib.request.urlopen(req, timeout=10) as stream:
-            seen = b""
-            while b"before" not in seen:
-                chunk = stream.read1(65536)
-                assert chunk, "the stream ended before its first event"
-                seen += chunk
-            assert _remove(invites, "sam-ledgerslab", "aj")
-            events.add("two", 2, "note", {"text": "after"})  # wakes the stream
-            assert b"after" not in seen + stream.read()  # read to its end
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", events, _member_cookie(hosted, role="admin")
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_a_removed_administrators_open_event_stream_ends(hosted, streaming):
+    """N10: nothing more is sent on a stream opened before the removal."""
+    base, events, admin = streaming
+    events.add("one", 1, "note", {"text": "before"})
+    req = urllib.request.Request(base + "/api/jarvis/stream", headers={"Host": HOST, **admin})
+    with urllib.request.urlopen(req, timeout=10) as stream:
+        seen = b""
+        while b"before" not in seen:
+            chunk = stream.read1(65536)
+            assert chunk, "the stream ended before its first event"
+            seen += chunk
+        assert events.changed.waiting.wait(10)
+        assert _remove(hosted["team"]["invites"], "sam-ledgerslab", "aj")
+        events.add("two", 2, "note", {"text": "after"})  # wakes the stream
+        assert b"after" not in seen + stream.read()  # read to its end
 
 
 @pytest.mark.parametrize("removed_after", ["nothing", "retry", "one"])
-def test_a_removal_in_the_middle_of_a_batch_stops_the_stream_there(hosted, removed_after):
+def test_a_removal_in_the_middle_of_a_batch_stops_the_stream_there(hosted, streaming, removed_after):
     """QA on #347 (R1-F1): access is checked again before every frame, the first one included."""
-    events, invites = EventLog(), hosted["team"]["invites"]
+    base, events, admin = streaming
     for n in ("one", "two", "three"):
         events.add(n, 1, "note", {"text": n + "-sent"})
-    hosting = {"session": SessionAuth(), "auth": None, "secure": False, "importer": None, "ingest_secret": SECRET,
-               "team": hosted["team"]}
-    admin = _member_cookie(hosted, role="admin")
-    access, calls = invites.access, []
+    access, calls = hosted["team"]["invites"].access, []
     allowed = {"nothing": 1, "retry": 2, "one": 3}[removed_after]  # the request itself is the first check
 
     def removed_later(*args):
         calls.append(args)
         return access(*args) if len(calls) <= allowed else None
-    invites.access = removed_later
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
-        Tower(str(hosted["tmp"] / "dash.db"), {}, None), {HOST}, None, hosting, SimpleNamespace(events=events)))
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        status, _, body = _call(f"http://127.0.0.1:{httpd.server_address[1]}", "/api/jarvis/stream", headers=admin)
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
+    hosted["team"]["invites"].access = removed_later
+    status, _, body = _call(base, "/api/jarvis/stream", headers=admin)
     assert status == 200 and (b"retry:" in body) == (removed_after != "nothing")
     assert [n for n in ("one", "two", "three") if f"{n}-sent".encode() in body] == (["one"] if removed_after == "one" else [])
+
+
+@pytest.mark.parametrize("path, checked", [("/api/jarvis/stream", 3), ("/", 2)])
+def test_a_removal_waits_for_what_was_just_allowed_and_nothing_follows_it(hosted, streaming, path, checked):
+    """QA on #347 (R2-F1, R2-F2): a removal that starts between the last check and the
+    sending ends after the sending, so nothing is ever sent after a removal."""
+    base, events, admin = streaming
+    for n in ("one", "two"):
+        events.add(n, 1, "note", {"text": n + "-sent"})
+    invites = hosted["team"]["invites"]
+    access, calls, early = invites.access, [], []
+    removal = threading.Thread(target=_remove, args=(invites, "sam-ledgerslab", "aj"))
+
+    def removal_starts_here(*args):
+        calls.append(args)
+        found = access(*args)
+        if len(calls) == checked:  # allowed, but not sent yet
+            removal.start()
+            removal.join(0.3)
+            early.append(not removal.is_alive())
+        return found
+    invites.access = removal_starts_here
+    status, _, body = _call(base, path, headers=admin)
+    removal.join(10)
+    assert status == 200 and early == [False] and invites.people()[0]["status"] == "removed"
+    if path == "/":
+        assert b"jarvis.js" in body and b"team.js" in _call(base, "/", headers=_member_cookie(hosted))[2]
+    else:
+        assert b"one-sent" in body  # it had been allowed; a frame after the removal had to ask again
+        assert _call(base, path, headers=admin)[0] == 401
+
+
+def test_a_reader_that_stops_reading_cannot_hold_up_a_removal(hosted, streaming, monkeypatch):
+    """QA on #347 (R2-F1): it is cut off instead."""
+    monkeypatch.setattr("runtime.tower.HAND_OVER_SECONDS", 0.5)
+    base, events, admin = streaming
+    invites = hosted["team"]["invites"]
+    events.add("big", 1, "note", {"text": "x" * 30_000_000})  # more than the sockets hold
+    access, sending = invites.access, threading.Event()
+
+    def noted(*args):
+        found = access(*args)
+        if invites.held().locked():
+            noted.frames += 1
+            if noted.frames == 2:
+                sending.set()
+        return found
+    noted.frames = 0
+    invites.access = noted
+    host, port = base.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as reader:
+        reader.sendall(f"GET /api/jarvis/stream HTTP/1.1\r\nHost: {HOST}\r\nCookie: {admin['Cookie']}\r\n\r\n".encode())
+        assert sending.wait(10)
+        removal = threading.Thread(target=_remove, args=(invites, "sam-ledgerslab", "aj"))
+        removal.start()
+        removal.join(8)
+        assert not removal.is_alive() and invites.people()[0]["status"] == "removed"

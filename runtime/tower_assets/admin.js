@@ -352,9 +352,10 @@
   function loadPeople() { newestResult = fetchPeople(++newestLoad); return newestResult; }
   function readablePeople(data) {
     return Boolean(data && data.signin && Object.keys(PROVIDERS).every((p) => typeof data.signin[p] === "boolean")
-      && Array.isArray(data.people) && data.people.every((p) => p && PROVIDERS[p.via]
-        && ["id", "login", "invited_as", "role"].every((k) => p[k] && typeof p[k] === "string")
-        && ["active", "invited", "removed"].includes(p.status) && Math.abs(p.last_seen ?? 0) < 1e12));
+      && Array.isArray(data.people) && data.people.every((p) => p && Object.keys(PROVIDERS).includes(p.via)
+        && ["id", "login", "invited_as"].every((k) => p[k] && typeof p[k] === "string")
+        && ["admin", "member"].includes(p.role) && ["active", "invited", "removed"].includes(p.status)
+        && (p.last_seen === null || (typeof p.last_seen === "number" && p.last_seen >= 0 && p.last_seen < 1e12))));
   }
   async function fetchPeople(load) {
     let data, problem;
@@ -420,8 +421,10 @@
     let problem = "";
     try {
       const result = await api("/api/team/people", change);
-      if (result && result.removed === false) problem = unchanged;
-      else if (!result || !(result.removed || result.login)) throw new Error("unreadable response");
+      const readable = result && (change.action === "remove" ? typeof result.removed === "boolean"
+        : result.login && typeof result.login === "string" && result.role === change.role);
+      if (!readable) throw new Error("unreadable response");
+      if (result.removed === false) problem = unchanged;
     } catch (e) {
       problem = e.status ? e.message : "No clear answer came back, so that change may or may not have been saved. Check the list.";
     }

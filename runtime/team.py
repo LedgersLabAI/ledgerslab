@@ -175,6 +175,12 @@ class Invites:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
+    def held(self):
+        """While this is held, nobody is invited, admitted or removed by this
+        process. What is sent under it, after checking ``access``, was sent
+        before any later removal. Keep it short: a removal waits for it."""
+        return self._lock
+
     def invite(self, login, role: str, actor: str) -> dict:
         """Every invitation gets its own random id, also when the same name is
         invited again. Removing people and checking sessions both go by it.
