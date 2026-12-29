@@ -878,11 +878,13 @@ def mutation(make_ws, pr: dict, m: dict) -> dict | None:
 
 # ---------------------------------------------------------------- review ---
 
-REVIEW_TOKENS = 6000
+# Models that think before they answer spend this same allowance on the thinking, so it
+# leaves room for both; a cut-off reply is unreadable and still paid for.
+REVIEW_TOKENS = 16_000
 
 
 def review(provider, m: dict, ci: str, lessons: str, author_known: bool, previous: list,
-           signoff: bool = False) -> tuple[Review | None, float | None]:
+           signoff: bool = False, seen: dict | None = None) -> tuple[Review | None, float | None]:
     with attributed("verify"):
         c = provider.chat(SYSTEM + (SIGNOFF if signoff else ""),
                           [{"role": "user", "content": prompt(m, ci, lessons, author_known, previous)}],
@@ -892,6 +894,11 @@ def review(provider, m: dict, ci: str, lessons: str, author_known: bool, previou
     cost = c.cost_usd if getattr(c, "measured", True) else None
     result = parse(c.text, previous, m.get("criteria_ids") or m.get("criteria_count", 0))
     if result is None:
+        if seen is not None:       # why, in fixed words and numbers; never the reply itself
+            tokens = getattr(c, "output_tokens", None)
+            seen["why"] = ("cut off" if getattr(c, "truncated", False) is True
+                           else "empty" if not str(c.text or "").strip() else "not the agreed format")
+            seen["output_tokens"] = tokens if type(tokens) is int else None
         return None, cost
     result.vendor, result.model, result.cost_usd = c.vendor, c.model, cost
     if ci == "failed":
@@ -1327,7 +1334,8 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         ctx.afford(counted + spend.counted, spend.reserve(worst))
         excluded = excluded | {provider.vendor}
         try:
-            result, cost = review(provider, m, ci, lessons, known, previous, signoff)
+            seen: dict = {}
+            result, cost = review(provider, m, ci, lessons, known, previous, signoff, seen)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
@@ -1355,10 +1363,11 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         if result is not None:
             return result
         ctx.say(n, note_comment(f"`{provider.vendor}` gave no readable review",
-                                "it is passed over for this head; the next independent vendor reviews.",
+                                f"the reply was {seen.get('why', 'unreadable')}. It is passed over for this "
+                                "head; the next independent vendor reviews.",
                                 ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                                         "kind": "attempt", "vendor": provider.vendor,
-                                                        "signoff": signoff, "cost_usd": cost,
+                                                        "signoff": signoff, "cost_usd": cost, **seen,
                                                         "at": ctx.clock()})))
 
 

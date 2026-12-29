@@ -575,6 +575,22 @@ def test_only_an_outgrown_length_limit_reopens_a_skipped_head():
     assert not qa._outgrown({"patch_limit": True}) and not qa._outgrown({})
 
 
+@pytest.mark.parametrize("text,truncated,why", [
+    ('{"verdict": "pa', True, "cut off"), ("  ", False, "empty"),
+    ("Looks good: SECRET-LOOKING-REPLY", False, "not the agreed format")])
+def test_an_unreadable_reply_says_why_without_quoting_it(text, truncated, why):
+    class Odd(Model):
+        def chat(self, *a, **kw):
+            c = super().chat(*a, **kw)
+            c.truncated, c.output_tokens = truncated, 16000
+            return c
+    gh = GH([pr()])
+    assert qa.run(ctx(gh, [Model("anthropic"), Odd("deepseek", [text]), Model("openai", [PASS])]))
+    notes = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt"]
+    assert [(r["vendor"], r["why"], r["output_tokens"]) for r in notes] == [("deepseek", why, 16000)]
+    assert not any("SECRET-LOOKING-REPLY" in b for b in gh.bodies())
+
+
 def test_never_reviewed_in_part():
     many = [{"filename": f"f{i}.py", "status": "added", "patch": "+x"} for i in range(qa.MAX_FILES + 1)]
     huge = [{"filename": "runtime/big.py", "status": "modified", "changes": 5000}]   # GitHub sent no patch
@@ -1186,7 +1202,7 @@ def test_promotion_qa_follow_up_findings():
     # A review whose cost is unknown keeps its worst case on later passes, not a flat $1.00.
     gh = GH([pr()])
     priced = Priced("openai", [CHANGES], cost=None)
-    priced.budget = SimpleNamespace(price=lambda name, model: (1.0, 300.0))   # a review's worst case: about $1.80
+    priced.budget = SimpleNamespace(price=lambda name, model: (1.0, 112.5))   # a review's worst case: about $1.80
     qa.run(ctx(gh, [Model("anthropic"), priced]))
     review = qa.records(gh, 7, LOGIN, SECRET)[-1]
     assert review["kind"] == "review" and review["cost_usd"] is None and review["counted_usd"] > 1.0
@@ -1268,7 +1284,7 @@ def test_codex_promotion_findings_b2_an_estimate_is_not_a_measurement():
     """A provider cost the service did not measure counts at QA's worst case."""
     gh = GH([pr()])
     unmeasured = Priced("openai", [PASS], cost=0.07, measured=False)   # the provider's own estimate
-    unmeasured.budget = SimpleNamespace(price=lambda name, model: (1.0, 300.0))
+    unmeasured.budget = SimpleNamespace(price=lambda name, model: (1.0, 112.5))
     qa.run(ctx(gh, [Model("anthropic"), unmeasured]))
     review = next(r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review")
     assert review["cost_usd"] is None                        # not claimed as measured

@@ -7,6 +7,7 @@ inject a fake ``Transport`` so no network or paid call is made.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import threading
 import math
@@ -32,12 +33,31 @@ log = logging.getLogger("ledgerslab.providers")
 Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
 
 
+# ``timeout`` limits each wait for data, so a reply that trickles in (a service
+# sending keep-alive blanks while a model thinks) could hold a pass for ever.
+# This limits the whole reply. It is not retried: the model may have been billed.
+MAX_REPLY_S = 600.0
+
+
+def _read(resp, started: float) -> bytes:
+    """The whole body, or ``TimeoutError`` once the request has taken ``MAX_REPLY_S``."""
+    parts = []
+    while part := resp.read1(65536):
+        parts.append(part)
+        if time.monotonic() - started > MAX_REPLY_S:
+            raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
+    if resp.length:                      # the connection closed before the announced end
+        raise http.client.IncompleteRead(b"".join(parts), resp.length)
+    return b"".join(parts)
+
+
 def urllib_transport(method, url, headers, body, timeout):
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     ctx = ssl.create_default_context()
+    started = time.monotonic()
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            return resp.status, resp.read()
+            return resp.status, _read(resp, started)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
 
@@ -53,9 +73,10 @@ def no_redirect_transport(method, url, headers, body, timeout):
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     opener = urllib.request.build_opener(
         _NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    started = time.monotonic()
     try:
         with opener.open(req, timeout=timeout) as resp:
-            return resp.status, resp.read()
+            return resp.status, _read(resp, started)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
 
