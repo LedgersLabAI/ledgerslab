@@ -354,9 +354,11 @@ class GitHubReader:
                     events += batch
                     if len(batch) < 100:
                         break
-            except (OSError, RuntimeError, ValueError):
+                at = handed_over_at(events)
+            except (OSError, RuntimeError, ValueError, TypeError, AttributeError):   # the last two: not a list of events
+                print(f"watchdog: the history of #{issue['number']} could not be read; "
+                      "its deadline is counted from its last change", file=sys.stderr)
                 continue
-            at = handed_over_at(events)
             if at is not None:
                 found[issue["number"]] = at
         return found

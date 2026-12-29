@@ -17,7 +17,25 @@ class Slow(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        self.send_response(200)
+        if self.path == "/late-headers":             # the status line itself trickles in
+            try:
+                for letter in b"HTTP/1.1 200 OK" + b" " * 100:
+                    self.wfile.write(bytes([letter]))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except OSError:
+                pass
+            return
+        if self.path == "/late-end":                 # all the data, then the end only after the limit
+            self.send_response(200)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"{}")
+            self.wfile.flush()
+            time.sleep(0.8)
+            self.close_connection = True
+            return
+        self.send_response(500 if self.path == "/slow-error" else 200)
         if self.path == "/short":                    # announces more than it sends
             self.send_header("Content-Length", "50")
             self.end_headers()
@@ -27,7 +45,7 @@ class Slow(BaseHTTPRequestHandler):
         self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         try:
-            for _ in range(100 if self.path == "/trickle" else 3):
+            for _ in range(100 if self.path in ("/trickle", "/slow-error") else 3):
                 self.wfile.write(b"1\r\n \r\n")       # a keep-alive blank
                 self.wfile.flush()
                 time.sleep(0.05)
@@ -46,13 +64,14 @@ def url():
     server.server_close()
 
 
+@pytest.mark.parametrize("path", ["/trickle", "/slow-error", "/late-headers", "/late-end"])
 @pytest.mark.parametrize("transport", [providers.urllib_transport, providers.no_redirect_transport])
-def test_a_trickling_reply_ends_at_the_limit(url, transport, monkeypatch):
+def test_a_slow_exchange_ends_at_the_limit(url, transport, path, monkeypatch):
     monkeypatch.setattr(providers, "MAX_REPLY_S", 0.4)
     started = time.monotonic()
     with pytest.raises(TimeoutError):               # each wait is far below the 2 second timeout
-        transport("POST", url + "/trickle", {}, b"{}", 2.0)
-    assert time.monotonic() - started < 2.0
+        transport("POST", url + path, {}, b"{}", 2.0)
+    assert time.monotonic() - started < 0.7
 
 
 @pytest.mark.parametrize("transport", [providers.urllib_transport, providers.no_redirect_transport])
@@ -73,6 +92,23 @@ def test_a_reply_past_the_limit_counts_as_possibly_billed():
         raise TimeoutError("the reply took too long")
     budget = Budget(Store(), BudgetPolicy(total_usd=1.0), enabled=True, env={})
     provider = providers.OpenAIProvider("gpt-6.2-sol", budget, api_key="k" * 20, transport=late)
-    with pytest.raises(Exception) as err:
+    with pytest.raises(providers.ProviderError) as err:     # one failed call, to every caller
         provider.chat("s", [{"role": "user", "content": "x"}], 10)
-    assert getattr(err.value, "possibly_billed", False) is True
+    assert err.value.possibly_billed is True and isinstance(err.value, TimeoutError)
+
+
+def test_a_late_reply_counts_its_worst_case_through_the_real_transport(url, monkeypatch):
+    from runtime import qa
+    from runtime.budget import Budget, BudgetPolicy
+    from runtime.store import Store
+    from tests.test_qa import GH, LOGIN, PASS, SECRET, Model, ctx, pr
+    monkeypatch.setattr(providers, "MAX_REPLY_S", 0.3)
+    budget = Budget(Store(), BudgetPolicy(total_usd=50.0), enabled=True, env={})
+    slow = providers.OpenAIProvider("gpt-6.2-sol", budget, api_key="k" * 20, transport=lambda m, u, h, b, t:
+                                    providers.urllib_transport(m, url + "/trickle", h, b, 2.0))
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), slow, Model("x-ai", [PASS])])
+    assert qa.run(c)[0]["status"].startswith("reviewed")
+    late = next(r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt")
+    assert late["vendor"] == "openai" and late["cost_usd"] is None and late["counted_usd"] > 0
+    assert budget.spent() > 0

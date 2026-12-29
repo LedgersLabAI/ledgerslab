@@ -1059,8 +1059,8 @@ def test_r5f3_the_task_and_pull_request_limits_check_the_full_bound(tmp_path):
     # The pull request's limit is checked against the same bound before a call is sent.
     t = Layer()
     p = layer(t, pin="openai")
-    worst = qa.worst_case(p, "x" * 1000, qa.REVIEW_TOKENS)
-    assert worst == pytest.approx(bmod.cost(prices[("ajllm", "standard")], 1256, qa.REVIEW_TOKENS))
+    worst = qa.worst_case(p, "x" * 1000, qa.LEAST_TOKENS)      # the shortest reply it may ask for
+    assert worst == pytest.approx(bmod.cost(prices[("ajllm", "standard")], 1256, qa.LEAST_TOKENS))
     out = qa.run(qa.Context(GH([pr()]), LOGIN, SECRET, [p], {AJ}, per_pr_usd=worst / 2))
     assert t.calls == [] and "limit" in out[0]["status"]
 
@@ -1354,3 +1354,23 @@ def test_a_private_pass_that_cannot_start_is_an_error_beside_ledgers_labs_result
     assert out["all"][0]["status"] == "error"
     report, code = m.qa_outcome([{"pr": 1, "status": "reviewed: qa:pass"}], out, [])
     assert code == 2 and report["qa"][0]["status"] == "reviewed: qa:pass"
+
+
+def test_a_dear_route_gets_a_shorter_reply_so_ordinary_changes_still_fit():
+    p = layer(Layer(), pin="openai")
+    small = qa.allowance(p, "x" * 5_000, 3.0, 3.0)
+    assert qa.LEAST_TOKENS < small < qa.REVIEW_TOKENS
+    assert qa.worst_case(p, "x" * 5_000, small) <= 1.5            # a second vendor could still be asked
+    big = qa.allowance(p, "x" * 80_000, 3.0, 3.0)
+    assert big == qa.LEAST_TOKENS and qa.worst_case(p, "x" * 80_000, big) <= 3.0
+    # Through the real client and the production prices: a 50,000-character diff is reviewed.
+    t = Layer()
+    files = [{"filename": "runtime/big.py", "status": "added", "patch": "+" + "x" * 50_000}]
+    out = qa.run(qa.Context(GH([pr()], files=files), LOGIN, SECRET, [layer(t, pin="openai")], {AJ}))
+    assert "limit" not in out[0]["status"] and len(t.calls) == 1
+    assert t.calls[0]["max_tokens"] == qa.LEAST_TOKENS
+
+
+def test_a_layer_reply_cut_off_at_its_length_is_known_to_be():
+    p = layer(Layer(), pin="openai")
+    assert p._truncated({"finish_reason": "max_tokens"}) and not p._truncated({"finish_reason": "stop"})

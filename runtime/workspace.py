@@ -342,7 +342,11 @@ class Workspace:
         return "replaced 1 occurrence"
 
     # -- tests and commits -------------------------------------------------
+    time_left = None      # callable: seconds this checkout's commands may still take; None: no limit
+
     def run(self, command: str, timeout: int = 900) -> tuple[int, str]:
+        if self.time_left is not None:
+            timeout = max(1, min(timeout, int(self.time_left())))
         env = {k: v for k, v in os.environ.items()
                if not any(t in k for t in ("KEY", "TOKEN", "SECRET", "PASSWORD"))}
         env["CI"] = "true"

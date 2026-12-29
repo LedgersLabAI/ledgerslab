@@ -1,4 +1,5 @@
 """Watchdog rules, reading and delivery, with synthetic data only."""
+import contextlib
 import io
 import json
 import unittest
@@ -385,6 +386,18 @@ class DeadlineTest(unittest.TestCase):
                                      "created_at": iso(NOW - 3 * H)}]).encode()
         found = wd.GitHubReader("o/r", "t", transport).handed_over([self.late(n=1), self.late(n=2)], NOW - 24 * H)
         self.assertEqual(found, {2: ts(3)})
+
+    def test_a_history_that_is_not_a_list_of_events_is_said_and_passed_over(self):
+        def transport(method, url, headers, body, timeout):
+            if "/issues/1/" in url:
+                return 200, b"[null]"
+            return 200, json.dumps([{"event": "labeled", "label": {"name": "ready"},
+                                     "created_at": iso(NOW - 3 * H)}]).encode()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            found = wd.GitHubReader("o/r", "t", transport).handed_over([self.late(n=1), self.late(n=2)], NOW - 24 * H)
+        self.assertEqual(found, {2: ts(3)})
+        self.assertIn("#1", err.getvalue())
 
     def test_a_long_history_is_read_past_its_first_page(self):
         def transport(method, url, headers, body, timeout):

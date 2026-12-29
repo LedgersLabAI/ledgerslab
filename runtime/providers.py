@@ -35,31 +35,77 @@ Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
 
 # ``timeout`` limits each wait for data, so a reply that trickles in (a service
 # sending keep-alive blanks while a model thinks) could hold a pass for ever.
-# This limits the whole reply. It is not retried: the model may have been billed.
+# This limits the whole exchange: connecting, headers and body, whether it
+# succeeds or fails. It is not retried: the model may have been billed.
 MAX_REPLY_S = 600.0
 
 
-def _read(resp, started: float) -> bytes:
-    """The whole body, or ``TimeoutError`` once the request has taken ``MAX_REPLY_S``."""
-    parts = []
-    while part := resp.read1(65536):
-        parts.append(part)
-        if time.monotonic() - started > MAX_REPLY_S:
+class _Limit:
+    """Ends an exchange still running after ``MAX_REPLY_S`` by shutting its
+    connections down, which wakes whatever read is waiting on them."""
+
+    def __init__(self):
+        self.late, self.sockets, self.lock = False, [], threading.Lock()
+        self.timer = threading.Timer(MAX_REPLY_S, self.end)
+        self.timer.daemon = True
+
+    def end(self):
+        with self.lock:
+            self.late = True
+            for sock in self.sockets:
+                try:
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass                 # it has closed already
+
+    def check(self):
+        if self.late:
             raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
-    if resp.length:                      # the connection closed before the announced end
-        raise http.client.IncompleteRead(b"".join(parts), resp.length)
-    return b"".join(parts)
+
+    def connection(self, kind):
+        """``kind`` of connection, whose socket is shut down at the limit."""
+        limit = self
+
+        class Limited(kind):
+            def connect(self):
+                super().connect()
+                with limit.lock:
+                    limit.sockets.append(self.sock)
+                limit.check()
+        return Limited
+
+
+def _exchange(method, url, headers, body, timeout, *handlers):
+    limit, ctx = _Limit(), ssl.create_default_context()
+
+    class Http(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(limit.connection(http.client.HTTPConnection), req)
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(limit.connection(http.client.HTTPSConnection), req, context=ctx)
+    opener = urllib.request.build_opener(Http, Https, *handlers)
+    limit.timer.start()
+    try:
+        try:
+            with opener.open(urllib.request.Request(url, data=body, method=method, headers=headers),
+                             timeout=timeout) as resp:
+                out = resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            with exc:
+                out = exc.code, exc.read()
+    except Exception:
+        limit.check()                    # cut off here, whatever that looked like to the reader
+        raise
+    finally:
+        limit.timer.cancel()
+    limit.check()
+    return out
 
 
 def urllib_transport(method, url, headers, body, timeout):
-    req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    ctx = ssl.create_default_context()
-    started = time.monotonic()
-    try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-            return resp.status, _read(resp, started)
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+    return _exchange(method, url, headers, body, timeout)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -70,19 +116,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def no_redirect_transport(method, url, headers, body, timeout):
     """``urllib_transport`` that never follows a redirect, for services whose
     address is configured rather than fixed (the key must not go anywhere else)."""
-    req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    opener = urllib.request.build_opener(
-        _NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
-    started = time.monotonic()
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            return resp.status, _read(resp, started)
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+    return _exchange(method, url, headers, body, timeout, _NoRedirect)
 
 
 class ProviderError(Exception):
     """A provider call failed. Messages never contain credentials."""
+
+
+class ReplyTimeout(ProviderError, TimeoutError):
+    """The request was sent and no whole reply came in time: possibly billed, and one
+    failed call to every caller, never the end of the run that made it."""
+    possibly_billed = True
 
 
 # Statuses that mean "refused before any generation, try again shortly":
@@ -187,6 +231,8 @@ class Provider:
         for delay in (*RETRY_DELAYS, None):
             try:
                 status, body = self.transport("POST", url, headers, data, self.timeout)
+            except TimeoutError as exc:
+                raise ReplyTimeout(f"{self.name}: {str(exc)[:80] or 'the reply timed out'}") from None
             except urllib.error.URLError as exc:
                 # Only a connection that never opened (refused, or the name did
                 # not resolve) is safe to retry: nothing was sent. A reset, a TLS
@@ -479,6 +525,9 @@ class AJLayerProvider(Provider):
             refused.billed_usd = self._last.cost
             raise refused
         return (data.get("text") or ""), tin, tout
+
+    def _truncated(self, data):
+        return data.get("finish_reason") == "max_tokens"
 
     def _actual_cost(self):
         return getattr(self._last, "cost", None)
