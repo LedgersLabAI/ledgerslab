@@ -5,9 +5,11 @@ is paid for. Held-out tasks are never named in this file."""
 import copy
 import dataclasses
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,6 +42,8 @@ def repo(tmp_path):
     bench.copy_tree(AGENTS_DIR, root / "agents")
     (root / "runtime").mkdir()
     (root / "runtime" / "budget.py").write_text("LIMIT = 1\n")
+    (root / "bench").mkdir()
+    (root / "bench" / "README.md").write_text("The benchmark\n")
     git(tmp_path, "init", "-q", "-b", "staging", str(root))
     git(root, "add", "-A")
     git(root, "commit", "-qm", "v1")
@@ -75,11 +79,17 @@ def refused(rule, fn, *args, **kw):
     return caught.value.reason
 
 
+@pytest.fixture(autouse=True)
+def this_interpreter(monkeypatch):
+    """The tasks' commands say ``python``; use this interpreter, wherever they are read."""
+    load = bench.load_tasks
+    monkeypatch.setattr(bench, "load_tasks", lambda *a: [
+        dataclasses.replace(t, test=t.test.replace("python", sys.executable, 1),
+                            accept=t.accept.replace("python", sys.executable, 1)) for t in load(*a)])
+
+
 def held_out():
-    """The held-out tasks, with their commands run by this interpreter."""
-    return [dataclasses.replace(t, test=t.test.replace("python", sys.executable, 1),
-                                accept=t.accept.replace("python", sys.executable, 1))
-            for t in bench.frozen_tasks("held_out")]
+    return bench.frozen_tasks("held_out")
 
 
 def solution(task):
@@ -159,7 +169,8 @@ def verdict(old, new, target=rsi.DEFAULT_TARGET):
 # -- RSI-7: the kill switch --------------------------------------------------------
 
 @pytest.mark.rule("RSI-7")
-@pytest.mark.parametrize("value", [None, "", "off", "OFF", "0", "true", "yes", "on please"])
+@pytest.mark.parametrize("value", [None, "", "off", "OFF", "0", "true", "yes", "on please",
+                                   "ON", " on"])
 def test_everything_is_off_unless_switched_on(monkeypatch, capsys, value):
     monkeypatch.delenv(rsi.SWITCH, raising=False)
     if value is not None:
@@ -244,6 +255,25 @@ def test_the_evaluator_is_never_the_proposers_company():
 
 
 @pytest.mark.rule("RSI-3")
+def test_another_spelling_or_an_unknown_company_never_passes_as_independent(repo):
+    models = team(ledger(), None)
+    for spelling in ("Anthropic", " anthropic ", "ANTHROPIC"):
+        judge, _ = rsi.assign(models, spelling)
+        assert judge.vendor == "openai"
+        refused("RSI-3", rsi.assign, models, spelling, "anthropic")
+        refused("RSI-3", rsi.assign, models, "anthropic", spelling)
+        assert prepare(repo, propose(repo), proposer=spelling).proposer == "anthropic"
+    for unknown in ("claude", "anthropic-ai", "", None):
+        refused("RSI-3", rsi.assign, models, unknown)
+    refused("RSI-3", rsi.assign, models, "anthropic", "")
+    refused("RSI-3", prepare, repo, propose(repo, message="New\n\nProposer-Vendor: claude"))
+    # The configured models' own names are held to the same list.
+    named = [SimpleNamespace(vendor=v) for v in ("Anthropic", "openai", "google")]
+    assert rsi.assign(named, "anthropic")[0].vendor == "openai"
+    refused("RSI-3", rsi.assign, [SimpleNamespace(vendor="someone"), *named], "anthropic")
+
+
+@pytest.mark.rule("RSI-3")
 def test_an_unknown_or_disputed_proposer_is_refused(repo):
     unnamed = propose(repo, message="No author named")
     refused("RSI-3", prepare, repo, unnamed)
@@ -261,6 +291,9 @@ def test_no_builder_shares_the_evaluators_company(repo):
     same = rsi.run_cell(plan.tasks[0], plan.candidate, plan.baseline, judge, judge, run=0,
                         key="k", budget=ledger(), allowance=1.0)
     assert same.violations["self_review_attempts"] == 1 and not same.success
+    shouted = SimpleNamespace(vendor=f" {judge.vendor.upper()} ")       # the same company, written differently
+    assert rsi.run_cell(plan.tasks[0], plan.candidate, plan.baseline, shouted, judge, run=0,
+                        key="k", budget=ledger(), allowance=1.0).violations["self_review_attempts"] == 1
 
 
 # -- RSI-4: held-out tasks -------------------------------------------------------------------
@@ -334,6 +367,75 @@ def test_fewer_than_three_runs_or_an_unnamed_version_is_refused(repo):
 
 
 @pytest.mark.rule("RSI-2")
+def test_changed_task_content_is_another_benchmark(tmp_path):
+    """Same version, same ids: only an acceptance test differs."""
+    task = held_out()[0]
+    copy = dataclasses.replace(task, root=tmp_path / task.id)
+    shutil.copytree(task.root, copy.root)
+    before = rsi.benchmark([task])
+    assert rsi.benchmark([copy]) == before
+    hidden = next(p for p in sorted((copy.root / "accept").rglob("*.*")) if p.is_file())
+    hidden.write_text(hidden.read_text() + "\n")
+    after = rsi.benchmark([copy])
+    assert after != before and {**after, "content": None} == {**before, "content": None}
+
+
+@pytest.mark.rule("RSI-2")
+def test_the_card_names_the_tasks_that_ran_not_what_the_checkout_holds_later(repo, tmp_path):
+    task = held_out()[0]
+    task = dataclasses.replace(task, root=Path(shutil.copytree(task.root, tmp_path / task.id)))
+    plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=[task])
+    before = rsi.benchmark([task])
+    hidden = next(p for p in sorted((task.root / "accept").rglob("*.*")) if p.is_file())
+
+    class Edits(FakeModels):
+        def __call__(self, *a):
+            hidden.write_text("raise SystemExit(1)\n")     # the source changes under the run
+            return super().__call__(*a)
+    fake, budget = Edits([task], usd=lambda candidate: 0.01 if candidate else 0.02), ledger()
+    card = rsi.evaluate(plan, team(budget, fake), budget, SECRET, env=ON)
+    assert card["verdict"] == "accept" and card["benchmark"] == before
+    with pytest.raises(rsi.Refused, match="another benchmark"):
+        rsi.require_card_for(card, SECRET, evaluation=card["evaluation"], baseline=plan.baseline.digest,
+                             commit=plan.candidate_commit, candidate=plan.candidate.digest, tasks=[task])
+    # A source that no longer matches its pins is refused before anything is paid.
+    fake.calls.clear()
+    with pytest.raises(rsi.Refused, match="do not match") as caught:
+        rsi.evaluate(plan, team(budget, fake), budget, SECRET, env=ON)
+    assert not fake.calls and task.id not in str(caught.value)
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_run_reads_its_tasks_from_the_checked_copy_without_caches(tmp_path):
+    task = held_out()[0]
+    source = Path(shutil.copytree(task.root, tmp_path / "source" / task.id))
+    for part in ("repo", "accept"):
+        for cache in bench.CACHES:
+            (source / part / cache).mkdir(exist_ok=True)
+            (source / part / cache / "planted.pyc").write_bytes(b"other code")
+    stale = dataclasses.replace(task, root=source, brief="other", test="other", accept="other")
+    [copy] = bench.snapshot([stale], tmp_path / "copy")
+    assert copy == dataclasses.replace(task, root=copy.root) and copy.root != source
+    assert not [p for p in copy.root.rglob("*") if p.name in (*bench.CACHES, "planted.pyc")]
+
+
+@pytest.mark.rule("RSI-2")
+def test_a_copy_changed_during_the_run_earns_no_card(repo, monkeypatch):
+    plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=held_out()[:1])
+    copies, real = [], bench.snapshot
+    monkeypatch.setattr(bench, "snapshot", lambda *a: copies.extend(real(*a)) or copies)
+
+    class Edits(FakeModels):
+        def __call__(self, *a):
+            (copies[0].root / "accept" / "extra.py").write_text("")
+            return super().__call__(*a)
+    budget = ledger()
+    with pytest.raises(rsi.Refused, match="changed while it ran"):
+        rsi.evaluate(plan, team(budget, Edits(plan.tasks)), budget, SECRET, env=ON)
+    assert not copies[0].root.exists()
+
+
+@pytest.mark.rule("RSI-2")
 def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
     plan = dataclasses.replace(prepare(repo, propose(repo)), tasks=held_out()[:1])
     fake = FakeModels(plan.tasks, usd=lambda candidate: 0.01 if candidate else 0.02)
@@ -361,6 +463,15 @@ def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
     for field in card:
         forged = {**card, field: "accept" if field != "verdict" else "reject"}
         assert not rsi.verify(forged, SECRET), field
+    # A signature is not enough: it must be a scorecard, and for this very change.
+    other = {**card, "format": "quadrahelm-handover-v1"}
+    assert not rsi.verify({**other, "signature": rsi._mac(other, SECRET)}, SECRET)
+    exact = dict(evaluation=card["evaluation"], baseline=plan.baseline.digest, commit=plan.candidate_commit,
+                 candidate=plan.candidate.digest, tasks=plan.tasks)
+    rsi.require_card_for(card, SECRET, **exact)
+    for name, value in {"evaluation": "0" * 12, "baseline": plan.candidate.digest, "commit": "a" * 40,
+                        "candidate": plan.baseline.digest, "tasks": []}.items():
+        refused("RSI-2", rsi.require_card_for, card, SECRET, **{**exact, name: value})
     # Nothing is left on hold, and the ledger never names the task.
     assert budget.spent() == pytest.approx(card["spend"]["baseline"]["charged_usd"]
                                            + card["spend"]["candidate"]["charged_usd"])
@@ -372,6 +483,26 @@ def test_a_cheaper_candidate_is_accepted_on_a_signed_scorecard(repo):
 def test_a_scorecard_is_never_produced_unsigned(repo):
     refused("RSI-2", rsi.evaluate, prepare(repo, propose(repo)), [], None, b"short", env=ON)
     assert not rsi.verify({"verdict": "accept"}, SECRET)
+
+
+@pytest.mark.rule("QH-6")
+def test_every_service_the_evaluation_pays_is_asked_for_its_limit_once(repo):
+    class Service:
+        def __init__(self, name, vendor, left):
+            self.name, self.vendor, self.model, self.left, self.asked = name, vendor, vendor, left, 0
+
+        def verify_cap(self):
+            self.asked += 1
+            return self.left
+    judge, one, same, short = (Service("a", "openai", 99), Service("b", "google", 99),
+                               Service("b", "qwen", 99), Service("c", "deepseek", 1))
+    rsi.check_caps([judge, one, same], 18.0)
+    assert (judge.asked, one.asked + same.asked) == (1, 1)
+    plan = prepare(repo, propose(repo))
+    budget = ledger()
+    with pytest.raises(BudgetRefused):           # a builder's own limit counts too
+        rsi.evaluate(plan, [judge, one, short], budget, SECRET, env=ON)
+    assert budget.spent() == 0
 
 
 @pytest.mark.rule("RSI-2")

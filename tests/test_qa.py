@@ -1,6 +1,7 @@
 """Quadrahelm QA (#220): independent review, fix, re-review, sign-off, learning memory."""
 import base64
 import json
+import re
 import socket
 import urllib.error
 
@@ -543,6 +544,68 @@ def test_tests_that_do_not_detect_the_change_are_a_finding():
     c = ctx(gh, [Model("anthropic"), Model("openai", [PASS])], ws_kw={"test_code": 0})
     assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
     assert "Mutation check: failed" in gh.bodies()[0] and "do not detect the change" in gh.bodies()[0]
+
+
+def _long(n):
+    return [{"filename": "runtime/big.py", "status": "added", "patch": "+" + "x" * n}]
+
+
+def test_a_long_diff_is_reviewed_whole_up_to_the_limit():
+    gh, m = GH([pr()], files=_long(290_000)), Model("openai", [PASS])
+    assert qa.run(ctx(gh, [Model("anthropic"), m]))[0]["status"].startswith("reviewed")
+    assert "x" * 290_000 in m.calls[0][1]
+    gh, m = GH([pr()], files=_long(300_000)), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])
+    assert qa.run(c)[0]["status"] == "too large" and m.calls == []
+    assert qa.run(c)[0]["status"] == "waiting for a person" and len(gh.bodies()) == 1
+
+
+def test_a_head_left_out_under_a_smaller_limit_is_looked_at_again(monkeypatch):
+    gh, m = GH([pr()], files=_long(200_000)), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])
+    monkeypatch.setattr(qa, "MAX_PATCH_CHARS", 120_000)
+    assert qa.run(c)[0]["status"] == "too large"
+    monkeypatch.undo()
+    assert qa.run(c)[0]["status"].startswith("reviewed") and len(m.calls) == 1
+
+
+def test_only_an_outgrown_length_limit_reopens_a_skipped_head():
+    assert qa._outgrown({"reason": "the diff is 271,889 characters; the limit is 120,000"})
+    assert not qa._outgrown({"reason": "61 files changed; the limit is 60"})
+    assert not qa._outgrown({"reason": "the diff is 9", "patch_limit": qa.MAX_PATCH_CHARS})
+    assert not qa._outgrown({"patch_limit": True}) and not qa._outgrown({})
+
+
+@pytest.mark.parametrize("text,truncated,why", [
+    ('{"verdict": "pa', True, "cut off"), ("  ", False, "empty"),
+    ("Looks good: SECRET-LOOKING-REPLY", False, "not the agreed format")])
+def test_an_unreadable_reply_says_why_without_quoting_it(text, truncated, why):
+    class Odd(Model):
+        def chat(self, *a, **kw):
+            c = super().chat(*a, **kw)
+            c.truncated, c.output_tokens = truncated, 16000
+            return c
+    gh = GH([pr()])
+    assert qa.run(ctx(gh, [Model("anthropic"), Odd("deepseek", [text]), Model("openai", [PASS])]))
+    notes = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt"]
+    assert [(r["vendor"], r["why"], r["output_tokens"]) for r in notes] == [("deepseek", why, 16000)]
+    assert not any("SECRET-LOOKING-REPLY" in b for b in gh.bodies())
+
+
+def test_a_paid_step_the_run_has_no_time_for_waits_for_the_next_run():
+    gh, m = GH([pr()]), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])               # its clock says 1000
+    c.ends = 1000 + qa.STEP_S["review"] - 1
+    assert qa.run(c)[0]["status"] == "deferred: too little of this run is left for a review"
+    assert m.calls == [] and gh.bodies() == []          # nothing reserved, nothing signed
+    c.ends += 1
+    assert qa.run(c)[0]["status"].startswith("reviewed") and len(m.calls) == 1
+
+
+def test_a_pass_ends_before_the_workflow_stops_it():
+    text = (Path(__file__).parents[1] / ".github/workflows/ledgerslab.yml").read_text()
+    limit = int(re.search(r"\n  qa:\n.*?timeout-minutes: (\d+)", text, re.S)[1]) * 60
+    assert qa.PASS_S + 240 <= limit and max(qa.STEP_S.values()) < qa.PASS_S
 
 
 def test_never_reviewed_in_part():
@@ -1156,7 +1219,7 @@ def test_promotion_qa_follow_up_findings():
     # A review whose cost is unknown keeps its worst case on later passes, not a flat $1.00.
     gh = GH([pr()])
     priced = Priced("openai", [CHANGES], cost=None)
-    priced.budget = SimpleNamespace(price=lambda name, model: (1.0, 300.0))   # a review's worst case: about $1.80
+    priced.budget = SimpleNamespace(price=lambda name, model: (1.0, 112.5))   # a review's worst case: about $1.80
     qa.run(ctx(gh, [Model("anthropic"), priced]))
     review = qa.records(gh, 7, LOGIN, SECRET)[-1]
     assert review["kind"] == "review" and review["cost_usd"] is None and review["counted_usd"] > 1.0
@@ -1238,7 +1301,7 @@ def test_codex_promotion_findings_b2_an_estimate_is_not_a_measurement():
     """A provider cost the service did not measure counts at QA's worst case."""
     gh = GH([pr()])
     unmeasured = Priced("openai", [PASS], cost=0.07, measured=False)   # the provider's own estimate
-    unmeasured.budget = SimpleNamespace(price=lambda name, model: (1.0, 300.0))
+    unmeasured.budget = SimpleNamespace(price=lambda name, model: (1.0, 112.5))
     qa.run(ctx(gh, [Model("anthropic"), unmeasured]))
     review = next(r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review")
     assert review["cost_usd"] is None                        # not claimed as measured

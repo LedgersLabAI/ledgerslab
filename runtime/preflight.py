@@ -28,7 +28,7 @@ def _check(out: list, name: str, fn) -> bool:
         return False
 
 
-def _openrouter_key(env, out: list, share) -> None:
+def _openrouter_key(env, out: list, share, in_round: bool = False) -> None:
     """The agents' key: label, reachable metadata, and a limit that bounds the
     week inside their share (the same rules the paid path enforces)."""
     from .__main__ import agents_week_ceiling
@@ -38,6 +38,8 @@ def _openrouter_key(env, out: list, share) -> None:
     if not key:
         if share:
             out.append("openrouter: agents_weekly_usd is stated but LEDGERSLAB_PILOT_OPENROUTER_KEY is not set")
+        elif in_round:
+            out.append("openrouter: a no-storage round needs LEDGERSLAB_PILOT_OPENROUTER_KEY, which is not set")
         return
     if not label:
         out.append("openrouter: the key needs LEDGERSLAB_PILOT_KEY_LABEL, its exact label")
@@ -176,7 +178,8 @@ def problems(env) -> list[str]:
         if share is None and _others_use_layer(env):
             out.append("settings: QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB, "
                        "the agents' fixed share of the weekly budget")
-    _check(out, "openrouter", lambda: _openrouter_key(env, out, share))
+    _check(out, "openrouter", lambda: _openrouter_key(
+        env, out, share, in_round=bool(repos) and bool((env.get("LEDGERSLAB_QA_NO_STORAGE_ROUND") or "").strip())))
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         _layer(env, out)
     _qa_app(env, out)

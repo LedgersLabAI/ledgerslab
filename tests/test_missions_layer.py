@@ -97,6 +97,16 @@ def test_the_missions_share_must_fit_beside_the_agents_share(missions, agents, o
             autonomous.settings(env)
 
 
+def test_a_missions_share_without_the_agents_share_is_refused():
+    with pytest.raises(ValueError, match="needs agents_weekly_usd"):
+        BudgetPolicy(None, {}, None, None, 300.0, None, 30.0)
+
+
+def test_a_missions_share_of_nothing_is_allowed_and_leaves_the_rest():
+    policy = BudgetPolicy(None, {}, None, None, 300.0, 250.0, 0.0)
+    assert policy.missions_weekly_usd == 0 and policy.key_cap == 250.0
+
+
 class Readers:
     """An App whose reader for each repository is given; None can't be read."""
 
@@ -134,7 +144,9 @@ def test_the_week_adds_every_repository_and_fails_closed(monkeypatch):
         run.layer_week(app, both + [rec("gone", a)], LOGIN, SECRET, since)
     with pytest.raises(ValueError):                          # stopped this week: it may have spent
         run.layer_week(app, both + [rec("gone", a, stopped_at=NOW - 60)], LOGIN, SECRET, since)
-    assert run.layer_week(app, both + [rec("gone", a, stopped_at=since - 60)], LOGIN, SECRET, since) == 5.5
+    with pytest.raises(ValueError):       # its last build may have run into this week
+        run.layer_week(app, both + [rec("gone", a, stopped_at=since - 60)], LOGIN, SECRET, since)
+    assert run.layer_week(app, both + [rec("gone", a, stopped_at=since - 3601)], LOGIN, SECRET, since) == 5.5
 
 
 def test_a_stop_keeps_its_first_time():

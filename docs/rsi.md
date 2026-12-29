@@ -23,8 +23,8 @@ It starts every day for free, and does nothing until seven days have passed sinc
 the last cycle.
 
 1. **Checks.** It stops here, unpaid, if an improvement is already open, if three
-   pull requests are open (QH-1), if `staging` has another agent version than
-   `main`, or if the week's share cannot cover a whole cycle.
+   pull requests are open (QH-1), if `staging` has another agent version or
+   benchmark than `main`, or if the week's share cannot cover a whole cycle.
 2. **Reservation.** The full cost is signed on issue 265 before the first paid
    call: up to $19, which is $1 for the proposal and $18 for the test. A run that
    dies counts in full, so a new runner is never a new allowance (QH-6).
@@ -36,10 +36,17 @@ the last cycle.
 4. **Test.** The evaluator below scores it, judged by another company (RSI-3).
 5. **Pull request.** Only an accepted version gets one, into `staging`, with the
    signed scorecard and the `self-improvement` label. A person merges it. A
-   rejected one is only recorded.
+   rejected one is only recorded. The scorecard must be that cycle's own: for this
+   baseline, this commit and this benchmark. A signed card for anything else is
+   refused (RSI-2).
 
 An accepted version that finds no free place waits, and is opened by a later run
-without paying again, as long as the current version has not changed.
+without paying again, as long as the current version and the benchmark, down to
+the content of its tasks, have not changed here. If they have, it is recorded as
+`stale` and the next cycle starts afresh. If only `staging` differs, the result
+waits until the two match again. An evaluation runs on its own checked
+copy of the tasks, so its scorecard names exactly what ran. The benchmark is read
+again before the pull request opens, here and, last of all, on `staging`.
 
 To stop a cycle that is running, set `LEDGERSLAB_STOP=true`, open a `team:stop`
 issue or cancel the workflow run. `team:stop` is read before every paid call. A
@@ -56,7 +63,7 @@ python -m runtime --state ledger.db rsi evaluate --baseline agents-v1 --candidat
 | `--baseline` | An agent version tag: a git tag of that name or, until one exists, this checkout if its `agents/manifest.json` carries it |
 | `--candidate` | The commit with the proposed `agents/`, already fetched |
 | `--runs` | Runs of each version: 3 (the default) to 20 |
-| `--proposer` | The proposer's vendor, unless the commit has a `Proposer-Vendor: <vendor>` line. Unknown or contradictory: refused |
+| `--proposer` | The proposer's vendor, unless the commit has a `Proposer-Vendor: <vendor>` line. It must be a company in `pilot_spend.VENDORS`; missing, unlisted or contradictory: refused |
 | `--evaluator` | The evaluator's vendor. Default: the first configured one that is not the proposer |
 | `--target` | The metric that must improve. Default: `cost_per_success_usd` |
 | `--out` | Also write the scorecard to a file |

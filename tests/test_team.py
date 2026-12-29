@@ -1,4 +1,4 @@
-"""Invite-only team sign-in with GitHub (#166, step 1): invites, sessions,
+"""Invite-only team sign-in with GitHub and Google (#166, #336): invites, sessions,
 the OAuth flow with state and PKCE, and members reaching only their routes."""
 import base64
 import hashlib
@@ -16,8 +16,8 @@ from runtime.control import LocalControlStore
 from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import LedgerImporter, SessionAuth
 from runtime.store import Store
-from runtime.team import (MEMBER_PATHS, GitHubSignIn, Invites, TeamError, TeamSessions,
-                          clean_login, team_from_env)
+from runtime.team import (MEMBER_PATHS, GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions,
+                          UnprovenEmail, clean_login, clean_name, team_from_env)
 from runtime.tower import Tower, make_handler
 
 from tests.test_hosting import HOST, PASSWORD, SECRET, _call
@@ -51,6 +51,39 @@ class FakeGitHub:
         return 404, b"{}"
 
 
+GOOGLE_CLIENT = "123.apps.googleusercontent.com"
+GOOGLE_TOKEN = "ya29." + "G" * 36
+WORKSPACE = "example.com"
+
+
+class FakeGoogle:
+    """Google's token endpoint. The code names the account; ``change`` alters
+    the ID token's claims. The nonce is the one sent at the start."""
+
+    def __init__(self):
+        self.sent, self.change, self.nonce, self.tokens = [], {}, None, [GOOGLE_TOKEN]
+
+    def __call__(self, method, url, headers, body, timeout):
+        assert (method, url) == ("POST", "https://oauth2.googleapis.com/token")
+        form = dict(urllib.parse.parse_qsl(body.decode()))
+        self.sent.append(form)
+        if form["code"] == "bad":
+            return 400, b'{"error":"invalid_grant"}'
+        sub, email = form["code"].split("~")
+        claims = {"iss": "https://accounts.google.com", "aud": GOOGLE_CLIENT, "sub": sub, "email": email,
+                  "email_verified": True, "exp": 9e9, "nonce": self.nonce, "hd": WORKSPACE, **self.change}
+        part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        self.tokens.append(f"e30.{part}.sig")
+        return 200, json.dumps({"access_token": GOOGLE_TOKEN, "id_token": self.tokens[-1]}).encode()
+
+
+def _remove(invites, login, actor):
+    """Remove the one active invitation listed under this name, as the panel does."""
+    ids = [p["id"] for p in invites.people() if p["status"] != "removed" and p["login"].lower() == login.lower()]
+    assert len(ids) < 2
+    return bool(ids) and invites.remove(ids[0], actor)
+
+
 # ------------------------------------------------------------------ units ---
 
 def test_logins_are_checked():
@@ -64,13 +97,14 @@ def test_invites_bind_the_github_id_on_first_sign_in(tmp_path):
     invites = Invites(str(tmp_path / "t.db"))
     assert invites.admit(1, "sam") is None
     invites.invite("Sam", "member", "aj")
-    assert invites.admit(1, "SAM") == "member"
+    assert invites.admit(1, "SAM")[0] == "member"
     assert invites.role_of(1) == "member"
     # The login was renamed and taken by someone else: the invite stays with id 1.
     assert invites.admit(2, "sam") is None
-    assert invites.admit(1, "sam-renamed") == "member"
+    assert invites.admit(1, "sam-renamed")[0] == "member"
     assert [p["status"] for p in invites.people()] == ["active"]
-    assert invites.remove("sam", "aj") and not invites.remove("sam", "aj")
+    assert _remove(invites, "sam-renamed", "aj")
+    assert not invites.remove(invites.people()[0]["id"], "aj")  # already removed
     assert invites.role_of(1) is None and invites.admit(1, "sam") is None
     assert invites.people()[0]["status"] == "removed"
     with pytest.raises(TeamError):
@@ -81,7 +115,7 @@ def test_invite_history_is_append_only(tmp_path):
     path = str(tmp_path / "t.db")
     invites = Invites(path)
     invites.invite("sam", "member", "aj")
-    invites.remove("sam", "aj")
+    _remove(invites, "sam", "aj")
     db = sqlite3.connect(path)
     assert [r[0] for r in db.execute("SELECT action FROM invite_history ORDER BY seq")] == ["invite", "remove"]
     with pytest.raises(sqlite3.DatabaseError):
@@ -142,7 +176,19 @@ def test_team_sign_in_is_off_unless_switched_on_and_configured(tmp_path):
         team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a"})
     team = team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
                                        "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"})
-    assert set(team) == {"invites", "sessions", "github"}
+    assert set(team) == {"invites", "sessions", "github", "google"} and team["google"] is None
+    google = {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GOOGLE_CLIENT_ID": "a"}
+    with pytest.raises(TeamError):  # half set, even beside a complete GitHub
+        team_from_env(state, None, {**google, "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
+                                    "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"})
+    team = team_from_env(state, None, {**google, "LEDGERSLAB_GOOGLE_CLIENT_SECRET": "b"})
+    assert team["github"] is None and isinstance(team["google"], GoogleSignIn)
+    with pytest.raises(TeamError):
+        team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on"})
+    complete = {f"LEDGERSLAB_{p}_CLIENT_{part}": "x" for p in ("GITHUB", "GOOGLE") for part in ("ID", "SECRET")}
+    for value in ("", "1", "true", "yes", "off"):
+        assert team_from_env(state, None, {**complete, "LEDGERSLAB_TEAM_SIGNIN": value}) is None
+    assert team_from_env(state, None, {**complete, "LEDGERSLAB_TEAM_SIGNIN": "on"})
 
 
 # ------------------------------------------------------------------ hosted ---
@@ -154,30 +200,36 @@ def hosted(tmp_path):
     centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), state,
                            AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()),
                            {"ledgerslab": "AJ78607860/ledgerslab"})
-    github = FakeGitHub()
+    github, google = FakeGitHub(), FakeGoogle()
     team = {"invites": Invites(str(tmp_path / "team.db")), "sessions": TeamSessions(),
-            "github": GitHubSignIn("Iv1.client", "client-secret", github)}
+            "github": GitHubSignIn("Iv1.client", "client-secret", github),
+            "google": GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)}
     hosting = {"session": SessionAuth(), "auth": centre.auth, "secure": False,
                "importer": LedgerImporter(state), "ingest_secret": SECRET, "team": team}
     handler = make_handler(Tower(state, {}, None), {"127.0.0.1", "localhost", HOST}, centre, hosting)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "github": github,
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "github": github, "google": google,
            "tmp": tmp_path}
     httpd.shutdown()
     httpd.server_close()
 
 
-def _call_raw_callback(base, code):
+def _callback_response(base, code, provider="github"):
+    """(status, every response header, body) of a sign-in coming back."""
     import urllib.request
-    _, headers, _ = _call(base, "/auth/github")
+    _, headers, _ = _call(base, f"/auth/{provider}")
     state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
     binding = headers["Set-Cookie"].split(";")[0]
-    req = urllib.request.Request(base + f"/auth/github/callback?code={code}&state={state}",
+    req = urllib.request.Request(base + f"/auth/{provider}/callback?code={code}&state={state}",
                                  headers={"Host": HOST, "Cookie": binding, "Sec-Fetch-Site": "cross-site"})
     with urllib.request.urlopen(req, timeout=10) as resp:
-        cookies = resp.headers.get_all("Set-Cookie") or []
-        return resp.status, cookies, resp.read()
+        return resp.status, resp.headers, resp.read()
+
+
+def _call_raw_callback(base, code, provider="github"):
+    status, headers, body = _callback_response(base, code, provider)
+    return status, headers.get_all("Set-Cookie") or [], body
 
 
 def _member_cookie(hosted, login="sam-ledgerslab", code="code-sam", role="member"):
@@ -190,12 +242,15 @@ def _member_cookie(hosted, login="sam-ledgerslab", code="code-sam", role="member
 
 
 def test_sign_in_button_shows_only_when_on(hosted):
-    assert json.loads(_call(hosted["base"], "/auth/github/status")[2]) == {"on": True}
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": True}
+    hosted["team"]["google"] = None
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": False}
+    assert _call(hosted["base"], "/auth/google")[0] == 404
 
 
 def test_uninvited_person_is_refused_and_gets_no_session(hosted):
     status, cookies, body = _call_raw_callback(hosted["base"], "code-alex")
-    assert status == 200 and b"/login?team=not-invited&as=alex-dev" in body
+    assert status == 200 and b"/login?team=not-invited&amp;via=github&amp;as=alex-dev" in body
     assert not [c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c]
 
 
@@ -242,7 +297,7 @@ def test_removing_the_invite_ends_the_session_at_the_next_request(hosted):
     base = hosted["base"]
     member = _member_cookie(hosted)
     assert _call(base, "/api/team/me", headers=member)[0] == 200
-    hosted["team"]["invites"].remove("sam-ledgerslab", "aj")
+    _remove(hosted["team"]["invites"], "sam-ledgerslab", "aj")
     assert _call(base, "/api/team/me", headers=member)[0] == 401
     status, headers, _ = _call(base, "/", headers=member)
     assert status == 303 and headers["Location"] == "/login"
@@ -267,8 +322,8 @@ def test_administrator_invites_and_removes_people(hosted):
     assert _call(base, "/api/team/people", "POST", b'{"action":"invite","login":"x"}', admin)[0] == 403
     people = json.loads(_call(base, "/api/team/people", headers=admin)[2])["people"]
     assert [(p["login"], p["status"], p["role"]) for p in people] == [("priya-k", "invited", "member")]
-    assert json.loads(_call(base, "/api/team/people", "POST", b'{"action":"remove","login":"priya-k"}',
-                            post)[2]) == {"removed": True}
+    remove = json.dumps({"action": "remove", "id": people[0]["id"]}).encode()
+    assert json.loads(_call(base, "/api/team/people", "POST", remove, post)[2]) == {"removed": True}
     assert _call(base, "/api/team/people")[0] in (401, 403)
 
 
@@ -307,11 +362,11 @@ def test_a_new_invite_for_a_renamed_account_takes_over(tmp_path):
     retired, and removing sam-new ends access."""
     invites = Invites(str(tmp_path / "t.db"))
     invites.invite("sam-old", "member", "aj")
-    assert invites.admit(1, "sam-old") == "member"
+    assert invites.admit(1, "sam-old")[0] == "member"
     invites.invite("sam-new", "admin", "aj")
-    assert invites.admit(1, "sam-new") == "admin" and invites.role_of(1) == "admin"
+    assert invites.admit(1, "sam-new")[0] == "admin" and invites.role_of(1) == "admin"
     assert {p["login"]: p["status"] for p in invites.people()} == {"sam-new": "active", "sam-old": "removed"}
-    assert invites.remove("sam-new", "aj") and invites.role_of(1) is None
+    assert _remove(invites, "sam-new", "aj") and invites.role_of(1) is None
 
 
 def test_removing_by_the_accounts_current_name_works(tmp_path):
@@ -319,10 +374,10 @@ def test_removing_by_the_accounts_current_name_works(tmp_path):
     current name, and removing them by it works."""
     invites = Invites(str(tmp_path / "t.db"))
     invites.invite("sam-old", "member", "aj")
-    assert invites.admit(1, "sam-old") == "member"
-    assert invites.admit(1, "sam-new") == "member"  # same GitHub id, new name
+    assert invites.admit(1, "sam-old")[0] == "member"
+    assert invites.admit(1, "sam-new")[0] == "member"  # same GitHub id, new name
     assert [p["login"] for p in invites.people()] == ["sam-new"]
-    assert invites.remove("sam-new", "aj") and invites.role_of(1) is None
+    assert _remove(invites, "sam-new", "aj") and invites.role_of(1) is None
 
 
 def test_one_active_invite_per_github_id_is_enforced(tmp_path):
@@ -376,3 +431,406 @@ def test_members_get_no_administrator_route_by_request(hosted):
     assert checked >= 15
     assert _call(base, "/api/team/me", "POST", b"{}", {**member, "Content-Type": "application/json",
                                                          "X-Requested-With": "ledgerslab-admin"})[0] == 405
+
+
+# ------------------------------------------------------------------ Google (#336) ---
+
+CALLBACK = "https://app.test/auth/google/callback"
+
+
+def _start(flow, google):
+    url, binding = flow.start(CALLBACK)
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+    google.nonce = query["nonce"]
+    return query, binding
+
+
+def test_google_sign_in_uses_state_pkce_and_nonce():
+    google = FakeGoogle()
+    now = [0.0]
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google, clock=lambda: now[0])
+    query, binding = _start(flow, google)
+    assert query["scope"] == "openid email" and query["code_challenge_method"] == "S256"
+    assert "google-secret" not in json.dumps(query)
+    user, token = flow.finish("77~Priya@Example.com", query["state"], binding, CALLBACK)
+    assert user == {"id": "77", "login": "priya@example.com"} and token is None
+    sent = google.sent[-1]
+    assert sent["grant_type"] == "authorization_code" and sent["redirect_uri"] == CALLBACK
+    assert base64.urlsafe_b64encode(hashlib.sha256(sent["code_verifier"].encode()).digest()).decode().rstrip(
+        "=") == query["code_challenge"]
+    calls = len(google.sent)
+    with pytest.raises(TeamError):  # replayed
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+    query, binding = _start(flow, google)
+    for state, cookie in ((query["state"], "x"), ("made-up", binding), ("\xe9", binding), (query["state"], None)):
+        with pytest.raises(TeamError):
+            flow.finish("77~priya@example.com", state, cookie, CALLBACK)
+    now[0] += 601
+    with pytest.raises(TeamError):  # expired
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+    assert len(google.sent) == calls  # none of them reached Google
+
+
+@pytest.mark.parametrize("change", [
+    {"iss": "https://evil.test"}, {"aud": "another-app"}, {"aud": [GOOGLE_CLIENT, "another-app"]}, {"exp": 1},
+    {"exp": None}, {"exp": float("inf")}, {"exp": float("nan")}, {"exp": True}, {"exp": "9e9"}, {"exp": 10**400}, {"exp": 10**11},
+    {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None},
+    {"email": None}, {"email": "a@b.test\"><script>"}, {"sub": ""}, {"sub": 77}, {"sub": None}])
+def test_google_id_token_claims_are_checked(change):
+    google = FakeGoogle()
+    google.change = change
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    query, binding = _start(flow, google)
+    with pytest.raises(TeamError):
+        flow.finish("77~priya@example.com", query["state"], binding, CALLBACK)
+
+
+@pytest.mark.parametrize("answer", [
+    (400, b"{}"), (200, b"not json"), (200, b"[]"), (200, b"{}"), (200, b'{"id_token": 5}'),
+    (200, b'{"id_token": "one"}'), (200, b'{"id_token": "a.!.c"}'), (200, b'{"id_token": "a.W10.c"}')])
+def test_a_broken_answer_from_google_is_refused(answer):
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", lambda *a: answer)
+    query, binding = _start(flow, FakeGoogle())
+    with pytest.raises(TeamError):
+        flow.finish("code", query["state"], binding, CALLBACK)
+
+
+def test_one_providers_state_cannot_finish_the_others():
+    google = FakeGoogle()
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    url, binding = GitHubSignIn("Iv1.client", "client-secret", FakeGitHub()).start(CALLBACK)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["state"]
+    with pytest.raises(TeamError):
+        flow.finish("77~priya@example.com", state, binding, CALLBACK)
+    assert not google.sent
+
+
+def test_email_invites_bind_the_google_account(tmp_path):
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("Priya@Example.com", "member", "aj")
+    assert invites.admit("88", "other@example.com", "google") is None
+    assert invites.admit("77", "priya@example.com", "google")[0] == "member"
+    assert invites.role_of("77", "google") == "member"
+    # The address was handed to someone else: the invite stays with account 77.
+    assert invites.admit("99", "priya@example.com", "google") is None
+    # An id from the other provider is a different person, whatever its value.
+    assert invites.role_of(77) is None and invites.admit(77, "priya") is None
+    assert [(p["login"], p["via"], p["status"]) for p in invites.people()] == [
+        ("priya@example.com", "google", "active")]
+    assert _remove(invites, "PRIYA@example.com", "aj") and invites.role_of("77", "google") is None
+    # Invited again, the address may be claimed afresh.
+    invites.invite("priya@example.com", "member", "aj")
+    assert invites.admit("99", "priya@example.com", "google")[0] == "member"
+
+
+def test_spellings_of_one_gmail_address_are_one_invite(tmp_path):
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam.dev+work@gmail.com", "member", "aj")
+    assert invites.admit("5", "samdev@googlemail.com", "google")[0] == "member"
+    assert _remove(invites, "samdev@googlemail.com", "aj") and invites.role_of("5", "google") is None
+    # Elsewhere, dots and tags can be different people.
+    invites.invite("sam.dev@example.com", "member", "aj")
+    assert invites.admit("6", "samdev@example.com", "google") is None
+
+
+def test_names_are_an_email_address_or_a_github_username():
+    assert clean_name(" @Sam-Dev ") == "Sam-Dev" and clean_name("A.B+c@Example.co.uk") == "a.b+c@example.co.uk"
+    for bad in ("", "a@b", "a b@example.com", "a@example.com\nb", "<a@example.com>", "@", "a@@example.com",
+                "x" * 250 + "@example.com"):
+        with pytest.raises(TeamError):
+            clean_name(bad)
+
+
+def test_an_invites_database_made_before_google_keeps_working(tmp_path):
+    path = str(tmp_path / "t.db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE invites (login_key TEXT PRIMARY KEY, login TEXT NOT NULL, github_id INTEGER,"
+                   " role TEXT NOT NULL, active INTEGER NOT NULL, invited_by TEXT NOT NULL,"
+                   " invited_at REAL NOT NULL, last_seen REAL, removed_at REAL)")
+        db.execute("INSERT INTO invites VALUES ('sam','sam',1,'member',1,'aj',0,0,NULL)")
+        db.execute("INSERT INTO invites VALUES ('kim','kim',2,'member',1,'aj',0,0,NULL)")
+    ids = [p["id"] for p in Invites(path).people()]
+    invites = Invites(path)  # opening it again changes nothing
+    assert [p["id"] for p in invites.people()] == ids and len(set(ids)) == 2 and all(ids)
+    assert [p["invited_as"] for p in invites.people()] == ["kim", "sam"]
+    assert invites.role_of(1) == "member"
+    assert _remove(invites, "kim", "aj") and invites.role_of(2) is None and invites.role_of(1) == "member"
+    invites.invite("priya@example.com", "member", "aj")
+    assert invites.admit("77", "priya@example.com", "google")[0] == "member"
+
+
+def _google_callback(hosted, code, call=_call_raw_callback):
+    google, flow = hosted["google"], hosted["team"]["google"]
+    start = flow.start
+
+    def remember(uri):
+        url, binding = start(uri)
+        google.nonce = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["nonce"]
+        return url, binding
+    flow.start = remember
+    return call(hosted["base"], code, "google")
+
+
+def test_invited_person_signs_in_with_google_as_a_member_only(hosted, capfd, caplog):
+    base = hosted["base"]
+    hosted["team"]["invites"].invite("priya@example.com", "member", "aj")
+    status, headers, body = _google_callback(hosted, "77~priya@example.com", _callback_response)
+    assert status == 200 and b'url=/"' in body
+    session = next(c for c in headers.get_all("Set-Cookie") if c.startswith("ll_team="))
+    assert "SameSite=Strict" in session and "HttpOnly" in session
+    member = {"Cookie": session.split(";")[0]}
+    assert json.loads(_call(base, "/api/team/me", headers=member)[2]) == {
+        "login": "priya@example.com", "role": "member", "via": "google"}
+    assert b"team.js" in _call(base, "/", headers=member)[2]
+    for path in ("/api/control", "/api/overview", "/api/jarvis/state", "/api/team/people"):
+        assert _call(base, path, headers=member)[0] == 403, path
+    _remove(hosted["team"]["invites"], "priya@example.com", "aj")
+    assert _call(base, "/api/team/me", headers=member)[0] == 401
+    seen = b"".join(p.read_bytes() for p in Path(hosted["tmp"]).rglob("*") if p.is_file())
+    seen += body + str(headers).encode() + "".join(capfd.readouterr()).encode() + caplog.text.encode()
+    tokens = hosted["google"].tokens
+    assert len(tokens) == 2 and not [t for t in tokens if t.encode() in seen]
+
+
+def test_uninvited_google_account_gets_no_session(hosted):
+    status, cookies, body = _google_callback(hosted, "88~o'neil%2Bx@example.com")
+    assert status == 200 and b"team=not-invited&amp;via=google&amp;as=o%27neil%2Bx%40example.com" in body
+    assert not [c for c in cookies if c.startswith("ll_team=")]
+    status, cookies, body = _google_callback(hosted, "bad")
+    assert b"team=failed&amp;via=google" in body and not [c for c in cookies if c.startswith("ll_team=")]
+
+
+def test_only_known_sign_in_routes_answer(hosted):
+    for path in ("/auth/", "/auth/gitlab", "/auth/google/other", "/auth/google/callback/x", "/auth/googlex"):
+        assert _call(hosted["base"], path)[0] == 404, path
+
+
+def test_an_invite_needs_its_provider_switched_on(hosted):
+    base = hosted["base"]
+    login = {"Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"}
+    _, headers, _ = _call(base, "/login", "POST", json.dumps({"token": PASSWORD}).encode(), login)
+    post = {"Cookie": headers["Set-Cookie"].split(";")[0], **login}
+    invite = b'{"action":"invite","login":"priya@example.com"}'
+    assert _call(base, "/api/team/people", "POST", invite, post)[0] == 200
+    hosted["team"]["google"] = None
+    status, _, body = _call(base, "/api/team/people", "POST", invite, post)
+    assert status == 400 and b"Google sign-in is off" in body
+    # Someone already invited can still be removed: by the invitation's id, never by name.
+    people = json.loads(_call(base, "/api/team/people", headers=post)[2])["people"]
+    assert _call(base, "/api/team/people", "POST", b'{"action":"remove","login":"priya@example.com"}', post)[0] == 400
+    remove = json.dumps({"action": "remove", "id": people[0]["id"]}).encode()
+    for removed in (True, False):  # the second time, there is nothing left to remove
+        assert json.loads(_call(base, "/api/team/people", "POST", remove, post)[2]) == {"removed": removed}
+
+
+@pytest.mark.parametrize("email, workspace, ok", [
+    ("sam@gmail.com", None, True), ("sam@googlemail.com", None, True), ("sam@corp.test", "corp.test", True),
+    ("sam@corp.test", None, False), ("sam@corp.test", "", False), ("sam@corp.test", 1, False),
+    ("sam@notgmail.com", None, False), ("sam@gmail.com.evil.test", None, False)])
+def test_only_addresses_google_vouches_for_today_are_accepted(email, workspace, ok):
+    """QA #337 (R1-F1): a former holder of any other address may still carry it."""
+    google = FakeGoogle()
+    google.change = {"hd": workspace}
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    query, binding = _start(flow, google)
+    if ok:
+        assert flow.finish(f"77~{email}", query["state"], binding, CALLBACK)[0]["login"] == email
+    else:
+        with pytest.raises(UnprovenEmail):
+            flow.finish(f"77~{email}", query["state"], binding, CALLBACK)
+
+
+def test_an_address_google_does_not_vouch_for_cannot_claim_an_invite(hosted):
+    hosted["team"]["invites"].invite("sam@corp.test", "admin", "aj")
+    hosted["google"].change = {"hd": None}
+    _, cookies, body = _google_callback(hosted, "88~sam@corp.test")
+    assert b"team=unproven&amp;as=sam%40corp.test" in body
+    assert not [c for c in cookies if c.startswith("ll_team=")]
+    assert hosted["team"]["invites"].people()[0]["status"] == "invited"
+
+
+@pytest.mark.parametrize("provider, first, renamed", [
+    ("google", "old@example.com", "new@example.com"), ("github", "sam-old", "sam-new")])
+def test_an_invite_never_changes_the_access_of_whoever_claimed_it(tmp_path, provider, first, renamed):
+    """QA #337 (R1-F2): the account that claimed an invite moved to another
+    address; inviting the old address's new holder must not promote it."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite(first, "member", "aj")
+    assert invites.admit("77", first, provider)[0] == "member"
+    for name in (first, first.upper()):
+        with pytest.raises(TeamError, match="remove them first"):
+            invites.invite(name, "admin", "aj")
+    assert invites.admit("77", renamed, provider)[0] == "member"
+    for name in (first, renamed):
+        with pytest.raises(TeamError, match=f"{renamed} already has access"):
+            invites.invite(name, "admin", "aj")
+    assert invites.role_of("77", provider) == "member"
+    # Removed first, the address goes to whoever holds it now.
+    assert _remove(invites, renamed, "aj")
+    invites.invite(first, "admin", "aj")
+    assert invites.role_of("77", provider) is None
+    assert invites.admit("99", first, provider)[0] == "admin" and invites.admit("77", renamed, provider) is None
+
+
+@pytest.mark.parametrize("provider", ["google", "github"])
+def test_a_session_from_before_a_removal_never_works_again(hosted, provider):
+    """QA #337 (R1-F3, R2-F2): not even after the same account is invited
+    again, and not even in the same instant."""
+    base, invites = hosted["base"], hosted["team"]["invites"]
+    invites.clock = lambda: 1000.0
+    login, code = {"google": ("priya@example.com", "77~priya@example.com"),
+                   "github": ("sam-ledgerslab", "code-sam")}[provider]
+
+    def sign_in():
+        invites.invite(login, "member", "aj")
+        _, cookies, _ = _google_callback(hosted, code) if provider == "google" else _call_raw_callback(base, code)
+        return {"Cookie": next(c for c in cookies if c.startswith("ll_team=")).split(";")[0]}
+    old = sign_in()
+    assert _call(base, "/api/team/me", headers=old)[0] == 200
+    _remove(invites, login, "aj")
+    new = sign_in()
+    assert _call(base, "/api/team/me", headers=new)[0] == 200
+    assert _call(base, "/api/team/me", headers=old)[0] == 401
+
+
+@pytest.mark.parametrize("provider, first, second, third", [
+    ("google", "a@example.com", "b@example.com", "c@example.com"), ("github", "sam-a", "sam-b", "sam-c")])
+def test_removing_one_person_never_removes_another(tmp_path, provider, first, second, third):
+    """QA #337 (R2-F1): one person's name now is the name another was invited by."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite(first, "member", "aj")
+    invites.invite(second, "member", "aj")
+    assert invites.admit("1", first, provider) and invites.admit("2", second, provider)
+    assert invites.admit("2", third, provider) and invites.admit("1", second, provider)
+    people = {p["login"]: p["id"] for p in invites.people()}
+    assert set(people) == {second, third}
+    assert invites.remove(people[second], "aj")
+    assert invites.role_of("1", provider) is None and invites.role_of("2", provider) == "member"
+    assert invites.remove(people[third], "aj") and invites.role_of("2", provider) is None
+
+
+def test_removing_takes_an_invitation_id(tmp_path):
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam", "member", "aj")
+    for bad in (None, "", 1, ["x"]):
+        with pytest.raises(TeamError):
+            invites.remove(bad, "aj")
+    assert invites.remove("sam", "aj") is False  # a name is not an id
+    # A row someone still has open from before a new invitation changes nothing.
+    old = invites.people()[0]["id"]
+    invites.invite("sam", "admin", "aj")
+    assert invites.remove(old, "aj") is False and invites.people()[0]["status"] == "invited"
+
+
+def test_a_new_invite_does_not_show_the_last_holders_sign_in(tmp_path):
+    """QA #337 (R2-F4)."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("priya@example.com", "member", "aj")
+    invites.admit("77", "priya@example.com", "google")
+    assert invites.people()[0]["last_seen"]
+    _remove(invites, "priya@example.com", "aj")
+    invites.invite("priya@example.com", "member", "aj")
+    assert [(p["status"], p["last_seen"]) for p in invites.people()] == [("invited", None)]
+
+
+def test_two_servers_cannot_both_claim_one_invitation(tmp_path):
+    """QA #337 (R3-F1): two processes sharing the database, at the same moment."""
+    path = str(tmp_path / "t.db")
+    servers = [Invites(path) for _ in range(4)]
+    for n in range(15):
+        name = f"p{n}@example.com"
+        servers[0].invite(name, "member", "aj")
+        gate, got = threading.Barrier(4), [None] * 4
+
+        def claim(i):
+            gate.wait()
+            got[i] = servers[i].admit(f"{n}-{i}", name, "google")
+        threads = [threading.Thread(target=claim, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        winners = [i for i in range(4) if got[i]]
+        assert len(winners) == 1
+        assert [i for i in range(4) if servers[0].role_of(f"{n}-{i}", "google")] == winners
+
+
+def test_a_claim_reads_the_invitation_under_the_write_lock(tmp_path):
+    """QA #337 (R3-F1), without relying on timing: while another connection
+    holds the write lock, a claim waits, then sees what that one wrote."""
+    path = str(tmp_path / "t.db")
+    invites = Invites(path)
+    invites.invite("priya@example.com", "member", "aj")
+    other = sqlite3.connect(path, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    got = []
+    claim = threading.Thread(target=lambda: got.append(invites.admit("99", "priya@example.com", "google")))
+    claim.start()
+    claim.join(0.3)
+    assert claim.is_alive()
+    other.execute("UPDATE invites SET google_sub='77'")
+    other.commit()
+    claim.join(10)
+    assert got == [None] and invites.role_of("77", "google") == "member"
+
+
+@pytest.mark.parametrize("provider, first, second", [
+    ("google", "a@example.com", "b@example.com"), ("github", "sam-a", "sam-b")])
+def test_the_list_tells_two_people_with_one_name_apart(tmp_path, provider, first, second):
+    """QA #337 (R3-F2): the last holder of a name still shows it while its new
+    holder does too, until the last holder signs in again."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite(first, "member", "aj")
+    invites.invite(second, "member", "aj")
+    invites.admit("1", first, provider)
+    invites.admit("2", second, provider)
+    invites.admit("1", second, provider)  # 2 gave the name up, and 1 has it now
+    assert {(p["login"], p["invited_as"]) for p in invites.people()} == {(second, first), (second, second)}
+
+
+def test_a_gmail_spelling_of_someones_current_address_is_not_a_second_invite(tmp_path):
+    """QA #337 (R3-F3)."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite("sam@example.com", "member", "aj")
+    invites.admit("5", "sam@example.com", "google")
+    invites.admit("5", "samdev@gmail.com", "google")
+    for name in ("sam.dev+x@googlemail.com", "samdev@gmail.com", "sam@example.com"):
+        with pytest.raises(TeamError, match="samdev@gmail.com already has access"):
+            invites.invite(name, "admin", "aj")
+    assert len(invites.people()) == 1
+
+
+def test_history_says_which_invitation_each_entry_is_about(tmp_path):
+    """QA #337 (R4-F4): also when two people show the same name."""
+    path = str(tmp_path / "t.db")
+    invites = Invites(path)
+    invites.invite("sam-a", "member", "aj")
+    invites.invite("sam-b", "member", "aj")
+    ids = {p["invited_as"]: p["id"] for p in invites.people()}
+    invites.admit(1, "sam-a")
+    invites.admit(2, "sam-b")
+    invites.admit(1, "sam-b")
+    assert invites.remove(ids["sam-a"], "aj") and invites.remove(ids["sam-b"], "aj")
+    invites.invite("sam-c", "member", "aj")
+    invites.admit(3, "sam-c")
+    invites.invite("sam-d", "admin", "aj")
+    invites.admit(3, "sam-d")
+    ids.update((p["invited_as"], p["id"]) for p in invites.people())
+    with sqlite3.connect(path) as db:
+        rows = db.execute("SELECT action, login, invite_id FROM invite_history ORDER BY seq").fetchall()
+    assert rows == [("invite", "sam-a", ids["sam-a"]), ("invite", "sam-b", ids["sam-b"]),
+                    ("remove", "sam-b", ids["sam-a"]), ("remove", "sam-b", ids["sam-b"]),
+                    ("invite", "sam-c", ids["sam-c"]), ("invite", "sam-d", ids["sam-d"]),
+                    ("replaced", "sam-c", ids["sam-c"])]
+
+
+def test_history_from_before_ids_is_kept_as_it_was(tmp_path):
+    path = str(tmp_path / "t.db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE invite_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,"
+                   " action TEXT NOT NULL, login TEXT NOT NULL, role TEXT, actor TEXT NOT NULL)")
+        db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (0,'invite','sam','member','aj')")
+    for _ in range(2):
+        Invites(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT login, invite_id FROM invite_history").fetchall() == [("sam", None)]

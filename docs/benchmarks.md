@@ -120,7 +120,11 @@ task it records:
 - steps, unreadable replies, time and the failure reason.
 
 Per model it reports the pass rate, spend, cost per pass, waste share and
-cached share.
+cached share. If any part of a cost is unknown, the total, the cost per pass and
+the waste share are unknown too, and `measured_usd` shows the part that was
+reported (QH-5). `compare` refuses result files in the older
+`ledgerslab-bench-v1` format, which could record an unknown cost as $0: run
+those again.
 
 - Paid runs need `--paid`, `LEDGERSLAB_PAID_CALLS=enabled`, the OpenRouter
   key and label, and `--max-usd` (any positive amount you choose; the
@@ -133,7 +137,8 @@ cached share.
 - `compare` exits 1 when, for any model run in both, the build pass rate,
   review accuracy or defects caught fall (`--max-pass-drop`, default 0), or
   the cost per pass rises by more than `--max-cost-rise` (default 20%). The
-  two runs must use the same tasks and review cases.
+  two runs must use the same tasks and review cases, and a build cost that is
+  unknown in either run fails the comparison.
 
 ## When to run it
 
