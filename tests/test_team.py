@@ -956,10 +956,40 @@ def test_a_removed_administrators_open_event_stream_ends(hosted):
         with urllib.request.urlopen(req, timeout=10) as stream:
             seen = b""
             while b"before" not in seen:
-                seen += stream.read1(65536)
+                chunk = stream.read1(65536)
+                assert chunk, "the stream ended before its first event"
+                seen += chunk
             assert _remove(invites, "sam-ledgerslab", "aj")
             events.add("two", 2, "note", {"text": "after"})  # wakes the stream
             assert b"after" not in seen + stream.read()  # read to its end
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+@pytest.mark.parametrize("removed_after", ["nothing", "retry", "one"])
+def test_a_removal_in_the_middle_of_a_batch_stops_the_stream_there(hosted, removed_after):
+    """QA on #347 (R1-F1): access is checked again before every frame, the first one included."""
+    events, invites = EventLog(), hosted["team"]["invites"]
+    for n in ("one", "two", "three"):
+        events.add(n, 1, "note", {"text": n + "-sent"})
+    hosting = {"session": SessionAuth(), "auth": None, "secure": False, "importer": None, "ingest_secret": SECRET,
+               "team": hosted["team"]}
+    admin = _member_cookie(hosted, role="admin")
+    access, calls = invites.access, []
+    allowed = {"nothing": 1, "retry": 2, "one": 3}[removed_after]  # the request itself is the first check
+
+    def removed_later(*args):
+        calls.append(args)
+        return access(*args) if len(calls) <= allowed else None
+    invites.access = removed_later
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
+        Tower(str(hosted["tmp"] / "dash.db"), {}, None), {HOST}, None, hosting, SimpleNamespace(events=events)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        status, _, body = _call(f"http://127.0.0.1:{httpd.server_address[1]}", "/api/jarvis/stream", headers=admin)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert status == 200 and (b"retry:" in body) == (removed_after != "nothing")
+    assert [n for n in ("one", "two", "three") if f"{n}-sent".encode() in body] == (["one"] if removed_after == "one" else [])

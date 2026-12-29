@@ -4,6 +4,7 @@ It needs Playwright and Chrome and is skipped where either is absent (CI
 installs neither), like test_jarvis_rendered.py: a check for reviewers, not a
 CI gate. The server is local and nothing is sent anywhere.
 """
+import json
 import shutil
 
 import pytest
@@ -40,11 +41,11 @@ def test_only_the_provider_that_is_on_is_offered(hosted, browser, on, off):  # n
 # code runs before the zero timeout that follows the answer.
 WATCH = """
 window.ticks = []; window.setInterval = (f) => window.ticks.push(f);
-window.asked = 0; window.dealtWith = [];
+window.asked = 0;
 const real = window.fetch;
 window.fetch = async (url, opts) => {
   if (url !== "/api/team/people" || (opts && opts.method === "POST")) return real(url, opts);
-  const n = window.asked++, note = () => setTimeout(() => window.dealtWith.push(n));
+  const n = window.asked++, note = () => setTimeout(() => document.documentElement.setAttribute("data-dealt-with-" + n, ""));
   let r; try { r = await real(url, opts); } catch (e) { note(); throw e; }
   const read = r.json.bind(r);
   r.json = async () => { try { return await read(); } finally { note(); } };
@@ -53,17 +54,9 @@ window.fetch = async (url, opts) => {
 """
 
 
-def _until(page, ready):
-    for _ in range(400):
-        if ready():
-            return
-        page.wait_for_timeout(25)
-    raise AssertionError("it never happened")
-
-
 def _dealt_with(page, n):
     """Wait until the page has handled the answer to its n-th request for the list."""
-    _until(page, lambda: page.evaluate("n => window.dealtWith.includes(n)", n))
+    page.wait_for_selector(f"html[data-dealt-with-{n}]", state="attached")
 
 
 def _tick(page):
@@ -144,18 +137,18 @@ def test_a_late_older_answer_never_replaces_a_newer_one(hosted, browser, late): 
 
     def hold_first(route):
         if route.request.method == "GET" and not held:
-            held.append((route, route.fetch()))
+            held.append(route)
         else:
             route.continue_()
     page.route("**/api/team/people", hold_first)
     page.click('[aria-label="Remove sam-dev"]')
     page.wait_for_selector("#people-done:has-text('sam-dev')")
-    _until(page, lambda: held)
+    older = {"people": hosted["team"]["invites"].people(), "signin": {"github": True, "google": True}}
     assert page.is_visible('[aria-label="Remove kim-dev"]')
     page.click('[aria-label="Remove kim-dev"]')
     page.wait_for_selector('[aria-label="Remove kim-dev"]', state="detached")
-    route, older = held[0]
-    route.fulfill(response=older) if late == "answer" else route.abort()
+    # The second refresh has been drawn, so the first one is certainly being held.
+    held[0].fulfill(json=older) if late == "answer" else held[0].abort()
     _dealt_with(page, older_request)
     assert not page.query_selector("#people button") and not page.is_visible("#people-stale")
 
@@ -175,6 +168,13 @@ def test_the_list_keeps_itself_up_to_date(hosted, browser):  # noqa: F811
     invites.invite("kim-dev", "member", "someone else")
     _tick(page)
     assert page.is_visible('[aria-label="Remove kim-dev"]')
+    # QA on #347 (R1-F5): someone else's row appeared above it, was changed and went; this one never moved.
+    invites.admit(7, "kim-dev")
+    _tick(page)
+    _remove(invites, "kim-dev", "someone else")
+    _tick(page)
+    assert page.inner_text("#people tr:first-child").startswith("sam-dev") and "removed" in page.inner_text("#people").lower()
+    assert row.evaluate("b => b.isConnected && b === document.activeElement")
     page.route("**/api/team/people", lambda r: r.abort())
     _tick(page)
     assert page.is_visible("#people-stale")
@@ -203,13 +203,26 @@ def test_a_change_whose_answer_is_lost_says_so_and_shows_what_was_saved(hosted, 
     assert not page.text_content("#people-done")
 
 
-def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser):  # noqa: F811
-    """N8."""
+ROW = {"id": "x", "login": "kim-dev", "invited_as": "kim-dev", "role": "member", "via": "github", "status": "active",
+       "last_seen": None}
+ON = {"github": True, "google": True}
+
+
+@pytest.mark.parametrize("body", [
+    "<html>", "null", "[]", "{}", json.dumps({"people": [ROW]}), json.dumps({"people": {}, "signin": ON}),
+    json.dumps({"people": [ROW, None], "signin": ON}), json.dumps({"people": [ROW], "signin": {"github": True}}),
+    *(json.dumps({"people": [{**ROW, **bad}], "signin": ON}) for bad in (
+        {"id": None}, {"login": 5}, {"invited_as": None}, {"role": ""}, {"via": "other"}, {"status": "odd"},
+        {"last_seen": "yesterday"}, {"last_seen": 1e300}))])
+def test_an_unreadable_list_is_not_taken_for_an_up_to_date_one(hosted, browser, body):  # noqa: F811
+    """N8, and QA on #347 (R1-F2): the rows and the time they were loaded stay as they were."""
     hosted["team"]["invites"].invite("sam-dev", "member", "aj")
     page = _panel(hosted, browser)
     page.wait_for_selector('[aria-label="Remove sam-dev"]')
-    page.route("**/api/team/people", lambda r: r.fulfill(status=200, body="<html>"))
+    page.evaluate("document.getElementById('people-loaded').textContent = 'as before'")
+    page.route("**/api/team/people", lambda r: r.fulfill(status=200, body=body))
     _tick(page)
+    assert page.text_content("#people-loaded") == "as before"
     assert page.is_visible("#people-stale") and page.is_visible('[aria-label="Remove sam-dev"]')
 
 

@@ -987,18 +987,23 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             deadline = time.monotonic() + 60
+
+            def send(frame):
+                """Checked again before every frame, after its event was read: once
+                someone is signed out or removed, nothing newer reaches them."""
+                if hosting is not None and not self._signed_in():
+                    raise ConnectionResetError("signed out")
+                self.wfile.write(frame)
             try:
-                self.wfile.write(b"retry: 3000\n\n")
+                send(b"retry: 3000\n\n")
                 while time.monotonic() < deadline:
-                    if hosting is not None and not self._signed_in():
-                        break  # signed out or removed since the stream opened
                     batch = jarvis.events.after(last, 200)
                     for event in batch:
                         last = event["seq"]
-                        self.wfile.write(f"id: {last}\nevent: jarvis\ndata: ".encode()
-                                         + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
+                        send(f"id: {last}\nevent: jarvis\ndata: ".encode()
+                             + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
                     if not batch:
-                        self.wfile.write(b": keep-alive\n\n")
+                        send(b": keep-alive\n\n")
                     self.wfile.flush()
                     with jarvis.events.changed:
                         jarvis.events.changed.wait(15)

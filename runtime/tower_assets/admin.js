@@ -347,13 +347,21 @@
 
   // ---- people: who may sign in with Google or GitHub (hosted only)
   const PROVIDERS = {google: "Google", github: "GitHub"};
-  let newestLoad = 0, newestResult, shownPeople = "";
+  let newestLoad = 0, newestResult;
   // Whether the list shown is up to date. Only the newest answer counts: an older one can arrive after it.
   function loadPeople() { newestResult = fetchPeople(++newestLoad); return newestResult; }
+  function readablePeople(data) {
+    return Boolean(data && data.signin && Object.keys(PROVIDERS).every((p) => typeof data.signin[p] === "boolean")
+      && Array.isArray(data.people) && data.people.every((p) => p && PROVIDERS[p.via]
+        && ["id", "login", "invited_as", "role"].every((k) => p[k] && typeof p[k] === "string")
+        && ["active", "invited", "removed"].includes(p.status) && Math.abs(p.last_seen ?? 0) < 1e12));
+  }
   async function fetchPeople(load) {
     let data, problem;
-    try { data = await api("/api/team/people"); } catch (e) { problem = e; }
-    if (!problem && !(Array.isArray(data.people) && data.signin)) problem = new Error("unreadable response");
+    try {
+      data = await api("/api/team/people");
+      if (!readablePeople(data)) throw new Error("unreadable response");
+    } catch (e) { problem = e; }
     if (load !== newestLoad) return newestResult;
     if (problem) {
       if (!signedIn && $("people-panel").hidden) return false;
@@ -372,41 +380,48 @@
     $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
     $("invite-login").placeholder = signin.google && signin.github ? "Gmail or Google Workspace address, or GitHub username"
       : signin.google ? "Gmail or Google Workspace address" : "GitHub username";
-    // Unchanged rows stay as they are, so a refresh never takes a button from under someone.
-    if (JSON.stringify(data) === shownPeople) return true;
-    shownPeople = JSON.stringify(data);
-    const body = $("people"); body.replaceChildren();
+    // Rows that say the same as before are kept, never moved: a refresh doesn't take a button from under someone.
+    const body = $("people"), drawn = (p) => JSON.stringify([p, signin[p.via]]), wanted = new Set(data.people.map(drawn));
+    for (const tr of [...body.children]) if (!wanted.has(tr.dataset.drawn)) tr.remove();
+    const kept = new Map([...body.children].map((tr) => [tr.dataset.drawn, tr]));
+    let next = body.firstElementChild;
     if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
     for (const p of data.people) {
-      const tr = el("tr");
-      const name = p.login.toLowerCase() === p.invited_as.toLowerCase() ? p.login : p.login + " (invited as " + p.invited_as + ")";
-      cell(tr, name);
-      cell(tr, PROVIDERS[p.via]);
-      cell(tr, p.role === "admin" ? "Administrator" : "Member");
-      const off = p.status !== "removed" && !signin[p.via];
-      cell(tr, off ? pill("no access: " + PROVIDERS[p.via] + " sign-in is off", "warning")
-        : pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
-      cell(tr, when(p.last_seen));
-      if (p.status === "removed") { cell(tr, ""); body.append(tr); continue; }
-      const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + name);
-      b.addEventListener("click", () => {
-        if (window.confirm("Remove " + name + "? They are signed out straight away and can't sign in again unless you invite them.")) {
-          changePeople({action: "remove", id: p.id}, name + " no longer has access.",
-            "That invitation had already changed, so nobody's access was changed just now. Check " + name + " in the list.");
-        }
-      });
-      cell(tr, b);
-      body.append(tr);
+      const same = kept.get(drawn(p));
+      if (same && same === next) { next = next.nextElementSibling; continue; }
+      const tr = same || personRow(p, signin);
+      tr.dataset.drawn = drawn(p); body.insertBefore(tr, next);
     }
     return true;
+  }
+  function personRow(p, signin) {
+    const tr = el("tr");
+    const name = p.login.toLowerCase() === p.invited_as.toLowerCase() ? p.login : p.login + " (invited as " + p.invited_as + ")";
+    cell(tr, name);
+    cell(tr, PROVIDERS[p.via]);
+    cell(tr, p.role === "admin" ? "Administrator" : "Member");
+    const off = p.status !== "removed" && !signin[p.via];
+    cell(tr, off ? pill("no access: " + PROVIDERS[p.via] + " sign-in is off", "warning")
+      : pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
+    cell(tr, when(p.last_seen));
+    if (p.status === "removed") { cell(tr, ""); return tr; }
+    const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + name);
+    b.addEventListener("click", () => {
+      if (window.confirm("Remove " + name + "? They are signed out straight away and can't sign in again unless you invite them.")) {
+        changePeople({action: "remove", id: p.id}, name + " no longer has access.",
+          "That invitation had already changed, so nobody's access was changed just now. Check " + name + " in the list.");
+      }
+    });
+    cell(tr, b);
+    return tr;
   }
   async function changePeople(change, done, unchanged) {
     const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
     let problem = "";
     try {
       const result = await api("/api/team/people", change);
-      if (result.removed === false) problem = unchanged;
-      else if (!result.removed && !result.login) throw new Error("unreadable response");
+      if (result && result.removed === false) problem = unchanged;
+      else if (!result || !(result.removed || result.login)) throw new Error("unreadable response");
     } catch (e) {
       problem = e.status ? e.message : "No clear answer came back, so that change may or may not have been saved. Check the list.";
     }
