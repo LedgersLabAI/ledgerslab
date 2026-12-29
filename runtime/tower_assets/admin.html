@@ -57,7 +57,8 @@
 
     <section aria-labelledby="people-title" class="block" id="people-block" hidden>
       <div class="head"><h2 id="people-title">People</h2><p class="hint" id="people-hint"></p></div>
-      <div class="panel scroll" id="people-panel"><table>
+      <p id="people-stale" class="error" role="alert" hidden><span id="people-stale-why"></span> <button type="button" id="people-retry">Refresh the list</button></p>
+      <div class="panel scroll" id="people-panel" hidden><table>
         <thead><tr><th>Person</th><th>Signs in with</th><th>Access</th><th>Status</th><th>Last signed in (UTC)</th><th></th></tr></thead>
         <tbody id="people"></tbody>
       </table>
@@ -68,7 +69,6 @@
         <select id="invite-role"><option value="member">Member</option><option value="admin">Administrator</option></select>
         <button type="submit" class="primary">Invite</button>
       </form>
-      <p id="people-stale" class="error" role="alert" hidden>The list above couldn't be refreshed, so it may be out of date. <button type="button" id="people-retry">Refresh the list</button></p>
       <p id="people-error" class="error" role="alert" hidden></p>
       <p id="people-done" class="hint" role="status"></p></div>
     </section>

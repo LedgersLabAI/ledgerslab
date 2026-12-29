@@ -347,12 +347,21 @@
 
   // ---- people: who may sign in with Google or GitHub (hosted only)
   const PROVIDERS = {google: "Google", github: "GitHub"};
-  let signin = {};
-  async function loadPeople() {
-    let data;
-    try { data = await api("/api/team/people"); } catch (e) {
-      if (e.status !== 404 || !signedIn) { $("people-stale").hidden = !signedIn; return false; }
-      $("people-block").hidden = false; $("people-panel").hidden = true;
+  let signin = {}, newestLoad = 0, newestResult;
+  // Whether the list shown is up to date. Only the newest answer counts: an older one can arrive after it.
+  function loadPeople() { newestResult = fetchPeople(++newestLoad); return newestResult; }
+  async function fetchPeople(load) {
+    let data, problem;
+    try { data = await api("/api/team/people"); } catch (e) { problem = e; }
+    if (load !== newestLoad) return newestResult;
+    if (problem) {
+      if (!signedIn) return false;
+      $("people-block").hidden = false;
+      $("people-stale").hidden = problem.status === 404;
+      $("people-stale-why").textContent = $("people-panel").hidden ? "The list of people couldn't be loaded."
+        : "This list couldn't be refreshed, so it may be out of date.";
+      if (problem.status !== 404) return false;
+      $("people-panel").hidden = true;
       $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
       return false;
     }

@@ -35,15 +35,17 @@ def test_only_the_provider_that_is_on_is_offered(hosted, browser, on, off):  # n
     assert not page.is_visible(f"#with-{off}")
 
 
-def _panel(hosted, browser):  # noqa: F811
+def _panel(hosted, browser, before_admin=None):  # noqa: F811
     page = browser.new_page(reduced_motion="reduce")
     page.on("dialog", lambda dialog: dialog.accept())
     page.goto(hosted["base"] + "/login")
     page.fill("#token", PASSWORD)
     page.click("#submit")
     page.wait_for_url(hosted["base"] + "/")
+    if before_admin:
+        before_admin(page)
     page.goto(hosted["base"] + "/admin")
-    page.wait_for_selector("#people-panel", state="visible")
+    page.wait_for_selector("#people-stale" if before_admin else "#people-panel", state="visible")
     return page
 
 
@@ -74,3 +76,46 @@ def test_a_list_that_could_not_be_refreshed_says_so_until_it_is(hosted, browser)
     page.click("#people-retry")
     page.wait_for_selector("#people-stale", state="hidden")
     assert not page.query_selector('[aria-label="Remove sam-dev"]') and "removed" in page.text_content("#people")
+
+
+@pytest.mark.parametrize("answer", ["network", "server"])
+def test_a_first_load_that_fails_can_be_retried(hosted, browser, answer):  # noqa: F811
+    """R5-F2: the section, the reason and the retry are on screen, and nothing half-loaded is."""
+    hosted["team"]["invites"].invite("sam-dev", "member", "aj")
+
+    def fail(route):
+        route.abort() if answer == "network" else route.fulfill(status=503, json={"error": "busy"})
+    page = _panel(hosted, browser, lambda p: p.route("**/api/team/people", fail))
+    assert "couldn't be loaded" in page.text_content("#people-stale") and page.is_visible("#people-title")
+    assert not page.is_visible("#people-panel") and not page.is_visible("#invite")
+    page.unroute("**/api/team/people")
+    page.click("#people-retry")
+    page.wait_for_selector('[aria-label="Remove sam-dev"]', state="visible")
+    assert not page.is_visible("#people-stale")
+
+
+@pytest.mark.parametrize("late", ["answer", "error"])
+def test_a_late_older_answer_never_replaces_a_newer_one(hosted, browser, late):  # noqa: F811
+    """R5-F3: two removals, and the first one's refresh comes back last."""
+    for name in ("sam-dev", "kim-dev"):
+        hosted["team"]["invites"].invite(name, "member", "aj")
+    page = _panel(hosted, browser)
+    page.wait_for_selector('[aria-label="Remove kim-dev"]')
+    held = []
+
+    def hold_first(route):
+        if route.request.method == "GET" and not held:
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+    page.route("**/api/team/people", hold_first)
+    page.click('[aria-label="Remove sam-dev"]')
+    page.wait_for_selector("#people-done:has-text('sam-dev')")
+    page.wait_for_timeout(300)
+    assert held and page.is_visible('[aria-label="Remove kim-dev"]')
+    page.click('[aria-label="Remove kim-dev"]')
+    page.wait_for_selector('[aria-label="Remove kim-dev"]', state="detached")
+    route, older = held[0]
+    route.fulfill(response=older) if late == "answer" else route.abort()
+    page.wait_for_timeout(300)
+    assert not page.query_selector("#people button") and not page.is_visible("#people-stale")
