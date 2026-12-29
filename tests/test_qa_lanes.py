@@ -208,3 +208,13 @@ def test_the_whole_suite_decides_the_push_and_a_failure_goes_back_to_the_fixer(t
     assert [command for command, _ in Agent.seen] == ["python -m pytest -q tests/test_x.py", "python -m pytest -q"]
     assert "test_far_away" in Agent.seen[1][1]
     assert (out[0]["status"] == "fix pushed") is pushed
+
+
+def test_a_waiting_pass_is_never_replaced_by_a_newer_one():
+    """GitHub's default cancels the pass already waiting. A pull request's CI pass
+    doesn't cover the other repositories, so it silently dropped the pass that did."""
+    from pathlib import Path
+    text = (Path(__file__).parents[1] / ".github/workflows/ledgerslab.yml").read_text()
+    block = text.split("group: ledgerslab-qa\n", 1)[1].split("    steps:", 1)[0]
+    assert "\n      queue: max\n" in block
+    assert "cancel-in-progress: false" in block      # GitHub refuses queue: max with true
