@@ -701,13 +701,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._hop("/login?team=unproven&amp;as=" + quote(exc.email, safe=""), [clear_state])
             except TeamError:
                 return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
-            if team["invites"].admit(user["id"], user["login"], provider) is None:
+            admitted = team["invites"].admit(user["id"], user["login"], provider)
+            if admitted is None:
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
-            access = team["invites"].access(user["id"], provider)
-            if access is None:      # removed in this same moment
-                return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
-            session = team["sessions"].issue(user["id"], user["login"], token, provider, access[1])
+            session = team["sessions"].issue(user["id"], user["login"], token, provider, admitted[1])
             return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
 
         def _team_api(self, method, path):
@@ -743,7 +741,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                          "github": "GitHub sign-in is off: invite an email address instead"}[provider])
                     result = team["invites"].invite(body.get("login"), str(body.get("role") or "member"), actor)
                 elif body.get("action") == "remove":
-                    result = {"removed": team["invites"].remove(body.get("login"), actor)}
+                    result = {"removed": team["invites"].remove(body.get("id"), actor)}
                 else:
                     raise TeamError("action must be invite or remove")
             except TeamError as exc:

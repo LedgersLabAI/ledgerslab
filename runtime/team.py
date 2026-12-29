@@ -33,7 +33,6 @@ import base64
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import secrets
@@ -53,6 +52,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 API = "https://api.github.com"
 GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+LATEST_EXPIRY = 10**11  # seconds: a later expiry is not a real one
 GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}")
 # Where each provider's stable account id is kept in the invites table.
@@ -118,7 +118,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS invites (
   login_key TEXT PRIMARY KEY, login TEXT NOT NULL, github_id INTEGER, role TEXT NOT NULL,
   active INTEGER NOT NULL, invited_by TEXT NOT NULL, invited_at REAL NOT NULL,
-  last_seen REAL, removed_at REAL, google_sub TEXT
+  last_seen REAL, removed_at REAL, google_sub TEXT, invite_id TEXT
 );
 CREATE TABLE IF NOT EXISTS invite_history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, action TEXT NOT NULL,
@@ -144,8 +144,12 @@ class Invites:
         self._lock = threading.Lock()
         with self._db() as db:
             db.executescript(SCHEMA)
-            if "google_sub" not in {row[1] for row in db.execute("PRAGMA table_info(invites)")}:
-                db.execute("ALTER TABLE invites ADD COLUMN google_sub TEXT")  # made before #336
+            columns = {row[1] for row in db.execute("PRAGMA table_info(invites)")}
+            for column in ("google_sub", "invite_id"):  # a database made before #336 has neither
+                if column not in columns:
+                    db.execute(f"ALTER TABLE invites ADD COLUMN {column} TEXT")
+            db.execute("UPDATE invites SET invite_id=lower(hex(randomblob(16))) WHERE invite_id IS NULL")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_row_per_id ON invites(invite_id)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_active_per_google_account"
                        " ON invites(google_sub) WHERE active=1 AND google_sub IS NOT NULL")
 
@@ -155,6 +159,8 @@ class Invites:
         return db
 
     def invite(self, login, role: str, actor: str) -> dict:
+        """Every invitation gets its own random id, also when the same name is
+        invited again. Removing people and checking sessions both go by it."""
         login = clean_name(login)
         if role not in ROLES:
             raise TeamError("role must be member or admin")
@@ -168,29 +174,33 @@ class Invites:
             if taken:
                 raise TeamError(f"{taken['login']} already has access: remove them first, then invite again")
             db.execute(
-                "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at)"
-                " VALUES (?,?,NULL,?,1,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
+                "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id)"
+                " VALUES (?,?,NULL,?,1,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
                 " role=excluded.role, active=1, invited_by=excluded.invited_by,"
-                " invited_at=excluded.invited_at, removed_at=NULL, github_id=NULL, google_sub=NULL",
-                (key, login, role, actor[:80], now))
+                " invited_at=excluded.invited_at, removed_at=NULL, github_id=NULL, google_sub=NULL,"
+                " last_seen=NULL, invite_id=excluded.invite_id",
+                (key, login, role, actor[:80], now, secrets.token_hex(16)))
             db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,?,?)",
                        (now, "invite", login, role, actor[:80]))
         return {"login": login, "role": role}
 
-    def remove(self, login, actor: str) -> bool:
-        login = clean_name(login)
+    def remove(self, invite_id, actor: str) -> bool:
+        """End exactly one invitation, by its id. A name won't do: after a
+        rename, one person's name can be the one another was invited by."""
+        if not isinstance(invite_id, str) or not invite_id:
+            raise TeamError("say which invitation to remove, by its id")
         now = self.clock()
         with self._lock, self._db() as db:
-            changed = db.execute("UPDATE invites SET active=0, removed_at=? WHERE active=1 AND"
-                                 " (login_key=? OR lower(login)=?)",
-                                 (now, invite_key(login), login.lower())).rowcount
-            if changed:
-                db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,NULL,?)",
-                           (now, "remove", login, actor[:80]))
-        return bool(changed)
+            row = db.execute("SELECT login FROM invites WHERE active=1 AND invite_id=?", (invite_id,)).fetchone()
+            if row is None:
+                return False
+            db.execute("UPDATE invites SET active=0, removed_at=? WHERE invite_id=?", (now, invite_id))
+            db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,NULL,?)",
+                       (now, "remove", row["login"], actor[:80]))
+        return True
 
-    def admit(self, account_id, login: str, provider: str = "github") -> str | None:
-        """The role of an invited person signing in, or None.
+    def admit(self, account_id, login: str, provider: str = "github") -> tuple[str, str] | None:
+        """(role, invitation id) of an invited person signing in, or None.
 
         The invite for the login (or address) they sign in with comes first (so
         a new invite for a renamed account, with a new role, takes effect); an
@@ -219,16 +229,16 @@ class Invites:
             # Show the account's current name, so an administrator can remove it by that name.
             db.execute(f"UPDATE invites SET {column}=?, login=?, last_seen=? WHERE login_key=?",
                        (account_id, str(login), now, row["login_key"]))
-            return row["role"]
+            return row["role"], row["invite_id"]
 
-    def access(self, account_id, provider: str = "github") -> tuple[str, float] | None:
-        """(role, which invitation gave it) of a signed-in person, checked on
+    def access(self, account_id, provider: str = "github") -> tuple[str, str] | None:
+        """(role, invitation id) of a signed-in person, checked on
         every request. A session belongs to one invitation, so removing
         someone ends their sessions for good, even if they are invited again."""
         with self._db() as db:
-            row = db.execute("SELECT role, invited_at FROM invites WHERE active=1"
+            row = db.execute("SELECT role, invite_id FROM invites WHERE active=1"
                              f" AND {ID_COLUMN[provider]}=?", (account_id,)).fetchone()
-        return (row["role"], row["invited_at"]) if row else None
+        return (row["role"], row["invite_id"]) if row else None
 
     def role_of(self, account_id, provider: str = "github") -> str | None:
         access = self.access(account_id, provider)
@@ -236,10 +246,10 @@ class Invites:
 
     def people(self) -> list[dict]:
         with self._db() as db:
-            rows = db.execute("SELECT login, role, active, invited_by, invited_at, last_seen, removed_at,"
+            rows = db.execute("SELECT invite_id, login, role, active, invited_by, invited_at, last_seen, removed_at,"
                               " (github_id IS NOT NULL OR google_sub IS NOT NULL) AS signed_in_once FROM invites ORDER BY active DESC,"
                               " login_key").fetchall()
-        return [{"login": r["login"], "role": r["role"],
+        return [{"id": r["invite_id"], "login": r["login"], "role": r["role"],
                  "via": "google" if "@" in r["login"] else "github", "status": (
             "removed" if not r["active"] else "active" if r["signed_in_once"] else "invited"),
             "invited_by": r["invited_by"], "invited_at": r["invited_at"], "last_seen": r["last_seen"],
@@ -262,7 +272,7 @@ class TeamSessions:
         return hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()
 
     def issue(self, account_id, login: str, token: str | None = None, provider: str = "github",
-              invitation: float | None = None) -> str:
+              invitation: str | None = None) -> str:
         sid = secrets.token_urlsafe(18)
         expiry = int(self.clock()) + SESSION_TTL
         body = base64.urlsafe_b64encode(json.dumps(
@@ -430,8 +440,8 @@ class GoogleSignIn(_SignIn):
             payload = answer["id_token"].split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
             valid = (claims["iss"] in GOOGLE_ISSUERS and claims["aud"] == self.client_id
-                     and type(claims["exp"]) in (int, float) and math.isfinite(claims["exp"])
-                     and claims["exp"] > self.clock()
+                     and type(claims["exp"]) in (int, float)
+                     and self.clock() < claims["exp"] < LATEST_EXPIRY
                      and hmac.compare_digest(claims["nonce"].encode(),
                                              self._sign(state, b"oidc-nonce:").encode()))
             account, email = claims["sub"], clean_email(claims["email"])

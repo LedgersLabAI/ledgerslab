@@ -374,17 +374,19 @@
       const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + p.login);
       b.addEventListener("click", () => {
         if (window.confirm("Remove " + p.login + "? They are signed out straight away and can't sign in again unless you invite them.")) {
-          changePeople({action: "remove", login: p.login}, p.login + " no longer has access.");
+          changePeople({action: "remove", id: p.id}, p.login + " no longer has access.",
+            "That invitation had already changed, so nobody's access was changed just now. The list is up to date again: check " + p.login + " there.");
         }
       });
       cell(tr, b);
       body.append(tr);
     }
   }
-  async function changePeople(change, done) {
+  async function changePeople(change, done, unchanged) {
     const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
     try {
-      await api("/api/team/people", change);
+      const result = await api("/api/team/people", change);
+      if (result.removed === false) { await loadPeople(); throw new Error(unchanged); }
       $("people-done").textContent = done;
       await loadPeople();
       return true;
