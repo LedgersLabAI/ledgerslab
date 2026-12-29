@@ -351,12 +351,12 @@
   async function loadPeople() {
     let data;
     try { data = await api("/api/team/people"); } catch (e) {
-      if (e.status !== 404 || !signedIn) return false;
+      if (e.status !== 404 || !signedIn) { $("people-stale").hidden = !signedIn; return false; }
       $("people-block").hidden = false; $("people-panel").hidden = true;
       $("people-hint").textContent = "Sign-in for other people is switched off on this host. The setup steps are in docs/hosting.md.";
       return false;
     }
-    signin = data.signin;
+    signin = data.signin; $("people-stale").hidden = true;
     $("people-block").hidden = false; $("people-panel").hidden = false;
     $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
     $("invite-login").placeholder = signin.google && signin.github ? "Gmail or Google Workspace address, or GitHub username"
@@ -389,20 +389,23 @@
     try {
       const result = await api("/api/team/people", change);
       if (result.removed === false) {
-        throw new Error(unchanged + (await loadPeople() ? " It is up to date again." : " It could not be refreshed: reload the page first."));
+        throw new Error(unchanged + (await loadPeople() ? " It is up to date again." : ""));
       }
       $("people-done").textContent = done;
       await loadPeople();
       return true;
     } catch (e) { err.textContent = e.message; err.hidden = false; return false; }
   }
+  $("people-retry").addEventListener("click", loadPeople);
   $("invite").addEventListener("submit", async (e) => {
     e.preventDefault();
     const login = $("invite-login").value.trim(); const role = $("invite-role").value;
     if (role === "admin" && !window.confirm("Give " + login + " full administrator access, including the kill switch, budgets and inviting others?")) return;
-    const how = PROVIDERS[login.replace(/^@/, "").includes("@") ? "google" : "github"];
-    if (await changePeople({action: "invite", login, role},
-      login + " can now sign in with " + how + " at " + window.location.origin + "/login." + (how === "Google" ? " It must be a Gmail or Google Workspace address: Google can't confirm who owns any other." : "") + " Quadrahelm doesn't email them, so send them that link.")) {
+    const link = window.location.origin + "/login";
+    const how = login.replace(/^@/, "").includes("@")
+      ? "The invitation for " + login + " is saved. It works only if Google confirms that this is a Gmail or Google Workspace address. Quadrahelm doesn't email them, so send them this link: " + link
+      : login + " can now sign in with GitHub. Quadrahelm doesn't email them, so send them this link: " + link;
+    if (await changePeople({action: "invite", login, role}, how)) {
       $("invite-login").value = ""; $("invite-role").value = "member";
     }
   });

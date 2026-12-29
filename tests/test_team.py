@@ -799,3 +799,38 @@ def test_a_gmail_spelling_of_someones_current_address_is_not_a_second_invite(tmp
             invites.invite(name, "admin", "aj")
     assert len(invites.people()) == 1
 
+
+def test_history_says_which_invitation_each_entry_is_about(tmp_path):
+    """QA #337 (R4-F4): also when two people show the same name."""
+    path = str(tmp_path / "t.db")
+    invites = Invites(path)
+    invites.invite("sam-a", "member", "aj")
+    invites.invite("sam-b", "member", "aj")
+    ids = {p["invited_as"]: p["id"] for p in invites.people()}
+    invites.admit(1, "sam-a")
+    invites.admit(2, "sam-b")
+    invites.admit(1, "sam-b")
+    assert invites.remove(ids["sam-a"], "aj") and invites.remove(ids["sam-b"], "aj")
+    invites.invite("sam-c", "member", "aj")
+    invites.admit(3, "sam-c")
+    invites.invite("sam-d", "admin", "aj")
+    invites.admit(3, "sam-d")
+    ids.update((p["invited_as"], p["id"]) for p in invites.people())
+    with sqlite3.connect(path) as db:
+        rows = db.execute("SELECT action, login, invite_id FROM invite_history ORDER BY seq").fetchall()
+    assert rows == [("invite", "sam-a", ids["sam-a"]), ("invite", "sam-b", ids["sam-b"]),
+                    ("remove", "sam-b", ids["sam-a"]), ("remove", "sam-b", ids["sam-b"]),
+                    ("invite", "sam-c", ids["sam-c"]), ("invite", "sam-d", ids["sam-d"]),
+                    ("replaced", "sam-c", ids["sam-c"])]
+
+
+def test_history_from_before_ids_is_kept_as_it_was(tmp_path):
+    path = str(tmp_path / "t.db")
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE invite_history (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL,"
+                   " action TEXT NOT NULL, login TEXT NOT NULL, role TEXT, actor TEXT NOT NULL)")
+        db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (0,'invite','sam','member','aj')")
+    for _ in range(2):
+        Invites(path)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT login, invite_id FROM invite_history").fetchall() == [("sam", None)]

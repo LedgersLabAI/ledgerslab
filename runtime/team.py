@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS invites (
 );
 CREATE TABLE IF NOT EXISTS invite_history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, action TEXT NOT NULL,
-  login TEXT NOT NULL, role TEXT, actor TEXT NOT NULL
+  login TEXT NOT NULL, role TEXT, actor TEXT NOT NULL, invite_id TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS invites_one_active_per_person ON invites(github_id)
   WHERE active=1 AND github_id IS NOT NULL;
@@ -153,6 +153,9 @@ class Invites:
             db.execute("UPDATE invites SET invite_id=lower(hex(randomblob(16))) WHERE invite_id IS NULL")
             db.execute("UPDATE invites SET invited_as=CASE WHEN lower(login)=login_key THEN login ELSE login_key END"
                        " WHERE invited_as IS NULL")
+            if "invite_id" not in {row[1] for row in db.execute("PRAGMA table_info(invite_history)")}:
+                # Older entries keep no id: which invitation they were about isn't known.
+                db.execute("ALTER TABLE invite_history ADD COLUMN invite_id TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_row_per_id ON invites(invite_id)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS invites_one_active_per_google_account"
                        " ON invites(google_sub) WHERE active=1 AND google_sub IS NOT NULL")
@@ -176,7 +179,7 @@ class Invites:
         login = clean_name(login)
         if role not in ROLES:
             raise TeamError("role must be member or admin")
-        now, key = self.clock(), invite_key(login)
+        now, key, invite_id = self.clock(), invite_key(login), secrets.token_hex(16)
         with self._write() as db:
             # Once someone has signed in, the invite is theirs, whoever holds
             # the name now: changing it takes an explicit removal first.
@@ -190,9 +193,9 @@ class Invites:
                 " role=excluded.role, active=1, invited_by=excluded.invited_by,"
                 " invited_at=excluded.invited_at, removed_at=NULL, github_id=NULL, google_sub=NULL,"
                 " last_seen=NULL, invite_id=excluded.invite_id, invited_as=excluded.invited_as",
-                (key, login, role, actor[:80], now, secrets.token_hex(16), login))
-            db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,?,?)",
-                       (now, "invite", login, role, actor[:80]))
+                (key, login, role, actor[:80], now, invite_id, login))
+            db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,?,?,?,?,?)",
+                       (now, "invite", login, role, actor[:80], invite_id))
         return {"login": login, "role": role}
 
     def remove(self, invite_id, actor: str) -> bool:
@@ -206,8 +209,8 @@ class Invites:
             if row is None:
                 return False
             db.execute("UPDATE invites SET active=0, removed_at=? WHERE invite_id=?", (now, invite_id))
-            db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,NULL,?)",
-                       (now, "remove", row["login"], actor[:80]))
+            db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,?,?,NULL,?,?)",
+                       (now, "remove", row["login"], actor[:80], invite_id))
         return True
 
     def admit(self, account_id, login: str, provider: str = "github") -> tuple[str, str] | None:
@@ -228,11 +231,11 @@ class Invites:
                                  (account_id,)).fetchone()
                 if row is None:
                     return None
-            older = db.execute(f"SELECT login FROM invites WHERE active=1 AND {column}=? AND login_key<>?",
+            older = db.execute(f"SELECT login, invite_id FROM invites WHERE active=1 AND {column}=? AND login_key<>?",
                                (account_id, row["login_key"])).fetchall()
             for old in older:
-                db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,NULL,?)",
-                           (now, "replaced", old["login"], "sign-in"))
+                db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,?,?,NULL,?,?)",
+                           (now, "replaced", old["login"], "sign-in", old["invite_id"]))
             db.execute(f"UPDATE invites SET active=0, removed_at=? WHERE active=1 AND {column}=? AND login_key<>?",
                        (now, account_id, row["login_key"]))
             # The list shows the account's current name beside the one it was invited as.
