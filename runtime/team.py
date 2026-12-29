@@ -33,6 +33,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -63,6 +64,14 @@ MEMBER_PATHS = frozenset({"/", "/team.js", "/api/team/me", "/logout"})
 
 class TeamError(ValueError):
     """A team request was refused. Messages never contain tokens."""
+
+
+class UnprovenEmail(TeamError):
+    """Google can't vouch that the account still owns its email address."""
+
+    def __init__(self, email: str):
+        super().__init__("Google does not vouch for who owns that email address now")
+        self.email = email
 
 
 def clean_login(value) -> str:
@@ -149,16 +158,21 @@ class Invites:
         login = clean_name(login)
         if role not in ROLES:
             raise TeamError("role must be member or admin")
-        now = self.clock()
+        now, key = self.clock(), invite_key(login)
         with self._lock, self._db() as db:
+            # Once someone has signed in, the invite is theirs, whoever holds
+            # the name now: changing it takes an explicit removal first.
+            taken = db.execute("SELECT login FROM invites WHERE active=1 AND (login_key=? OR lower(login)=?)"
+                               " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)",
+                               (key, login.lower())).fetchone()
+            if taken:
+                raise TeamError(f"{taken['login']} already has access: remove them first, then invite again")
             db.execute(
                 "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at)"
                 " VALUES (?,?,NULL,?,1,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
                 " role=excluded.role, active=1, invited_by=excluded.invited_by,"
-                " invited_at=excluded.invited_at, removed_at=NULL,"
-                " github_id=CASE WHEN invites.active=1 THEN invites.github_id ELSE NULL END,"
-                " google_sub=CASE WHEN invites.active=1 THEN invites.google_sub ELSE NULL END",
-                (invite_key(login), login, role, actor[:80], now))
+                " invited_at=excluded.invited_at, removed_at=NULL, github_id=NULL, google_sub=NULL",
+                (key, login, role, actor[:80], now))
             db.execute("INSERT INTO invite_history(ts,action,login,role,actor) VALUES (?,?,?,?,?)",
                        (now, "invite", login, role, actor[:80]))
         return {"login": login, "role": role}
@@ -207,12 +221,18 @@ class Invites:
                        (account_id, str(login), now, row["login_key"]))
             return row["role"]
 
-    def role_of(self, account_id, provider: str = "github") -> str | None:
-        """The current role of a signed-in person, checked on every request."""
+    def access(self, account_id, provider: str = "github") -> tuple[str, float] | None:
+        """(role, which invitation gave it) of a signed-in person, checked on
+        every request. A session belongs to one invitation, so removing
+        someone ends their sessions for good, even if they are invited again."""
         with self._db() as db:
-            row = db.execute(f"SELECT role FROM invites WHERE active=1 AND {ID_COLUMN[provider]}=?",
-                             (account_id,)).fetchone()
-        return row["role"] if row else None
+            row = db.execute("SELECT role, invited_at FROM invites WHERE active=1"
+                             f" AND {ID_COLUMN[provider]}=?", (account_id,)).fetchone()
+        return (row["role"], row["invited_at"]) if row else None
+
+    def role_of(self, account_id, provider: str = "github") -> str | None:
+        access = self.access(account_id, provider)
+        return access[0] if access else None
 
     def people(self) -> list[dict]:
         with self._db() as db:
@@ -241,11 +261,13 @@ class TeamSessions:
     def _mac(self, payload: str) -> str:
         return hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()
 
-    def issue(self, account_id, login: str, token: str | None = None, provider: str = "github") -> str:
+    def issue(self, account_id, login: str, token: str | None = None, provider: str = "github",
+              invitation: float | None = None) -> str:
         sid = secrets.token_urlsafe(18)
         expiry = int(self.clock()) + SESSION_TTL
         body = base64.urlsafe_b64encode(json.dumps(
-            {"sid": sid, "id": account_id, "login": login, "via": provider, "exp": expiry},
+            {"sid": sid, "id": account_id, "login": login, "via": provider, "inv": invitation,
+             "exp": expiry},
             separators=(",", ":")).encode()).decode().rstrip("=")
         with self._lock:
             # Every session is listed here, so signing out (``end``) revokes it.
@@ -271,7 +293,7 @@ class TeamSessions:
         if live is None or live[1] <= self.clock():
             return None  # signed out, or issued before a restart
         return {"sid": data.get("sid"), "id": data.get("id"), "login": data.get("login"),
-                "via": data.get("via")}
+                "via": data.get("via"), "invitation": data.get("inv")}
 
     def token(self, sid: str) -> str | None:
         with self._lock:
@@ -384,7 +406,11 @@ class GoogleSignIn(_SignIn):
 
     The ID token comes straight from Google's token endpoint over TLS, in
     answer to our client secret, so its claims are checked but not its
-    signature (OpenID Connect Core, 3.1.3.7, item 6)."""
+    signature (OpenID Connect Core, 3.1.3.7, item 6).
+
+    Google vouches for who owns an address now only for its own: Gmail, and
+    Google Workspace (the ``hd`` claim). It checked any other address when the
+    account was made, so a former owner could still carry it: those are refused."""
 
     name = "Google"
 
@@ -404,23 +430,27 @@ class GoogleSignIn(_SignIn):
             payload = answer["id_token"].split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
             valid = (claims["iss"] in GOOGLE_ISSUERS and claims["aud"] == self.client_id
+                     and type(claims["exp"]) in (int, float) and math.isfinite(claims["exp"])
                      and claims["exp"] > self.clock()
                      and hmac.compare_digest(claims["nonce"].encode(),
                                              self._sign(state, b"oidc-nonce:").encode()))
             account, email = claims["sub"], clean_email(claims["email"])
             verified = claims.get("email_verified") is True
+            workspace = claims.get("hd")
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise unknown from None
         if not valid or not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", account):
             raise unknown
         if not verified:
             raise TeamError("Google has not verified that email address")
+        if not email.endswith(("@gmail.com", "@googlemail.com")) and not (isinstance(workspace, str) and workspace):
+            raise UnprovenEmail(email)
         return {"id": account, "login": email}, None
 
 
 def team_from_env(state_path: str, transport, env=os.environ) -> dict | None:
     """The team sign-in parts for hosted mode, or None while it is off."""
-    if env.get("LEDGERSLAB_TEAM_SIGNIN", "").strip().lower() not in ("on", "1", "true"):
+    if env.get("LEDGERSLAB_TEAM_SIGNIN", "").strip().lower() != "on":
         return None
     flows = {}
     for provider, flow in (("github", GitHubSignIn), ("google", GoogleSignIn)):

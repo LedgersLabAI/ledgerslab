@@ -22,6 +22,8 @@ try {
     const error = document.getElementById("team-error");
     error.textContent = problem === "not-invited"
       ? `${who || "That account"} hasn't been invited yet. Ask AJ to invite it, then try again, or use another account.`
+      : problem === "unproven"
+      ? `Google can't confirm that ${who || "that address"} is still yours, because it isn't a Gmail or Google Workspace address. Ask AJ to invite a Gmail address or your GitHub username instead.`
       : `${provider} sign-in didn't finish. Please try again.`;
     error.hidden = false;
   }

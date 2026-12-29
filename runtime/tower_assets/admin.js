@@ -359,8 +359,8 @@
     signin = data.signin;
     $("people-block").hidden = false; $("people-panel").hidden = false;
     $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
-    $("invite-login").placeholder = signin.google && signin.github ? "email address or GitHub username"
-      : signin.google ? "email address of their Google account" : "GitHub username";
+    $("invite-login").placeholder = signin.google && signin.github ? "Gmail or Google Workspace address, or GitHub username"
+      : signin.google ? "Gmail or Google Workspace address" : "GitHub username";
     const body = $("people"); body.replaceChildren();
     if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
     for (const p of data.people) {

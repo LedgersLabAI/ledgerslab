@@ -518,7 +518,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     Every page then requires a signed-in administrator. With team sign-in on
     (#166), invited people may also sign in with GitHub or Google: an invited
     administrator counts as one, and a member reaches only ``MEMBER_PATHS``."""
-    from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, clean_name
+    from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
     public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
@@ -591,8 +591,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             who = team["sessions"].read(self.headers.get("Cookie"))
             if not who or who.get("via") not in ID_COLUMN:
                 return None
-            role = team["invites"].role_of(who["id"], who["via"])
-            return {**who, "role": role} if role else None
+            access = team["invites"].access(who["id"], who["via"])
+            if access is None or who["invitation"] != access[1]:
+                return None
+            return {**who, "role": access[0]}
 
         def _signed_in(self):
             """An administrator: the administrator password session, or an
@@ -695,12 +697,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 user, token = flow.finish(
                     (query.get("code") or [""])[0], (query.get("state") or [""])[0],
                     _cookie_value(self.headers.get("Cookie"), STATE_COOKIE), self._callback_uri(provider))
+            except UnprovenEmail as exc:
+                return self._hop("/login?team=unproven&amp;as=" + quote(exc.email, safe=""), [clear_state])
             except TeamError:
                 return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
             if team["invites"].admit(user["id"], user["login"], provider) is None:
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
-            session = team["sessions"].issue(user["id"], user["login"], token, provider)
+            access = team["invites"].access(user["id"], provider)
+            if access is None:      # removed in this same moment
+                return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
+            session = team["sessions"].issue(user["id"], user["login"], token, provider, access[1])
             return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
 
         def _team_api(self, method, path):

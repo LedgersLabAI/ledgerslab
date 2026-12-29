@@ -17,7 +17,7 @@ from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import LedgerImporter, SessionAuth
 from runtime.store import Store
 from runtime.team import (MEMBER_PATHS, GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions,
-                          clean_login, clean_name, team_from_env)
+                          UnprovenEmail, clean_login, clean_name, team_from_env)
 from runtime.tower import Tower, make_handler
 
 from tests.test_hosting import HOST, PASSWORD, SECRET, _call
@@ -53,6 +53,7 @@ class FakeGitHub:
 
 GOOGLE_CLIENT = "123.apps.googleusercontent.com"
 GOOGLE_TOKEN = "ya29." + "G" * 36
+WORKSPACE = "example.com"
 
 
 class FakeGoogle:
@@ -60,7 +61,7 @@ class FakeGoogle:
     the ID token's claims. The nonce is the one sent at the start."""
 
     def __init__(self):
-        self.sent, self.change, self.nonce = [], {}, None
+        self.sent, self.change, self.nonce, self.tokens = [], {}, None, [GOOGLE_TOKEN]
 
     def __call__(self, method, url, headers, body, timeout):
         assert (method, url) == ("POST", "https://oauth2.googleapis.com/token")
@@ -70,9 +71,10 @@ class FakeGoogle:
             return 400, b'{"error":"invalid_grant"}'
         sub, email = form["code"].split("~")
         claims = {"iss": "https://accounts.google.com", "aud": GOOGLE_CLIENT, "sub": sub, "email": email,
-                  "email_verified": True, "exp": 9e9, "nonce": self.nonce, **self.change}
+                  "email_verified": True, "exp": 9e9, "nonce": self.nonce, "hd": WORKSPACE, **self.change}
         part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-        return 200, json.dumps({"access_token": GOOGLE_TOKEN, "id_token": f"e30.{part}.sig"}).encode()
+        self.tokens.append(f"e30.{part}.sig")
+        return 200, json.dumps({"access_token": GOOGLE_TOKEN, "id_token": self.tokens[-1]}).encode()
 
 
 # ------------------------------------------------------------------ units ---
@@ -175,6 +177,10 @@ def test_team_sign_in_is_off_unless_switched_on_and_configured(tmp_path):
     assert team["github"] is None and isinstance(team["google"], GoogleSignIn)
     with pytest.raises(TeamError):
         team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on"})
+    complete = {f"LEDGERSLAB_{p}_CLIENT_{part}": "x" for p in ("GITHUB", "GOOGLE") for part in ("ID", "SECRET")}
+    for value in ("", "1", "true", "yes", "off"):
+        assert team_from_env(state, None, {**complete, "LEDGERSLAB_TEAM_SIGNIN": value}) is None
+    assert team_from_env(state, None, {**complete, "LEDGERSLAB_TEAM_SIGNIN": "on"})
 
 
 # ------------------------------------------------------------------ hosted ---
@@ -454,7 +460,7 @@ def test_google_sign_in_uses_state_pkce_and_nonce():
 
 @pytest.mark.parametrize("change", [
     {"iss": "https://evil.test"}, {"aud": "another-app"}, {"aud": [GOOGLE_CLIENT, "another-app"]}, {"exp": 1},
-    {"exp": None}, {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None},
+    {"exp": None}, {"exp": float("inf")}, {"exp": float("nan")}, {"exp": True}, {"exp": "9e9"}, {"nonce": "another"}, {"nonce": None}, {"email_verified": False}, {"email_verified": None},
     {"email": None}, {"email": "a@b.test\"><script>"}, {"sub": ""}, {"sub": 77}, {"sub": None}])
 def test_google_id_token_claims_are_checked(change):
     google = FakeGoogle()
@@ -547,7 +553,7 @@ def _google_callback(hosted, code):
     return _call_raw_callback(hosted["base"], code, "google")
 
 
-def test_invited_person_signs_in_with_google_as_a_member_only(hosted):
+def test_invited_person_signs_in_with_google_as_a_member_only(hosted, capfd, caplog):
     base = hosted["base"]
     hosted["team"]["invites"].invite("priya@example.com", "member", "aj")
     status, cookies, body = _google_callback(hosted, "77~priya@example.com")
@@ -562,8 +568,10 @@ def test_invited_person_signs_in_with_google_as_a_member_only(hosted):
         assert _call(base, path, headers=member)[0] == 403, path
     hosted["team"]["invites"].remove("priya@example.com", "aj")
     assert _call(base, "/api/team/me", headers=member)[0] == 401
-    stored = b"".join(p.read_bytes() for p in Path(hosted["tmp"]).rglob("*") if p.is_file())
-    assert GOOGLE_TOKEN.encode() not in stored + body + "".join(cookies).encode()
+    seen = b"".join(p.read_bytes() for p in Path(hosted["tmp"]).rglob("*") if p.is_file())
+    seen += body + "".join(cookies).encode() + "".join(capfd.readouterr()).encode() + caplog.text.encode()
+    tokens = hosted["google"].tokens
+    assert len(tokens) == 2 and not [t for t in tokens if t.encode() in seen]
 
 
 def test_uninvited_google_account_gets_no_session(hosted):
@@ -592,3 +600,71 @@ def test_an_invite_needs_its_provider_switched_on(hosted):
     # Someone already invited can still be removed.
     assert json.loads(_call(base, "/api/team/people", "POST", b'{"action":"remove","login":"priya@example.com"}',
                             post)[2]) == {"removed": True}
+
+
+@pytest.mark.parametrize("email, workspace, ok", [
+    ("sam@gmail.com", None, True), ("sam@googlemail.com", None, True), ("sam@corp.test", "corp.test", True),
+    ("sam@corp.test", None, False), ("sam@corp.test", "", False), ("sam@corp.test", 1, False),
+    ("sam@notgmail.com", None, False), ("sam@gmail.com.evil.test", None, False)])
+def test_only_addresses_google_vouches_for_today_are_accepted(email, workspace, ok):
+    """QA #337 (R1-F1): a former holder of any other address may still carry it."""
+    google = FakeGoogle()
+    google.change = {"hd": workspace}
+    flow = GoogleSignIn(GOOGLE_CLIENT, "google-secret", google)
+    query, binding = _start(flow, google)
+    if ok:
+        assert flow.finish(f"77~{email}", query["state"], binding, CALLBACK)[0]["login"] == email
+    else:
+        with pytest.raises(UnprovenEmail):
+            flow.finish(f"77~{email}", query["state"], binding, CALLBACK)
+
+
+def test_an_address_google_does_not_vouch_for_cannot_claim_an_invite(hosted):
+    hosted["team"]["invites"].invite("sam@corp.test", "admin", "aj")
+    hosted["google"].change = {"hd": None}
+    _, cookies, body = _google_callback(hosted, "88~sam@corp.test")
+    assert b"team=unproven&amp;as=sam%40corp.test" in body
+    assert not [c for c in cookies if c.startswith("ll_team=")]
+    assert hosted["team"]["invites"].people()[0]["status"] == "invited"
+
+
+@pytest.mark.parametrize("provider, first, renamed", [
+    ("google", "old@example.com", "new@example.com"), ("github", "sam-old", "sam-new")])
+def test_an_invite_never_changes_the_access_of_whoever_claimed_it(tmp_path, provider, first, renamed):
+    """QA #337 (R1-F2): the account that claimed an invite moved to another
+    address; inviting the old address's new holder must not promote it."""
+    invites = Invites(str(tmp_path / "t.db"))
+    invites.invite(first, "member", "aj")
+    assert invites.admit("77", first, provider) == "member"
+    for name in (first, first.upper()):
+        with pytest.raises(TeamError, match="remove them first"):
+            invites.invite(name, "admin", "aj")
+    assert invites.admit("77", renamed, provider) == "member"
+    for name in (first, renamed):
+        with pytest.raises(TeamError, match=f"{renamed} already has access"):
+            invites.invite(name, "admin", "aj")
+    assert invites.role_of("77", provider) == "member"
+    # Removed first, the address goes to whoever holds it now.
+    assert invites.remove(renamed, "aj")
+    invites.invite(first, "admin", "aj")
+    assert invites.role_of("77", provider) is None
+    assert invites.admit("99", first, provider) == "admin" and invites.admit("77", renamed, provider) is None
+
+
+@pytest.mark.parametrize("provider", ["google", "github"])
+def test_a_session_from_before_a_removal_never_works_again(hosted, provider):
+    """QA #337 (R1-F3): not even after the same account is invited again."""
+    base, invites = hosted["base"], hosted["team"]["invites"]
+    login, code = {"google": ("priya@example.com", "77~priya@example.com"),
+                   "github": ("sam-ledgerslab", "code-sam")}[provider]
+
+    def sign_in():
+        invites.invite(login, "member", "aj")
+        _, cookies, _ = _google_callback(hosted, code) if provider == "google" else _call_raw_callback(base, code)
+        return {"Cookie": next(c for c in cookies if c.startswith("ll_team=")).split(";")[0]}
+    old = sign_in()
+    assert _call(base, "/api/team/me", headers=old)[0] == 200
+    invites.remove(login, "aj")
+    new = sign_in()
+    assert _call(base, "/api/team/me", headers=new)[0] == 200
+    assert _call(base, "/api/team/me", headers=old)[0] == 401
