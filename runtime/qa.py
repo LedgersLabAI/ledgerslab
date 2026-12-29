@@ -96,6 +96,10 @@ EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 # Renamed with no diff: a pure rename, or a modified file GitHub shows as binary.
 # For code the second is possible, so the file is refused rather than passed unread.
 SOURCE = re.compile(r"\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|css|html|json|ya?ml|toml|sh|sql|cfg|ini)$", re.IGNORECASE)
+# The workflow stops the job after 55 minutes. A paid step cut off there is paid for and
+# posts nothing, so late in a pass a step is left for the next one instead.
+PASS_S = 50 * 60
+STEP_S = {"review": 12 * 60, "sign-off": 12 * 60, "fix": 25 * 60}   # the time each may need
 MAX_COMMENT = 60_000        # GitHub refuses comments over 65,536 characters
 ITEM_TEXT = 300             # checklist text kept in the signed record
 REQUIRED_CHECK = "tests"
@@ -1102,6 +1106,7 @@ class Context:
     # reviewed once in it, and the first reviewer rotates by pull request, so the
     # models are compared on real work.
     once: str = ""
+    ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1168,6 +1173,8 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
     which resolves it; while unresolved it counts in full, so a paid call whose
     result could not be posted is never free (QA on #227, B1). If even this
     cannot be posted, nothing is spent."""
+    if ctx.ends is not None and ctx.clock() + STEP_S[step] > ctx.ends:
+        raise Deferred(f"too little of this run is left for a {step}")
     # Capacity is checked before posting, but the slot is taken only once the
     # reservation is written: a failed write spends nothing and must not use up
     # the slot a later pull request could have (QA on #247, R2-F3).

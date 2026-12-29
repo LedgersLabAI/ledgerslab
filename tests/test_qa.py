@@ -1,6 +1,7 @@
 """Quadrahelm QA (#220): independent review, fix, re-review, sign-off, learning memory."""
 import base64
 import json
+import re
 import socket
 import urllib.error
 
@@ -589,6 +590,22 @@ def test_an_unreadable_reply_says_why_without_quoting_it(text, truncated, why):
     notes = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt"]
     assert [(r["vendor"], r["why"], r["output_tokens"]) for r in notes] == [("deepseek", why, 16000)]
     assert not any("SECRET-LOOKING-REPLY" in b for b in gh.bodies())
+
+
+def test_a_paid_step_the_run_has_no_time_for_waits_for_the_next_run():
+    gh, m = GH([pr()]), Model("openai", [PASS])
+    c = ctx(gh, [Model("anthropic"), m])               # its clock says 1000
+    c.ends = 1000 + qa.STEP_S["review"] - 1
+    assert qa.run(c)[0]["status"] == "deferred: too little of this run is left for a review"
+    assert m.calls == [] and gh.bodies() == []          # nothing reserved, nothing signed
+    c.ends += 1
+    assert qa.run(c)[0]["status"].startswith("reviewed") and len(m.calls) == 1
+
+
+def test_a_pass_ends_before_the_workflow_stops_it():
+    text = (Path(__file__).parents[1] / ".github/workflows/ledgerslab.yml").read_text()
+    limit = int(re.search(r"\n  qa:\n.*?timeout-minutes: (\d+)", text, re.S)[1]) * 60
+    assert qa.PASS_S + 240 <= limit and max(qa.STEP_S.values()) < qa.PASS_S
 
 
 def test_never_reviewed_in_part():
