@@ -65,6 +65,9 @@ def test_a_rejection_counts_as_a_catch_only_once_a_person_confirms_it(cases, tmp
     assert m["defects"] == m["unjudged"] > 1 and m["caught"] == 0 and m["catch_rate"] is None
     faulty = [r for r in report["review_results"] if r["expect"] == "reject"]
     assert all(r["defect_found"] is None and r["planted"] for r in faulty)
+    faulty[0]["defect_found"] = True         # judged in part: still no rate
+    m = bench.judge_qa(report)["openai/fake"]
+    assert (m["caught"], m["unjudged"], m["catch_rate"]) == (1, len(faulty) - 1, None)
     for r in faulty:
         r["defect_found"] = r is faulty[0]
     path = tmp_path / "qa.json"
@@ -83,6 +86,13 @@ def test_an_unreadable_reply_is_no_verdict_and_never_counts_as_right(cases):
     m = bench.run_qa_suite(cases, [Model("no idea")])["review_models"]["openai/fake"]
     assert m["no_verdict"] == m["unreadable"] == 6 and m["verdict_matches"] == m["scored"] == 0
     assert m["catch_rate"] is m["false_reject_rate"] is m["verdict_match_rate"] is None
+
+
+def test_a_verdict_qa_does_not_know_is_no_verdict_and_never_ends_the_run(cases, monkeypatch):
+    monkeypatch.setattr(qa, "review", lambda *a, **k: (qa.Review("maybe", "", [], [], []), 0.1))
+    report = bench.run_qa_suite(cases, [Model(PASS)])
+    m = report["review_models"]["openai/fake"]
+    assert (len(report["review_results"]), report["completed"], m["no_verdict"], m["unreadable"]) == (6, 0, 6, 6)
 
 
 def test_a_provider_failure_is_counted_but_never_scored(cases):

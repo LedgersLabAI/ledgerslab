@@ -523,6 +523,8 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
     result, error = None, None
     try:
         result, _ = qa.review(meter, qa_material(case, task, rules), "passed", "", True, [])
+        if result is not None and result.verdict not in ("pass", "changes"):
+            result = None                       # qa.review gives only these two: stay safe if it changes
         error = None if result is not None else "unreadable"
     except (BudgetRefused, ProviderError) as exc:
         error = type(exc).__name__
