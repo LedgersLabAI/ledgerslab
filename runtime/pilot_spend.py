@@ -131,6 +131,8 @@ class PilotOpenRouter(OpenRouterProvider):
     # "zdr" and "data_collection"). A model with no such host is refused by
     # OpenRouter, never sent elsewhere. Required for private code (qa.private_route).
     no_storage = False
+    # How hard the model may think, when its own default is too much (``calmer_effort``).
+    effort = None
 
     def __init__(self, model, budget, key, label, cap, transport=urllib_transport):
         super().__init__(model, budget, api_key=key, transport=transport)
@@ -173,6 +175,8 @@ class PilotOpenRouter(OpenRouterProvider):
                    "messages": [{"role": "system", "content": system}, *messages]}
         if self.no_storage:
             payload["provider"].update(zdr=True, data_collection="deny", ignore=[*SAFETY_RETENTION_HOSTS])
+        if self.effort:
+            payload["reasoning"] = {"effort": self.effort}
         with self.in_flight.hold(bound, self.verify_cap):
             response = self._post("/api/v1/chat/completions",
                                   {"Authorization": f"Bearer {self._key}",
@@ -181,6 +185,27 @@ class PilotOpenRouter(OpenRouterProvider):
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
         return response
+
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")     # OpenRouter's scale; none switches thinking off
+
+
+def calmer_effort(entry) -> str | None:
+    """The effort to ask for when a model's own default would spend most of a reply
+    on hidden thinking: the strongest it supports up to medium (half the reply).
+    ``entry``: its line in OpenRouter's model list. None: leave the model as it is,
+    because its default is medium or less, or the list doesn't say.
+
+    Kimi and GLM default to "max" (about 95% of the reply) and DeepSeek to "high"
+    (80%), and none of the three takes a limit in tokens. QA's bigger reviews were
+    therefore cut off or empty, and paid for (29 Dec 2026)."""
+    known = entry.get("reasoning") if isinstance(entry, dict) else None
+    if not isinstance(known, dict):
+        return None
+    default, offered = known.get("default_effort"), known.get("supported_efforts")
+    if default not in EFFORTS[2:] or not isinstance(offered, list):
+        return None
+    return next((e for e in ("medium", "low") if e in offered), None)
 
 
 def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False,
@@ -242,6 +267,10 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
         except (KeyError, TypeError, ValueError):
             raise ProviderError("pilot model pricing missing or invalid") from None
         budget.prices[("openrouter", model)] = rate
+    if qa:
+        listed = {entry.get("id"): entry for entry in entries}
+        for provider in providers:
+            provider.effort = calmer_effort(listed.get(provider.model))
     return providers
 
 

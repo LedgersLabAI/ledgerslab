@@ -218,3 +218,36 @@ def test_a_waiting_pass_is_never_replaced_by_a_newer_one():
     block = text.split("group: ledgerslab-qa\n", 1)[1].split("    steps:", 1)[0]
     assert "\n      queue: max\n" in block
     assert "cancel-in-progress: false" in block      # GitHub refuses queue: max with true
+
+
+def test_a_model_that_would_think_its_reply_away_is_asked_for_less(monkeypatch):
+    """Kimi and GLM default to thinking for about 95% of a reply, DeepSeek for 80%:
+    bigger reviews came back cut off or empty. Through the real client's requests."""
+    import json
+
+    from runtime.pilot_spend import calmer_effort, pilot_providers
+    from tests.test_qa_no_storage_round import ENV, MODELS, OpenRouter, budget
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    thinking = [{"default_effort": "max", "supported_efforts": ["max", "high", "low"], "mandatory": True},
+                {"default_effort": "high", "supported_efforts": ["high", "medium", "low"]},
+                {"default_effort": "medium", "supported_efforts": ["high", "medium", "low"]}]
+
+    class Listed(OpenRouter):
+        def __call__(self, method, url, headers, body, timeout):
+            status, raw = super().__call__(method, url, headers, body, timeout)
+            if url.endswith("/api/v1/models"):
+                data = json.loads(raw)
+                for entry, how in zip(data["data"], thinking, strict=False):
+                    entry["reasoning"] = how
+                raw = json.dumps(data).encode()
+            return status, raw
+
+    t = Listed()
+    for p in pilot_providers(ENV, budget(), t, qa=True):
+        p.complete("s", "code")
+    assert [r.get("reasoning") for r in t.sent] == [{"effort": "low"}, {"effort": "medium"}, None]
+    # The agents' own calls are as they were; nothing is guessed for a model the list says little about.
+    assert all(p.effort is None for p in pilot_providers({**ENV, "LEDGERSLAB_PILOT_MODELS": MODELS}, budget(), t))
+    for entry in (None, {}, {"reasoning": None}, {"reasoning": {"default_effort": "max"}},
+                  {"reasoning": {"default_effort": "max", "supported_efforts": ["max", "none"]}}):
+        assert calmer_effort(entry) is None
