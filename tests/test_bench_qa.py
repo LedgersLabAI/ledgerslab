@@ -53,19 +53,44 @@ def test_a_reviewer_that_always_passes_catches_nothing_and_one_that_never_does_r
     # QA fails closed: a major finding is a rejection, whatever verdict the model wrote.
     report = bench.run_qa_suite(cases, [Model(MAJOR)])
     strict = report["review_models"]["openai/fake"]
-    assert (strict["catch_rate"], strict["false_reject_rate"]) == (1.0, 1.0)
+    assert (strict["defect_reject_rate"], strict["false_reject_rate"]) == (1.0, 1.0)
     assert report["review_results"][0]["findings"][0]["problem"] == "wrong sign"
+
+
+def test_a_rejection_counts_as_a_catch_only_once_a_person_confirms_it(cases, tmp_path, capsys):
+    report = bench.run_qa_suite(cases, [Model(MAJOR)])       # the same finding on every case
+    m = report["review_models"]["openai/fake"]
+    assert m["defects"] == m["unjudged"] > 1 and m["caught"] == 0 and m["catch_rate"] is None
+    faulty = [r for r in report["review_results"] if r["expect"] == "reject"]
+    assert all(r["defect_found"] is None and r["planted"] for r in faulty)
+    for r in faulty:
+        r["defect_found"] = r is faulty[0]
+    path = tmp_path / "qa.json"
+    path.write_text(json.dumps(report))
+    assert main(["bench", "judge", str(path)]) == 0
+    m = json.loads(capsys.readouterr().out)["review_models"]["openai/fake"]
+    assert (m["caught"], m["unjudged"]) == (1, 0) and m["catch_rate"] == round(1 / len(faulty), 3)
+    faulty[0]["defect_found"] = "yes"
+    path.write_text(json.dumps(report))
+    assert main(["bench", "judge", str(path)]) == 2
+    path.write_text("[]")
+    assert main(["bench", "judge", str(path)]) == 2
 
 
 def test_an_unreadable_reply_is_no_verdict_and_never_counts_as_right(cases):
     m = bench.run_qa_suite(cases, [Model("no idea")])["review_models"]["openai/fake"]
-    assert m["no_verdict"] == m["unreadable"] == 6 and m["correct"] == 0
+    assert m["no_verdict"] == m["unreadable"] == 6 and m["verdict_matches"] == 0 and m["catch_rate"] == 0
 
 
-def test_the_cap_stops_the_run_and_says_so(cases):
+def test_a_review_the_cap_refused_is_never_scored(cases):
     model = Model(BudgetRefused("cap"))
     report = bench.run_qa_suite(cases, [model], repeats=3)
     assert len(model.seen) == 1 and "cap" in report["stopped"]
+    assert (report["planned"], report["completed"], report["review_models"]) == (18, 0, {})
+    answers = iter([PASS, BudgetRefused("cap")])
+    report = bench.run_qa_suite(cases, [Model(lambda _: next(answers))])
+    assert report["completed"] == report["review_models"]["openai/fake"]["cases"] == 1
+    assert report["refused"]["case"] == cases[1].id
 
 
 def test_the_command_needs_paid_and_a_sane_repeat_count(capsys):

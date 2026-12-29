@@ -95,14 +95,18 @@ is real and each clean change is clean (`tests/test_bench.py`).
 
 **Is Quadrahelm QA itself right?** The cases above test the agents' verify stage,
 not QA, which has its own instructions and rules. `--suite qa` gives the same
-public cases to QA's real reviewer (`qa.review`) and reports how many planted
-defects it catches and how many clean changes it rejects. Its findings are kept
-in the results, so a person can judge each rejection. `--repeats 3` reviews each
-case three times. It covers the first review of a small change: not QA's fixes,
+public cases to QA's real reviewer (`qa.review`) and reports how many faulty and
+how many clean changes it rejects. A rejection alone doesn't show that QA saw
+the planted defect, so the catch rate is unknown until a person has judged it:
+in the results file, compare each row's `findings` with `planted`, set
+`defect_found` to `true` or `false` wherever it is `null`, then run `bench judge`.
+A review refused by the spending cap is not scored; `completed` and `planned`
+show how much ran. `bench compare` doesn't read these reports.
+`--repeats 3` reviews each case three times. It covers the first review of a small change: not QA's fixes,
 its mutation check or large pull requests, and it goes through OpenRouter, not
 the LLM Layer.
 
-Per model the report gives accuracy, the share of defects caught, the share
+Per model the `review` report gives accuracy, the share of defects caught, the share
 of clean changes wrongly rejected, and cost per case.
 
 
@@ -113,6 +117,7 @@ python -m runtime bench run --paid --max-usd 10 --out base.json            # bui
 python -m runtime bench run --suite review --paid --max-usd 5 --out r.json  # reviews only
 python -m runtime bench run --paid --max-usd 10 --models a/x,b/y,c/z --out candidate.json
 python -m runtime bench run --suite qa --repeats 3 --paid --max-usd 5 --models a/x,b/y --out qa.json
+python -m runtime bench judge qa.json                                      # after judging its findings
 python -m runtime bench compare base.json candidate.json
 ```
 

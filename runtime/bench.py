@@ -46,6 +46,7 @@ from .workspace import Workspace
 BENCH_DIR = Path(__file__).resolve().parents[1] / "bench" / "tasks"
 REVIEW_DIR = BENCH_DIR.parent / "reviews"
 FORMAT = "ledgerslab-bench-v2"
+QA_FORMAT = "quadrahelm-qa-bench-v1"
 # Before v2 a call with no reported cost could be recorded as $0, so a v1 file cannot
 # show whether its costs are complete. It is not compared.
 UNPROVEN_FORMATS = ("ledgerslab-bench-v1",)
@@ -529,8 +530,13 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
     except (BudgetRefused, ProviderError) as exc:
         error = type(exc).__name__
     verdict = {"pass": "pass", "changes": "reject"}[result.verdict] if result is not None else None
+    # The verdict alone can't show that a rejection is for the planted defect: a
+    # person reads the findings and sets this to true or false (``bench judge``).
+    found = None if case.expect == verdict == "reject" else False
     return {"case": case.id, "task": task.id, "expect": case.expect, "verdict": verdict,
-            "correct": verdict == case.expect, "vendor": provider.vendor, "model": provider.model,
+            "verdict_matches": verdict == case.expect, "defect_found": found,
+            "planted": case.note if case.expect == "reject" else "",
+            "vendor": provider.vendor, "model": provider.model,
             "failure": error, "usd": meter.cost, "measured_usd": meter.usd,
             "seconds": round(clock() - started, 1), "unreadable": int(error == "unreadable"),
             "summary": result.summary if result is not None else "",
@@ -538,23 +544,47 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
 
 
 def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "") -> dict:
-    """Every case, by every model, ``repeats`` times: how often QA catches a
-    planted defect, and how often it rejects a clean change."""
+    """Every case, by every model, ``repeats`` times: how often QA rejects a
+    faulty change, and how often it rejects a clean one. A review the spending
+    cap refused was never given, so it is not scored."""
     bases = {t.id: t for t in frozen_tasks("public")}
-    results, stopped = [], None
-    for _ in range(repeats):             # whole rounds, so a cap leaves every case equally covered
-        for case in cases:
-            for provider in providers:
-                results.append(qa_one(case, bases[case.task], provider, rules))
-                if results[-1]["failure"] == "BudgetRefused":
-                    stopped = "the benchmark's spending cap was reached"
-                    return _qa_report(cases, repeats, results, stopped)
-    return _qa_report(cases, repeats, results, stopped)
+    results, refused = [], None
+    # Whole rounds, so a cap leaves every case about equally covered.
+    for case, provider in [(c, p) for _ in range(repeats) for c in cases for p in providers]:
+        row = qa_one(case, bases[case.task], provider, rules)
+        if row["failure"] == "BudgetRefused":
+            refused = row
+            break
+        results.append(row)
+    return {"format": QA_FORMAT, "reviews": [c.id for c in cases], "repeats": repeats,
+            "planned": len(cases) * len(providers) * repeats, "completed": len(results),
+            "review_results": results, "review_models": summarise_qa(results), "refused": refused,
+            "stopped": "the benchmark's spending cap was reached" if refused else None}
 
 
-def _qa_report(cases, repeats, results, stopped) -> dict:
-    return {"format": "quadrahelm-qa-bench-v1", "reviews": [c.id for c in cases], "repeats": repeats,
-            "review_results": results, "review_models": summarise_reviews(results), "stopped": stopped}
+def summarise_qa(results: list[dict]) -> dict:
+    """Per model, what the verdicts show, apart from what a person confirmed. The
+    catch rate stays unknown until every rejection of a faulty change is judged."""
+    models = summarise_reviews([{**r, "correct": r["verdict_matches"]} for r in results])
+    for name, m in models.items():
+        m["verdict_matches"], m["verdict_match_rate"] = m.pop("correct"), m.pop("accuracy")
+        m["defects_rejected"], m["defect_reject_rate"] = m.pop("caught"), m.pop("catch_rate")
+        judged = [r["defect_found"] for r in results if str(r["model"]) == name
+                  and r["expect"] == r["verdict"] == "reject"]
+        m["caught"], m["unjudged"] = judged.count(True), judged.count(None)
+        m["catch_rate"] = (round(m["caught"] / m["defects"], 3)
+                           if m["defects"] and not m["unjudged"] else None)
+    return models
+
+
+def judge_qa(report: dict) -> dict:
+    """The scores of a ``--suite qa`` report once a person has set ``defect_found``."""
+    if not isinstance(report, dict) or report.get("format") != QA_FORMAT:
+        raise ValueError("not a --suite qa report")
+    if any(not (r["defect_found"] is None or isinstance(r["defect_found"], bool))
+           for r in report["review_results"]):
+        raise ValueError("defect_found must be true, false or null")
+    return summarise_qa(report["review_results"])
 
 
 def _measured(row: dict) -> float:

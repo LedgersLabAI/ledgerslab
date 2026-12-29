@@ -1521,6 +1521,13 @@ def cmd_bench(args) -> int:
             return 1
         _emit({"ok": True, "version": data["version"]})
         return 0
+    if args.bench_cmd == "judge":
+        try:
+            _emit({"review_models": bench.judge_qa(json.loads(Path(args.report).read_text()))})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _emit({"error": f"cannot score this report: {exc}"[:200]})
+            return 2
+        return 0
     if args.bench_cmd == "compare":
         try:
             base = json.loads(Path(args.base).read_text())
@@ -1576,6 +1583,10 @@ def cmd_bench(args) -> int:
                                  reviews=reviews)
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True))
+    if args.suite == "qa":
+        _emit({**{k: report[k] for k in ("planned", "completed", "review_models", "stopped")},
+               "out": args.out})
+        return 0
     _emit({"models": report.get("models", {}), "review_models": report["review_models"],
            "stopped": report["stopped"], "out": args.out})
     return 0
@@ -1822,6 +1833,9 @@ def main(argv=None) -> int:
     b.add_argument("--out", default="", help="write the full results here (JSON)")
     bsub.add_parser("verify", help="check every task and review case, held-out ones too, against "
                                    "bench/manifest.json and the commits it names (free; full clone)")
+    b = bsub.add_parser("judge", help="score a --suite qa report after a person has set each "
+                                      "defect_found in it (free)")
+    b.add_argument("report")
     b = bsub.add_parser("compare", help="fail (exit 1) if a candidate run is worse than a base run")
     b.add_argument("base")
     b.add_argument("candidate")
