@@ -46,8 +46,11 @@ import math
 import os
 import re
 import subprocess
+import tempfile
+import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from .github_app import AppAuthError, GitHubApp, WriteClient, select_installation
 from .providers import AJLayerProvider
@@ -97,6 +100,8 @@ class Target:
 class Fix:
     test: str = DEFAULT_TEST   # runs offline in the test container; the fix is pushed only if it passes
     image: str = ""            # empty: the runner's own reviewed test image
+    setup: str = ""            # run once on ``image``, in a checkout of the base branch, to install what the tests need
+    suite: str = "here"        # "ci": too long to run here, so the repository's own CI runs it on every pushed fix
 
 
 def parse_fixes(raw: str, targets: list[Target]) -> dict[str, Fix]:
@@ -118,14 +123,21 @@ def parse_fixes(raw: str, targets: list[Target]) -> dict[str, Fix]:
             raise ValueError(f"{name}: every repository must also be in LEDGERSLAB_QA_REPOS")
         if key in out:
             raise ValueError(f"{name}: a repository is listed twice")
-        if not isinstance(spec, dict) or set(spec) - {"test", "image"}:
-            raise ValueError(f"{name}: each repository takes only test and image")
+        if not isinstance(spec, dict) or set(spec) - {"test", "image", "setup", "suite"}:
+            raise ValueError(f"{name}: each repository takes only test, image, setup and suite")
         test, image = spec.get("test", DEFAULT_TEST), spec.get("image", "")
         if not isinstance(test, str) or not test.strip() or len(test) > 500 or not test.isprintable():
             raise ValueError(f"{name}: test must be one command")
         if not isinstance(image, str) or (image and not _IMAGE.fullmatch(image)):
             raise ValueError(f"{name}: image must be pinned to a sha256 digest")
-        out[key] = Fix(test.strip(), image)
+        setup, suite = spec.get("setup", ""), spec.get("suite", "here")
+        if not isinstance(setup, str) or len(setup) > 500 or (setup and not setup.isprintable()):
+            raise ValueError(f"{name}: setup must be one command")
+        if setup.strip() and "@" not in image:
+            raise ValueError(f"{name}: setup needs an image to start from, pinned to a sha256 digest")
+        if suite not in ("here", "ci"):
+            raise ValueError(f"{name}: suite must be here or ci")
+        out[key] = Fix(test.strip(), image, setup.strip(), suite)
     return out
 
 
@@ -219,7 +231,8 @@ class Round:
 
 def parse_round(env, targets: list[Target], now: float | None = None) -> Round | None:
     """The one no-storage round, or None. Anything unclear is refused. It is for one
-    repository and ends by itself, so it can never become a standing permission."""
+    repository and ends by itself, so it can never become a standing permission.
+    It only reviews, unless LEDGERSLAB_QA_FIXES names its repository too."""
     raw = (env.get(ROUND) or "").strip()
     if not raw:
         return None
@@ -235,8 +248,6 @@ def parse_round(env, targets: list[Target], now: float | None = None) -> Round |
     today = datetime.datetime.fromtimestamp(time.time() if now is None else now, datetime.timezone.utc).date()
     if last > today + datetime.timedelta(days=MAX_ROUND_DAYS):
         raise ValueError(f"{ROUND}: a round lasts at most {MAX_ROUND_DAYS} days")
-    if repo.lower() in parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets):
-        raise ValueError(f"{ROUND}: a round only reviews, so LEDGERSLAB_QA_FIXES may not name its repository")
     if provider_mode(env) != "openrouter":
         raise ValueError(f"{ROUND} needs LEDGERSLAB_QA_PROVIDER=openrouter: its spend is held by the agents' key")
     return Round(repo.lower(), until)
@@ -385,8 +396,30 @@ def ready_image(image: str, run=subprocess.run) -> str:
     return image
 
 
+def build_image(image: str, setup: str, source: Path, run=subprocess.run) -> str:
+    """The test image of a repository with its own dependencies: ``setup`` run on the
+    pinned ``image``, in ``source``, a checkout of its base branch (merged code, never a
+    pull request's). It needs the network, so it is given none of this job's settings.
+    Returns the image's ID; the tests then run in it without a network."""
+    ready_image(image, run)
+    with tempfile.TemporaryDirectory(prefix="ll-image-") as tmp:
+        (Path(tmp) / "Dockerfile").write_text(
+            f"FROM {image}\nCOPY . /src\nWORKDIR /src\nRUN {json.dumps(['/bin/sh', '-c', setup])}\n")
+        (Path(tmp) / "Dockerfile.dockerignore").write_text(".git\n")
+        env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
+        done = run(["docker", "build", "-q", "--iidfile", f"{tmp}/id", "-f", f"{tmp}/Dockerfile", str(source)],
+                   env={**env, "DOCKER_BUILDKIT": "1"}, capture_output=True, timeout=900)
+        if done.returncode != 0:
+            raise ValueError("the repository's test image could not be built")
+        built = (Path(tmp) / "id").read_text().strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", built):
+        raise ValueError("the repository's test image has no ID")
+    return built
+
+
 def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, *, redact=None,
-              max_steps: int = 40, clone=None, ready=ready_image) -> dict:
+              max_steps: int = 40, clone=None, ready=ready_image, base: str | None = None,
+              build=build_image) -> dict:
     """``make_ws`` (to fix in), ``check_ws`` (to check in, unable to push) and
     ``make_agent`` for one repository where QA may fix. Tests run only in the
     offline container, and the files that govern agents stay closed."""
@@ -394,15 +427,34 @@ def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, 
     if not image:
         raise ValueError("the fixer runs tests only in the isolated test container")
 
-    def checkout(branch, access):
-        from .workspace import Workspace, is_fixer_safeguard
-        ready(image)
+    lock, made = threading.Lock(), {}
+
+    def tests_image() -> str:
+        with lock:                       # several pull requests at once: made once, for all of them
+            if "image" not in made:
+                if fix.setup:
+                    ws = _clone(base, "read")
+                    try:
+                        made["image"] = build(image, fix.setup, ws.root)
+                    finally:
+                        ws.remove()
+                else:
+                    made["image"] = ready(image)
+        return made["image"]
+
+    def _clone(branch, access):
+        from .workspace import Workspace
         token = git_token(app, installation, repo, access)       # short-lived: a new one for each checkout
         if redact is not None:
             redact(token.secret_values())
-        ws = (clone or Workspace.clone)(f"https://github.com/{repo}.git", branch,
-                                        token.git_auth_header(), token.secret_values())
-        ws.test_image, ws.governance = image, is_fixer_safeguard
+        return (clone or Workspace.clone)(f"https://github.com/{repo}.git", branch,
+                                          token.git_auth_header(), token.secret_values())
+
+    def checkout(branch, access):
+        from .workspace import is_fixer_safeguard
+        ready_ = tests_image()
+        ws = _clone(branch, access)
+        ws.test_image, ws.governance, ws.writes_source = ready_, is_fixer_safeguard, True
         return ws
 
     def make_agent(provider, ws):
@@ -410,7 +462,8 @@ def fix_tools(app, installation: dict, repo: str, fix: Fix, default_image: str, 
         return Agent(provider, ws, fix.test, max_steps=max_steps, task_key="qa-fix")
 
     return {"make_ws": lambda branch: checkout(branch, "write"),
-            "check_ws": lambda branch: checkout(branch, "read"), "make_agent": make_agent, "private_fixes": True}
+            "check_ws": lambda branch: checkout(branch, "read"), "make_agent": make_agent, "private_fixes": True,
+            "test_command": fix.test, "suite_in_ci": fix.suite == "ci"}
 
 
 def review_app(env) -> tuple[GitHubApp, dict]:
@@ -511,11 +564,11 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             base = t.base or default
             fix = fixes.get(t.repo.lower())
             tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
-                              redact=redact, max_steps=max_steps) if fix else {}
+                              redact=redact, max_steps=max_steps, base=base) if fix else {}
             ctx = qa.Context(gh, login, secret, providers,
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, pass_usd=repo_usd, lanes=qa.LANES,
-                             once=round_.until if in_round else "",
+                             once=round_.until if in_round and not fix else "", no_storage=in_round,
                              protected=frozenset({base, default}), ends=ends, chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)

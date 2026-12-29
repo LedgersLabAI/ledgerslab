@@ -836,13 +836,14 @@ def numbered(r: Review, rnd: int) -> list:
 
 # --------------------------------------------------------------- mutation ---
 
-def mutation(make_ws, pr: dict, m: dict, left=None) -> dict | None:
+def mutation(make_ws, pr: dict, m: dict, left=None, command: str = "") -> dict | None:
     """Break the change on purpose. First the pull request's tests must pass
     at its head in the test container (the baseline); then the code is put
     back as it is on the base branch, the tests are kept, and they must fail.
     ``caught`` is True, False, or None with ``error`` when the check could not
     run. None when there is nothing to check (no tests and code together).
-    ``left``: the seconds this pass still has, which the test runs share."""
+    ``left``: the seconds this pass still has, which the test runs share.
+    ``command``: how another repository runs its tests, when it ends in plain pytest."""
     files = m["files"]
     tests = [f["filename"] for f in files if RUNNABLE_TEST.search(f["filename"])
              and f.get("status") != "removed"]
@@ -853,7 +854,11 @@ def mutation(make_ws, pr: dict, m: dict, left=None) -> dict | None:
     base = (pr.get("base") or {}).get("ref") or "staging"
     py = [t for t in tests if t.endswith(".py")]
     js = [t for t in tests if t.endswith((".js", ".mjs"))]
-    commands = ([f"python -m pytest -q -p no:cacheprovider {' '.join(shlex.quote(t) for t in py)}"] if py else []) \
+    plain = "python -m pytest -q -p no:cacheprovider"
+    folder = tests_folder(command)
+    inside = [t for t in py if PLAIN_PYTEST.search(command.strip()) and t.startswith(folder + "/" if folder else "")]
+    commands = ([_with_tests(command, inside)] if inside else []) \
+        + ([_with_tests(plain, rest)] if (rest := [t for t in py if t not in inside]) else []) \
         + [f"node --test {shlex.quote(t)}" for t in js]
     out = {"tests": tests, "reverted": [f["filename"] for f in code], "caught": None, "error": None}
     def run(command: str) -> int:
@@ -1105,17 +1110,44 @@ def excerpts(ws, items: list) -> str:
     return "\n\n".join(out)
 
 
+PLAIN_PYTEST = re.compile(r"(?:^|&& )python3? -m pytest( -[\w:=.-]+| no:[\w]+)*$")   # test files can follow it
+MAX_NEAR = 12            # test files a fixer's own runs cover, beyond the change's own
+
+
+def tests_folder(command: str) -> str:
+    """The folder a test command runs from: ``cd gateway && python -m pytest -q`` is "gateway"."""
+    found = re.match(r"cd ([\w][\w./-]*?)/? && ", command.strip())
+    return found[1] if found else ""
+
+
+def _with_tests(command: str, tests: list) -> str:
+    """``command`` for these test files only (paths from the root of the repository)."""
+    folder = tests_folder(command)
+    return f"{command.strip()} {' '.join(shlex.quote(t.removeprefix(folder + '/') if folder else t) for t in tests)}"
+
+
 def focused_tests(command: str, ws, names: list, items: list) -> str:
-    """The test command for a fixer's own runs: the tests beside this change. The whole
-    suite still runs once before the push. Unchanged when the command doesn't end in plain pytest."""
-    if not re.search(r"(?:^|&& )python3? -m pytest( -[\w:=.-]+| no:[\w]+)*$", command.strip()):
+    """The test command for a fixer's own runs: the change's own tests, those named after a
+    changed file, and the first that import one. Unchanged when there are none, or when the command doesn't end in plain pytest."""
+    root, folder = getattr(ws, "root", None), tests_folder(command)
+    if root is None or not PLAIN_PYTEST.search(command.strip()):
         return command
     paths = {*names, *(i["file"] for i in items if i.get("file"))}
-    tests = {p for p in paths if RUNNABLE_TEST.search(p) and p.endswith(".py")}
-    tests |= {f"tests/test_{p.rsplit('/', 1)[-1]}" for p in paths if p.endswith(".py") and not TEST_FILE.search(p)}
-    root = getattr(ws, "root", None)
-    tests = sorted(t for t in tests if root is not None and (root / t).is_file())
-    return f"{command.strip()} {' '.join(map(shlex.quote, tests))}" if tests else command
+    every = {}
+    for path in sorted((root / folder).rglob("*.py")):
+        name = path.relative_to(root).as_posix()
+        if RUNNABLE_TEST.search(name) and path.is_file() and not path.is_symlink():
+            every[name] = path
+    own = sorted(paths & set(every))
+    stems = {p.rsplit("/", 1)[-1][:-3] for p in paths if p.endswith(".py") and not TEST_FILE.search(p)} - {"__init__"}
+    near = sorted(n for n in every if n.rsplit("/", 1)[-1][5:-3] in stems)
+    importing = []
+    for stem in sorted(stems):
+        uses = re.compile(rf"^[ \t]*(?:from|import)\b[^\n#]*\b{re.escape(stem)}\b", re.M)
+        found = [n for n, path in every.items() if uses.search(path.read_text(errors="replace"))]
+        importing += sorted(found, key=lambda n: (stem not in n, n))
+    tests = own + [n for n in dict.fromkeys(near + importing) if n not in own][:MAX_NEAR]
+    return _with_tests(command, tests) if tests else command
 
 
 def why_not(ws, outcome) -> str:
@@ -1199,6 +1231,9 @@ class Context:
     required_check: str = REQUIRED_CHECK
     check_app: str = CI_APP      # the App that publishes the required check (its slug)
     private: bool = False
+    test_command: str = ""       # how another repository's tests are run
+    suite_in_ci: bool = False    # its whole suite is too long to run here: its own CI runs it on every fix
+    no_storage: bool = False     # in AJ's no-storage round, whether it only reviews (``once``) or fixes too
     private_fixes: bool = False  # AJ listed this repository in LEDGERSLAB_QA_FIXES: QA may push a fix to it
     protected: frozenset = frozenset()  # that repository's long-lived branches, never pushed to
     max_prs: int | None = None    # pull requests given paid work per pass (the repository's dollar limit)
@@ -1583,7 +1618,8 @@ def step(ctx: Context, pr: dict) -> dict:
         return _signoff(ctx, pr, done[-1], history)
     if done:
         last = done[-1]
-        if not last.get("fixable") or not may_fix(ctx, pr):
+        # A one-off round only reviews: what it found is fixed once AJ allows fixes there.
+        if not (last.get("fixable") or last.get("once")) or not may_fix(ctx, pr):
             return {"pr": n, "status": "changes requested"}
         tried = [f for f in fixes if f.get("from_head") == head]
         ok = [f for f in tried if f.get("ok")]
@@ -1648,7 +1684,8 @@ def step(ctx: Context, pr: dict) -> dict:
     can_fix = may_fix(ctx, pr)
     if result.verdict == "pass":
         try:
-            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m, ctx.left if ctx.ends is not None else None)
+            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m, ctx.left if ctx.ends is not None else None,
+                           ctx.test_command)
         except Exception as exc:  # noqa: BLE001  the check could not run: said, never assumed
             mut = {"tests": [], "caught": None, "error": f"{type(exc).__name__} while preparing it"}
         if mut is not None and mut.get("error"):
@@ -1857,9 +1894,11 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         whole = getattr(agent, "test_command", None)
         if whole:
             agent.test_command = focused_tests(whole, ws, names, items)
+            if ctx.suite_in_ci and agent.test_command == whole:
+                agent.test_command = "true"     # no test beside this change: CI and the next review judge it
         with attributed("build"):
             outcome = agent.run("build", brief_)
-            if whole and agent.test_command != whole and outcome.status == "finished" and outcome.tests_passed:
+            if whole and not ctx.suite_in_ci and agent.test_command != whole and outcome.status == "finished" and outcome.tests_passed:
                 # Its own runs covered the tests beside the change; the whole suite decides the push.
                 code_, output = ws.run(whole)
                 if code_ != 0:
@@ -2029,8 +2068,8 @@ def private_route(ctx: Context) -> None:
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
     one vendor, as private code. Nothing from it is written to Ledger's Lab's
     memory, and QA pushes a fix only where AJ said it may. The one exception is a
-    no-storage round (AJ, 28 Dec 2026): review only, and every model held to hosts
-    that keep nothing. Raises QAError otherwise: refused, never degraded."""
+    no-storage round (AJ, 28 Dec 2026): every model held to hosts that keep nothing,
+    and review only unless LEDGERSLAB_QA_FIXES names the repository too. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
         return
     if ctx.once:
@@ -2039,6 +2078,13 @@ def private_route(ctx: Context) -> None:
         if ctx.memory is not None or ctx.private_fixes or any(
                 t is not None for t in (ctx.make_ws, ctx.check_ws, ctx.make_agent)):
             raise QAError("a no-storage round only reviews and comments, and shares no memory")
+        return
+    if ctx.no_storage:
+        if (not ctx.private_fixes or not ctx.providers
+                or any(getattr(p, "no_storage", None) is not True for p in ctx.providers)):
+            raise QAError("a no-storage round that fixes uses only hosts that keep nothing, where fixes are allowed")
+        if ctx.memory is not None:
+            raise QAError("a private repository shares no memory with Ledger's Lab")
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
                                 or getattr(p, "data_class", "") != "code" for p in ctx.providers):

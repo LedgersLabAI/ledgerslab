@@ -15,7 +15,7 @@ from runtime.pilot_spend import pilot_providers
 from runtime.providers import ProviderError
 from runtime.store import Store
 from tests.test_live_pilot import SAFE_KEY, pilot_env
-from tests.test_qa import AJ, GH, HEAD2, LOGIN, PASS, SECRET, Model, pr
+from tests.test_qa import AJ, CHANGES, GH, HEAD2, LOGIN, PASS, RESOLVED, SECRET, WS, Fixer, Model, pr
 from tests.test_qa_ajllm import API, App, Layer
 
 NOW = datetime(2026, 12, 28, 12, tzinfo=timezone.utc).timestamp()
@@ -86,12 +86,10 @@ def test_an_unclear_or_open_ended_round_is_refused(value):
         qa_repos.parse_round({**ENV, "LEDGERSLAB_QA_NO_STORAGE_ROUND": value}, targets(), NOW)
 
 
-@pytest.mark.parametrize("extra", [{"LEDGERSLAB_QA_FIXES": json.dumps({REPO: {}})},
-                                   {"LEDGERSLAB_QA_PROVIDER": "ajllm", "AJ_LLM_LAYER_URL": "https://l",
-                                    "AJ_LLM_LAYER_KEY": "k"}])
-def test_a_round_never_fixes_and_spends_only_from_the_agents_key(extra):
+def test_a_round_spends_only_from_the_agents_key():
     with pytest.raises(ValueError):
-        qa_repos.parse_round({**ENV, **extra}, targets(), NOW)
+        qa_repos.parse_round({**ENV, "LEDGERSLAB_QA_PROVIDER": "ajllm", "AJ_LLM_LAYER_URL": "https://l",
+                              "AJ_LLM_LAYER_KEY": "k"}, targets(), NOW)
 
 
 # ------------------------------------------------------------ the request ---
@@ -131,6 +129,57 @@ def test_no_storage_alone_does_not_open_the_layer_rule():
 def test_a_round_only_reviews_and_comments(extra):
     with pytest.raises(qa.QAError):
         qa.run(round_ctx(GH([pr()]), [quiet("openai")], **extra))
+
+
+# ------------------------------------------- a round that fixes too (AJ's setting) ---
+
+def fixing(gh, providers, **kw):
+    """The same round once LEDGERSLAB_QA_FIXES names the repository."""
+    made = {"ws": []}
+
+    def make_ws(branch):
+        made["ws"].append(WS(gh, 7))
+        return made["ws"][-1]
+    c = qa.Context(gh, LOGIN, SECRET, providers, {AJ}, private=True, no_storage=True, private_fixes=True,
+                   make_ws=make_ws, make_agent=lambda provider, ws: Fixer(provider, ws), **kw)
+    return c, made
+
+
+def test_a_pull_request_reviewed_once_is_fixed_when_the_setting_is_added():
+    gh, reviewer = GH([pr(branch="claude/x")]), quiet("openai", [CHANGES])
+    assert qa.run(round_ctx(gh, [reviewer]))[0]["status"] == "reviewed: qa:changes"
+    c, made = fixing(gh, [reviewer, quiet("z-ai", [RESOLVED])])
+    assert qa.run(c)[0]["status"] == "fix pushed" and made["ws"][0].pushed
+    gh.prs[7]["head"]["sha"] = HEAD2                       # and the fix is checked again
+    assert qa.run(c)[0]["status"] == "reviewed: qa:pass"
+
+
+@pytest.mark.parametrize("kw", [{"private_fixes": False}, {"memory": object()}])
+def test_a_round_that_fixes_shares_no_memory_and_needs_the_setting(kw):
+    gh = GH([pr(branch="claude/x")])
+    c, made = fixing(gh, [quiet("openai", [CHANGES])])
+    for name, value in kw.items():
+        setattr(c, name, value)
+    with pytest.raises(qa.QAError):
+        qa.run(c)
+    c, made = fixing(gh, [quiet("openai"), Model("z-ai", [PASS])])      # nor any host that may keep the code
+    with pytest.raises(qa.QAError):
+        qa.run(c)
+    assert gh.comments == {} and made["ws"] == []
+
+
+def test_the_setting_turns_the_round_into_one_that_fixes_until_the_same_day(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(qa, "run", lambda ctx, base: seen.update(ctx=ctx) or [])
+    writer = {"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "write", "checks": "read"}
+    env = {**ENV, "LEDGERSLAB_QA_FIXES": json.dumps({REPO: {"suite": "ci"}}), "LEDGERSLAB_TEST_IMAGE": "sha256:" + "a" * 64}
+    late = datetime(2026, 12, 31, 0, 1, tzinfo=timezone.utc).timestamp()
+    run(env, app=App(perms=writer, transport=API()), transport=OpenRouter(), round_budget=budget())
+    c = seen.pop("ctx")
+    assert c.no_storage and c.once == "" and c.make_ws and c.private_fixes and c.suite_in_ci
+    assert all(p.no_storage for p in c.providers)
+    out = run(env, now=late, app=App(perms=writer, transport=API()), transport=OpenRouter(), round_budget=budget())
+    assert out == {REPO: [{"status": "the no-storage round is over"}]} and seen == {}
 
 
 def test_each_pull_request_is_reviewed_once_even_after_a_new_push():
