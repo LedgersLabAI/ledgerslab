@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
+from contextlib import contextmanager
 
 from .budget import cost
 from .providers import OpenRouterProvider, ProviderError, urllib_transport
@@ -98,6 +100,27 @@ def weekly_remaining(data: dict, cap: float) -> float:
     return remaining
 
 
+class InFlight:
+    """The most the requests now under way on one key may cost. Agents working at
+    once see the same remaining credit, so each request must fit beside the others."""
+
+    def __init__(self):
+        self.lock, self.usd = threading.Lock(), 0.0
+
+    @contextmanager
+    def hold(self, bound: float | None, remaining):
+        """``remaining``: called under the lock, so no request ends between the reading and the claim."""
+        with self.lock:
+            if bound is None or bound + self.usd > remaining():
+                raise ProviderError("remaining provider credit does not cover the requested token bound")
+            self.usd += bound
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.usd -= bound
+
+
 class PilotOpenRouter(OpenRouterProvider):
     """All pilot calls use this dedicated key, while review tracks model vendors."""
     # Only hosts that neither keep nor train on what they are sent (OpenRouter's
@@ -108,6 +131,7 @@ class PilotOpenRouter(OpenRouterProvider):
     def __init__(self, model, budget, key, label, cap, transport=urllib_transport):
         super().__init__(model, budget, api_key=key, transport=transport)
         self.label, self.cap = label, cap
+        self.in_flight = InFlight()        # pilot_providers shares one between the models of a key
 
     def metadata(self, endpoint):
         try:
@@ -133,20 +157,19 @@ class PilotOpenRouter(OpenRouterProvider):
         return weekly_remaining(data, self.cap)
 
     def _request(self, system, messages, max_tokens):
-        remaining = self.verify_cap()
         rates = self.budget.price(self.name, self.model)
         prompt_bytes = len(system.encode()) + sum(len(message["content"].encode()) + 16
                                                   for message in messages)
-        if rates is None or cost(rates, prompt_bytes + 32, max_tokens) > remaining:
-            raise ProviderError("remaining provider credit does not cover the requested token bound")
+        bound = None if rates is None else cost(rates, prompt_bytes + 32, max_tokens)
         payload = {"model": self.model, "max_tokens": max_tokens,
                    "provider": {"allow_fallbacks": False},
                    "messages": [{"role": "system", "content": system}, *messages]}
         if self.no_storage:
             payload["provider"].update(zdr=True, data_collection="deny", ignore=[*SAFETY_RETENTION_HOSTS])
-        response = self._post("/api/v1/chat/completions",
-                              {"Authorization": f"Bearer {self._key}",
-                               "Content-Type": "application/json"}, payload)
+        with self.in_flight.hold(bound, self.verify_cap):
+            response = self._post("/api/v1/chat/completions",
+                                  {"Authorization": f"Bearer {self._key}",
+                                   "Content-Type": "application/json"}, payload)
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
@@ -188,7 +211,7 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
         raise ProviderError("configure exactly three explicit model IDs from distinct pilot vendors")
     providers = [PilotOpenRouter(model, budget, key, label, cap, transport) for model in models]
     for provider in providers:
-        provider.no_storage = no_storage
+        provider.no_storage, provider.in_flight = no_storage, providers[0].in_flight
     providers[0].verify_cap()
     if no_storage:                # before prices: a model left out needs none
         providers = quiet_hosts(providers, [] if left_out is None else left_out)

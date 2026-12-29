@@ -476,7 +476,8 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
     round_ = parse_round(env, targets, now)
     if needs_layer(targets, round_):
         require_layer(env)
-    limit = max_prs(float(env.get("LEDGERSLAB_QA_REPO_USD") or DEFAULT_REPO_USD), per_pr_usd)
+    repo_usd = float(env.get("LEDGERSLAB_QA_REPO_USD") or DEFAULT_REPO_USD)
+    max_prs(repo_usd, per_pr_usd)           # refuses an amount that is no amount
     if app is None or installation is None:
         app, installation = review_app(env)
     fixes = parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets)
@@ -513,7 +514,7 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
                               redact=redact, max_steps=max_steps) if fix else {}
             ctx = qa.Context(gh, login, secret, providers,
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
-                             required_check=t.check, check_app=t.app, private=True, max_prs=limit,
+                             required_check=t.check, check_app=t.app, private=True, pass_usd=repo_usd, lanes=qa.LANES,
                              once=round_.until if in_round else "",
                              protected=frozenset({base, default}), ends=ends, chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)

@@ -1,0 +1,210 @@
+"""QA works on several pull requests at once, inside one set of limits, and its fixes get further."""
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from runtime import qa
+from runtime.pilot_spend import InFlight
+from runtime.providers import ProviderError
+from tests.test_qa import BUG, CHANGES, GH, LOGIN, PASS, SECRET, WS, Fixer, Model, answer, ctx, paid, pr
+
+
+class Together(Model):
+    """Answers only once ``parties`` requests are under way at the same moment."""
+
+    def __init__(self, parties, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.barrier = threading.Barrier(parties)
+
+    def chat(self, *args):
+        self.barrier.wait(5)
+        return super().chat(*args)
+
+
+def test_as_many_pull_requests_as_lanes_are_reviewed_at_the_same_time():
+    gh = GH([pr(n) for n in (7, 8, 9, 10)])
+    m = Together(4, "openai", [PASS] * 4)                   # one at a time would never get past the barrier
+    c = ctx(gh, [Model("anthropic"), m])
+    c.lanes = 4
+    out = qa.run(c)
+    assert [(o["pr"], o["status"]) for o in out] == [(n, "reviewed: qa:pass") for n in (7, 8, 9, 10)]
+    for n in (7, 8, 9, 10):                                 # each has its own record
+        assert paid(gh, n) == ["review"]
+
+
+def test_one_broken_pull_request_does_not_stop_the_other_lanes():
+    class Broken(GH):
+        def get(self, url):
+            if "/pulls/8/files" in url:
+                raise OSError("gone")
+            return super().get(url)
+    gh = Broken([pr(n) for n in (7, 8, 9)])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [PASS] * 3)])
+    c.lanes = 3
+    assert [o["status"] for o in qa.run(c)] == ["reviewed: qa:pass", "error", "reviewed: qa:pass"]
+
+
+def test_a_stop_starts_nothing_more():
+    gh, m = GH([pr(n) for n in range(7, 13)]), Model("openai", [PASS] * 6)
+    c = ctx(gh, [Model("anthropic"), m])
+    c.lanes, c.stopped = 2, lambda: len(m.calls) >= 1
+    out = qa.run(c)
+    assert len(m.calls) <= 2 and len(out) < 6 and any(o["status"] == "deferred: stopped" for o in out)
+
+
+def test_a_pass_limit_in_dollars_holds_across_lanes():
+    """Each lane holds the full $3 while it works, and gives back what it did not spend."""
+    gh = GH([pr(n) for n in range(7, 13)])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [PASS] * 6, cost=0.2)])
+    c.pass_usd = 4.0
+    assert all(o["status"] == "reviewed: qa:pass" for o in qa.run(c))       # 6 × $0.20, one at a time
+    assert c.pot["spent"] == pytest.approx(1.2) and c.taken == set()
+    gh = GH([pr(n) for n in range(7, 11)])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [PASS] * 4, cost=0.6)])
+    c.pass_usd = 4.0
+    out = qa.run(c)                                         # after two, $1.20 + $3 no longer fits
+    assert [o["status"].startswith("reviewed") for o in out] == [True, True, False, False]
+    assert out[2]["status"] == "deferred: this repository's limit for one pass"
+    gh, m = GH([pr(n) for n in (7, 8)]), Together(1, "openai", [PASS] * 2)
+    c = ctx(gh, [Model("anthropic"), m])
+    c.pass_usd, c.lanes = 2.9, 2
+    assert all("limit for one pass" in o["status"] for o in qa.run(c)) and m.calls == []
+
+
+def test_requests_under_way_count_against_the_remaining_credit():
+    flight = InFlight()
+    with flight.hold(6.0, lambda: 10.0):
+        with pytest.raises(ProviderError, match="does not cover"), flight.hold(6.0, lambda: 10.0):
+            pass
+        with flight.hold(4.0, lambda: 10.0):
+            pass
+    assert flight.usd == 0.0
+    with pytest.raises(RuntimeError), flight.hold(6.0, lambda: 10.0):
+        raise RuntimeError
+    with flight.hold(10.0, lambda: 10.0):                   # a failed request gave its share back
+        pass
+    with pytest.raises(ProviderError), flight.hold(None, lambda: 10.0):
+        pass
+
+
+def test_the_models_of_one_key_share_what_is_under_way(monkeypatch):
+    from runtime.pilot_spend import pilot_providers
+    from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    t = OpenRouter()
+    ps = pilot_providers(ENV, budget(), t, qa=True)
+    assert len(ps) >= 3 and len({id(p.in_flight) for p in ps}) == 1
+    ps[0].in_flight.usd = 1e9                               # others at work hold everything
+    with pytest.raises(ProviderError, match="does not cover"):
+        ps[1].complete("s", "code")
+    assert t.sent == []
+
+
+# ------------------------------------------------------------ fixes that finish ---
+
+def protected(path="runtime/bench.py"):
+    return {**BUG, "file": path}
+
+
+def test_a_checklist_only_a_person_may_work_on_costs_nothing():
+    gh = GH([pr()])
+    fixer = Model("openai", [answer("changes", [protected()])])
+    c = ctx(gh, [Model("anthropic"), fixer])
+    qa.run(c)
+    assert qa.run(c)[0]["status"] == "a person decides (protected files)"
+    assert "runtime/bench.py" in gh.bodies()[-1] and c.made["ws"] == [] and paid(gh) == ["review", "stop"]
+
+
+def test_a_mixed_checklist_is_fixed_except_for_what_a_person_must_do():
+    items = [{**BUG, "id": "R1-F1"}, {**protected(), "id": "R1-F2"}]
+    text = qa.fix_brief(pr(), items, "", files=["runtime/x.py"])
+    assert "R1-F1 [blocker]" in text and "R1-F2 [blocker]" not in text
+    assert "Left to a person, not to you: R1-F2" in text and "runtime/x.py" in text
+
+
+def test_why_a_fixer_stopped_is_kept_and_reaches_the_next_one():
+    class GivesUp(Fixer):
+        def run(self, mode, brief):
+            self.briefs.append(brief)
+            return SimpleNamespace(status="abandoned", tests_passed=False, cost_usd=0.1, failure=None, steps=4,
+                                   summary="The helper it needs is <b>missing</b> @someone")
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai")])
+    made = []
+    c.make_agent = lambda p, ws: made.append(GivesUp(p, ws)) or made[-1]
+    qa.run(c)
+    qa.run(c)
+    first = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "fix"][0]
+    assert first["ended"] == "abandoned" and first["steps"] == 4 and "helper it needs" in first["why"]
+    assert "<b>" not in gh.bodies()[-1] and "helper it needs" in gh.bodies()[-1]
+    qa.run(c)
+    assert "EARLIER FIXERS STOPPED" not in made[0].briefs[0]
+    assert "helper it needs" in made[1].briefs[0]
+
+
+def test_a_reason_that_names_something_withheld_is_left_out():
+    ws = SimpleNamespace(hidden_text=lambda text: "secret-task" in text)
+    assert qa.why_not(ws, SimpleNamespace(summary="see secret-task")) == ""
+    assert qa.why_not(ws, SimpleNamespace(summary="see the parser")) == "see the parser"
+
+
+def test_the_fixer_is_shown_the_code_at_each_finding(tmp_path):
+    from runtime.workspace import Workspace
+    (tmp_path / "runtime").mkdir()
+    (tmp_path / "runtime/x.py").write_text("\n".join(f"line_{i} = {i}" for i in range(1, 400)))
+    ws = Workspace(tmp_path)
+    items = [{**BUG, "line": 200}, {**BUG, "line": 205}, {**BUG, "file": "gone.py", "line": 3}, {**BUG, "line": None}]
+    text = qa.excerpts(ws, items)
+    assert "line_200 = 200" in text and "line_100 = 100" not in text and text.count("--- runtime/x.py") == 1
+    ws.hidden = lambda path: True                           # a withheld file stays withheld
+    assert qa.excerpts(ws, items) == ""
+
+
+def test_only_plain_pytest_is_narrowed_to_the_tests_beside_the_change(tmp_path):
+    (tmp_path / "tests").mkdir()
+    for name in ("test_x.py", "test_other.py"):
+        (tmp_path / "tests" / name).write_text("")
+    ws = SimpleNamespace(root=tmp_path)
+    narrow = qa.focused_tests("python -m pytest -q", ws, ["runtime/x.py", "tests/test_gone.py"], [])
+    assert narrow == "python -m pytest -q tests/test_x.py"
+    setup = "python -m pip install -q pytest && python -m pytest -q"
+    assert qa.focused_tests(setup, ws, ["runtime/x.py"], []) == setup + " tests/test_x.py"
+    for command in ("make test", "python -m pytest -q; true", "python -m pytest -q tests/unit"):
+        assert qa.focused_tests(command, ws, ["runtime/x.py"], []) == command
+    assert qa.focused_tests("python -m pytest -q", ws, ["docs/a.md"], []) == "python -m pytest -q"
+
+
+@pytest.mark.parametrize("second,pushed", [(0, True), (1, False)])
+def test_the_whole_suite_decides_the_push_and_a_failure_goes_back_to_the_fixer(tmp_path, second, pushed):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_x.py").write_text("")
+    gh = GH([pr()])
+    ran = []
+
+    class Suite(WS):
+        root = tmp_path
+
+        def run(self, command):
+            ran.append(command)
+            return 1, "FAILED tests/test_far_away.py"
+
+    class Agent(Fixer):
+        test_command = "python -m pytest -q"
+        seen = []
+
+        def run(self, mode, brief):
+            self.seen.append((self.test_command, brief))
+            ok = len(self.seen) == 1 or second == 0
+            return SimpleNamespace(status="finished" if ok else "failed", tests_passed=ok, cost_usd=0.1,
+                                   failure=None if ok else "step limit reached", summary="", steps=1)
+    Agent.seen = []
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])
+    c.make_ws = lambda branch: Suite(gh, 7)
+    c.make_agent = Agent
+    qa.run(c)
+    out = qa.run(c)
+    assert ran == ["python -m pytest -q"]
+    assert [command for command, _ in Agent.seen] == ["python -m pytest -q tests/test_x.py", "python -m pytest -q"]
+    assert "test_far_away" in Agent.seen[1][1]
+    assert (out[0]["status"] == "fix pushed") is pushed

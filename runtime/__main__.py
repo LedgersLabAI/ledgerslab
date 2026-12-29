@@ -1222,7 +1222,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends,
+                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1898,7 +1898,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("qa", help="Quadrahelm QA: review, fix and re-review open pull requests "
                        "(paid; approved workflow on main only)")
     s.add_argument("--pr", type=int, default=0, help="only this pull request")
-    s.add_argument("--max-steps", type=int, default=20)
+    s.add_argument("--max-steps", type=int, default=40)
     s.add_argument("--per-pr-usd", type=float, default=3.0)
     s.add_argument("--others", action="store_true",
                    help="also review AJ's other repositories (LEDGERSLAB_QA_REPOS); scheduled and full manual runs only")
