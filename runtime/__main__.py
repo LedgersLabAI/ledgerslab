@@ -1660,9 +1660,11 @@ def cmd_rsi_loop(args) -> int:
         if not paid and stopped():
             raise improve.Skipped("the work is stopped")
         if args.rsi_cmd == "watch":
-            out = rollback.watch(client(), *login, push=improve.push_branch(), fetch=improve.fetch_commit())
+            out = rollback.watch(client(), *login, push=improve.push_branch(), fetch=improve.fetch_commit(),
+                                 stopped=stopped)
         elif args.rsi_cmd == "rollback":
-            out = rollback.roll_back(client(), push=improve.push_branch(), fetch=improve.fetch_commit())
+            out = rollback.roll_back(client(), push=improve.push_branch(), fetch=improve.fetch_commit(),
+                                     stopped=stopped)
         else:
             budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
             out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,

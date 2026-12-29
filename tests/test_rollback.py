@@ -1,5 +1,7 @@
 """Agent versions in use: tagged, watched, and undone when they do worse (RSI-6)."""
 import json
+from datetime import datetime
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -19,6 +21,7 @@ class Versions(Hub):
     def __init__(self, checkout):
         super().__init__(checkout)
         self.checkout, self.tags, self.tasks, self.staging = checkout, {}, {}, None
+        self.searched, self.touched = [], set()        # tasks in ``touched`` changed since the last release
 
     def get(self, path):
         rel = path.removeprefix(self.base)
@@ -31,6 +34,16 @@ class Versions(Hub):
             page = int(rel.rpartition("&page=")[2])
             newest = [{"number": 1, "pull_request": {}}, *({"number": n} for n in reversed(self.tasks))]
             return newest[100 * (page - 1):100 * page]
+        if rel == "/pulls?state=open&per_page=100":          # as GitHub sends them
+            return [{**p, "base": {"ref": p.get("base", "staging")}, "labels": [
+                        {"name": n} for n in self.labels.get(p.get("number"), [])] or p["labels"],
+                     "head": {"sha": self.branches.get(p["head"]["ref"]), "repo": {"full_name": self.repo},
+                              **p["head"]}} for p in self.pulls]
+        if path.startswith("/search/issues?"):
+            self.searched.append(parse_qs(urlsplit(path).query))
+            page = int(self.searched[-1]["page"][0])
+            old = [{"number": n} for n in reversed(self.tasks) if n not in self.touched]
+            return {"items": old[100 * (page - 1):100 * page]}
         number = rel.split("/")[2] if rel.startswith("/issues/") else ""
         if number.isdigit() and int(number) in self.tasks:
             return self.tasks[int(number)] if rel.endswith("page=1") else []
@@ -84,9 +97,10 @@ def world(repo):  # noqa: F811
         git(repo, "cat-file", "-e", sha)          # both branches are in this checkout already
 
     def watch(env=ON):
-        return rollback.watch(hub, LOGIN, SECRET, push=push, fetch=fetch, repo=repo, env=env)
+        return rollback.watch(hub, LOGIN, SECRET, push=push, fetch=fetch, stopped=watch.stopped,
+                              repo=repo, env=env)
     watch.hub, watch.repo, watch.push, watch.first, watch.second = hub, repo, push, first, second
-    watch.fetch = fetch
+    watch.fetch, watch.stopped = fetch, lambda: False
     return watch
 
 
@@ -177,21 +191,23 @@ def test_a_regression_with_no_free_place_is_reported_not_lost(world):
 
 @pytest.mark.rule("RSI-6")
 def test_a_person_can_roll_back_in_one_step(world):
-    out = rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    out = rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
     assert (out["from"], out["to"]) == ("agents-v2", "agents-v1")
     assert "A person asked" in undone(world)["body"]
     assert git(world.repo, "status", "--porcelain") == ""
 
 
 def test_a_restored_version_is_not_swapped_back_for_the_one_that_failed(world):
-    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
     sha, = world.hub.branches.values()
     git(world.repo, "merge", "-q", "--no-ff", "-m", "roll back", sha)
     world.hub.pulls.clear()
     history = rollback.releases(world.repo)
     assert [r.definition.version for r in history] == ["agents-v1", "agents-v2", "agents-v1"]
     assert rollback.before(history) is None and world()["verdict"] == "first version"
-    refused("RSI-6", rollback.roll_back, world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    refused("RSI-6", rollback.roll_back, world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped, repo=world.repo, env=ON)
     release(world.repo, "agents-v3", "Be careful.")                   # the next one falls back to v1, not v2
     assert rollback.before(rollback.releases(world.repo)).definition.version == "agents-v1"
 
@@ -199,14 +215,15 @@ def test_a_restored_version_is_not_swapped_back_for_the_one_that_failed(world):
 @pytest.mark.rule("RSI-7")
 def test_off_reads_and_writes_nothing(world):
     refused("RSI-7", world, env={})
-    refused("RSI-7", rollback.roll_back, None, push=None, fetch=None, repo=world.repo, env={})
+    refused("RSI-7", rollback.roll_back, None, push=None, fetch=None, stopped=None, repo=world.repo, env={})
     assert not world.hub.tags and not world.hub.pulls
 
 
 def test_a_rollback_waits_until_main_and_staging_have_the_same_version(world):
     world.hub.staging = world.first
     with pytest.raises(improve.Skipped, match="promote"):
-        rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+        rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
 
 
 @pytest.mark.rule("RSI-6")
@@ -219,7 +236,8 @@ def test_the_pull_request_holds_only_the_rollback_when_main_and_staging_differ(w
         return git(world.repo, "rev-parse", "HEAD")
     world.hub.staging = moved("on-staging", "staging_only.py")
     moved("on-main", "main_only.py")                                   # the workflow runs here
-    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
     undone(world)
     sha, = world.hub.branches.values()
     assert git(world.repo, "rev-parse", f"{sha}^") == world.hub.staging
@@ -252,9 +270,96 @@ def test_a_baseline_older_than_the_newest_page_is_still_found(world):
     assert out["verdict"] == "worse" and out["before"]["passed"] == 5
 
 
+@pytest.mark.rule("RSI-6")
+def test_a_baseline_behind_more_tasks_than_are_read_is_looked_up(world, monkeypatch):
+    monkeypatch.setattr(rollback, "TASK_PAGES", 1)
+    world.hub.work("agents-v1", count=5)
+    early = set(world.hub.tasks)
+    world.hub.work("agents-v2", count=110, usd=2)                    # more than the pages read
+    world.hub.touched = set(world.hub.tasks) - early
+    out = world()
+    assert out["verdict"] == "worse" and out["before"]["passed"] == 5
+    asked, = world.hub.searched
+    replaced = git(world.repo, "show", "-s", "--format=%ct", world.second)
+    when = asked["q"][0].rpartition("updated:<")[2]
+    assert datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp() == int(replaced)
+    assert "repo:LedgersLabAI/ledgerslab is:issue label:agent-task" in asked["q"][0]
+
+
+def test_nothing_is_looked_up_once_every_task_was_read(world):
+    world.hub.work("agents-v2", count=6)
+    assert world()["verdict"] == "unknown" and not world.hub.searched
+
+
+@pytest.mark.rule("RSI-7")
+@pytest.mark.parametrize("after, pushed", [(0, False), (1, False), (2, True)])
+def test_a_stop_pressed_while_it_works_opens_nothing(world, after, pushed):
+    checks = []
+
+    def stopped():
+        checks.append(1)
+        return len(checks) > after
+    world.stopped = stopped
+    world.hub.work("agents-v1")
+    world.hub.work("agents-v2", usd=2)
+    with pytest.raises(rollback.NoRoom, match="the work is stopped"):
+        world()
+    assert not world.hub.pulls and bool(world.hub.branches) is pushed
+
+
+def test_a_staging_that_takes_another_version_meanwhile_gets_no_pull_request(world):
+    ahead = release(world.repo, "agents-v3", "Be careful.")
+    git(world.repo, "reset", "-q", "--hard", world.second)
+
+    def push(gh, sha, branch):
+        world.hub.branches[branch] = sha
+        world.hub.staging = ahead
+    with pytest.raises(improve.Skipped, match="promote"):
+        rollback.roll_back(world.hub, push=push, fetch=world.fetch, stopped=world.stopped,
+                           repo=world.repo, env=ON)
+    assert not world.hub.pulls
+
+
+def test_git_itself_refuses_a_rollback_once_staging_has_a_later_version(world):
+    """The last moment, between opening and merging, is covered by the version line."""
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
+    sha, = world.hub.branches.values()
+    release(world.repo, "agents-v3", "Be careful.")
+    with pytest.raises(Exception):  # noqa: B017  a merge conflict
+        git(world.repo, "merge", "-q", "--no-ff", "-m", "late", sha)
+    assert "agents/manifest.json" in git(world.repo, "diff", "--name-only", "--diff-filter=U")
+
+
+@pytest.mark.parametrize("change", ["fork", "base", "content"])
+def test_a_pull_request_that_only_borrows_the_branch_name_is_not_taken_for_the_rollback(world, change):
+    old, new = rollback.releases(world.repo)
+    name = rollback._branch(old, new) + "x"
+    pull = {"number": 7, "head": {"ref": name}, "base": "staging", "labels": []}
+    world.hub.branches[name] = world.first
+    if change == "fork":
+        pull["head"]["repo"] = {"full_name": "someone/ledgerslab"}
+    elif change == "base":
+        pull["base"] = "main"
+    else:
+        world.hub.branches[name] = world.second
+    world.hub.pulls = [pull]
+    assert rollback.waiting(world.hub, world.repo, old, new, world.fetch) is None and not world.hub.labels
+
+
+def test_a_watch_that_finds_nothing_new_still_labels_a_rollback_left_unlabelled(world):
+    rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
+    world.hub.labels.clear()
+    out = world()
+    assert out["verdict"] == "unknown" and out["waiting"] == 900
+    undone(world)
+
+
 def test_a_pull_request_left_without_its_labels_gets_them_on_the_next_run(world, monkeypatch):
     def ask():
-        return rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, repo=world.repo, env=ON)
+        return rollback.roll_back(world.hub, push=world.push, fetch=world.fetch, stopped=world.stopped,
+                       repo=world.repo, env=ON)
     write = world.hub.write
 
     def fails(method, rel, body):

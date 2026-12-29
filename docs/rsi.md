@@ -62,7 +62,12 @@ Each daily run first runs `python -m runtime rsi watch`, which calls no model:
    were recorded counts for neither.
 3. If this version does worse, it opens a pull request that restores the earlier
    one byte for byte, labelled `self-improvement` and `needs-human`. A person
-   merges it, and it takes effect once it reaches `main`.
+   merges it, and it takes effect once it reaches `main`. Each run first puts
+   right the labels of a rollback an earlier run left unfinished.
+
+If the 500 most recently updated tasks hold too few of the earlier version, the
+watcher looks up the last tasks from before it was replaced. The stop switches are
+checked again before anything is pushed or opened.
 
 "Worse" means the share of successful attempts fell by more than 10 percentage
 points, or a finished task costs over 20% more, with at least five tasks on each
