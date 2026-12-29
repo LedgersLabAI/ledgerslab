@@ -95,7 +95,9 @@ class BudgetPolicy:
         missions = self.missions_weekly_usd
         if missions is not None and (isinstance(missions, bool) or not (0 <= missions < float("inf"))):
             raise ValueError("missions_weekly_usd must be a finite amount in USD of 0 or more")
-        if missions is not None and self.weekly_usd is not None and (share or 0) + missions > self.weekly_usd:
+        if missions is not None and share is None:
+            raise ValueError("missions_weekly_usd needs agents_weekly_usd")
+        if missions is not None and self.weekly_usd is not None and share + missions > self.weekly_usd:
             raise ValueError("agents_weekly_usd and missions_weekly_usd together cannot be above weekly_usd")
 
     @property

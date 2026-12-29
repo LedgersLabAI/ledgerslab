@@ -1119,6 +1119,7 @@ def cmd_qa(args) -> int:
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .projects import dispatch_project
     from . import qa, qa_repos
+    ends = time.time() + qa.PASS_S
     if os.environ.get("LEDGERSLAB_QA", "").strip().lower() != "on":
         _emit({"qa": "off", "hint": "set the repository variable LEDGERSLAB_QA to on"})
         return 0
@@ -1221,7 +1222,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN,
+                         chain=qa.MAX_CHAIN, ends=ends,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1233,7 +1234,7 @@ def cmd_qa(args) -> int:
                 os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
                 stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
                 redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
-                max_steps=args.max_steps)
+                max_steps=args.max_steps, ends=ends)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2

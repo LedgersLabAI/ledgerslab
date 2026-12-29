@@ -458,7 +458,8 @@ def carry_others(env, budget, secret: bytes, *, app=None, installation=None, now
 
 def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, stopped, gate,
                app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40,
-               round_budget=None, clock=time.time) -> dict:
+               round_budget=None, clock=time.time,
+               ends: float | None = None) -> dict:
     """One QA pass over every repository in ``LEDGERSLAB_QA_REPOS``. Each
     repository's result is reported on its own; one failure never stops the rest.
     Their weekly spend was carried before the run began (``carry_others``).
@@ -514,7 +515,7 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
                              trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, max_prs=limit,
                              once=round_.until if in_round else "",
-                             protected=frozenset({base, default}), chain=qa.MAX_CHAIN if fix else 0,
+                             protected=frozenset({base, default}), ends=ends, chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
         except Exception as exc:  # noqa: BLE001  one repository never stops the others

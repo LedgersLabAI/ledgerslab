@@ -85,7 +85,8 @@ CONTINUE = ("reviewed: qa:changes", "reviewed: qa:pass")
 MAX_CHAIN = 2               # extra steps per pull request per pass (the live command)
 PER_PR_USD = 3.0            # all reviews, fixes and sign-offs on one pull request
 MAX_FILES = 60
-MAX_PATCH_CHARS = 120_000
+MAX_PATCH_CHARS = 300_000   # about 75,000 to 100,000 tokens; larger is left to a person
+OLD_PATCH_CHARS = 120_000   # the limit in force when a skip record names none
 MAX_CONTEXT_CHARS = 60_000
 MAX_FINDINGS = 25
 REFIX_AFTER_S = 3600        # a pushed fix that vanished (force-push) may be redone after this
@@ -95,6 +96,12 @@ EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 # Renamed with no diff: a pure rename, or a modified file GitHub shows as binary.
 # For code the second is possible, so the file is refused rather than passed unread.
 SOURCE = re.compile(r"\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|css|html|json|ya?ml|toml|sh|sql|cfg|ini)$", re.IGNORECASE)
+# The workflow stops the job after 55 minutes. A paid step cut off there is paid for and
+# posts nothing, so late in a pass a step is left for the next one instead.
+PASS_S = 50 * 60
+STEP_S = {"review": 12 * 60, "sign-off": 12 * 60, "fix": 25 * 60}   # the time each may need
+CALL_S = 6 * 60             # a fixer's next call: with the 5 minutes after PASS_S, one whole reply
+TESTS_S = 30                # less than this proves nothing about a test run
 MAX_COMMENT = 60_000        # GitHub refuses comments over 65,536 characters
 ITEM_TEXT = 300             # checklist text kept in the signed record
 REQUIRED_CHECK = "tests"
@@ -132,6 +139,10 @@ class QAError(Exception):
     """A step that could not be taken. Messages never contain secrets."""
 
 
+class DiffTooLong(QAError):
+    """The diff is longer than one review takes."""
+
+
 class AuthorshipUnproven(QAError):
     """Nobody signed who wrote this head, so no vendor can be called independent."""
 
@@ -143,6 +154,11 @@ class CommitListCapped(QAError):
 class Deferred(Exception):
     """Nothing could be done now (a stop switch, a budget refusal, an
     administrator control): nothing is recorded and a later pass tries again."""
+
+
+class OutOfTime(Deferred):
+    """The run is too close to its end for another paid request; the next one goes on
+    from here, without asking again a vendor that has already answered."""
 
 
 class LimitReached(Exception):
@@ -630,7 +646,7 @@ def material(gh, pr: dict, head: str, trusted: set = frozenset()) -> dict:
         patches.append(f"--- {f['filename']} ({f.get('status')})\n{patch}")
     diff = "\n\n".join(patches)
     if len(diff) > MAX_PATCH_CHARS:
-        raise QAError(f"the diff is {len(diff):,} characters; the limit is {MAX_PATCH_CHARS:,}")
+        raise DiffTooLong(f"the diff is {len(diff):,} characters; the limit is {MAX_PATCH_CHARS:,}")
     context, used = [], 0
     for f in files:
         if f.get("status") == "removed" or not f.get("patch"):
@@ -814,12 +830,13 @@ def numbered(r: Review, rnd: int) -> list:
 
 # --------------------------------------------------------------- mutation ---
 
-def mutation(make_ws, pr: dict, m: dict) -> dict | None:
+def mutation(make_ws, pr: dict, m: dict, left=None) -> dict | None:
     """Break the change on purpose. First the pull request's tests must pass
     at its head in the test container (the baseline); then the code is put
     back as it is on the base branch, the tests are kept, and they must fail.
     ``caught`` is True, False, or None with ``error`` when the check could not
-    run. None when there is nothing to check (no tests and code together)."""
+    run. None when there is nothing to check (no tests and code together).
+    ``left``: the seconds this pass still has, which the test runs share."""
     files = m["files"]
     tests = [f["filename"] for f in files if RUNNABLE_TEST.search(f["filename"])
              and f.get("status") != "removed"]
@@ -833,13 +850,22 @@ def mutation(make_ws, pr: dict, m: dict) -> dict | None:
     commands = ([f"python -m pytest -q -p no:cacheprovider {' '.join(shlex.quote(t) for t in py)}"] if py else []) \
         + [f"node --test {shlex.quote(t)}" for t in js]
     out = {"tests": tests, "reverted": [f["filename"] for f in code], "caught": None, "error": None}
+    def run(command: str) -> int:
+        if left is not None and left() < TESTS_S:
+            raise OutOfTime
+        code_ = ws.run(command)[0]
+        if left is not None and left() < TESTS_S:
+            raise OutOfTime        # it may have been cut short: its result proves nothing
+        return code_
+
     ws = make_ws(pr["head"]["ref"])
+    ws.time_left = left
     try:
         if ws.head() != pr["head"]["sha"]:
             # The branch moved after the review: this checkout is not the reviewed commit.
             out["error"] = "the branch moved to another commit, so the reviewed head could not be checked"
             return out
-        baseline = [ws.run(c)[0] for c in commands]
+        baseline = [run(c) for c in commands]
         if any(code_ != 0 for code_ in baseline):
             out["error"] = f"the pull request's tests do not pass at its head in the test container (exit {baseline})"
             return out
@@ -851,7 +877,10 @@ def mutation(make_ws, pr: dict, m: dict) -> dict | None:
                 if f.get("previous_filename"):
                     ws._git("rm", "-q", "-f", "--", f["filename"])
                 ws._git("checkout", "FETCH_HEAD", "--", f.get("previous_filename") or f["filename"])
-        broken = [ws.run(c)[0] for c in commands]
+        broken = [run(c) for c in commands]
+    except OutOfTime:
+        out["error"] = "this run had too little time left to run the tests"
+        return out
     except Exception as exc:  # noqa: BLE001  said, never assumed
         out["error"] = f"{type(exc).__name__} while running it"
         return out
@@ -873,20 +902,42 @@ def mutation(make_ws, pr: dict, m: dict) -> dict | None:
 
 # ---------------------------------------------------------------- review ---
 
-REVIEW_TOKENS = 6000
+# Models that think before they answer spend this same allowance on the thinking, so it
+# leaves room for both; a cut-off reply is unreadable and still paid for.
+REVIEW_TOKENS = 16_000
+LEAST_TOKENS = 6_000
+
+
+def allowance(provider, text: str, room: float, limit: float) -> int:
+    """The reply length to pay for. A dear route (the LLM Layer is reserved at its most
+    expensive model) gets a shorter one, so that a review still fits what is left and,
+    where it can, a second vendor could be asked after it. Never below LEAST_TOKENS:
+    if that does not fit either, the limit stops the review."""
+    for most in (min(room, limit / 2), room):
+        for tokens in range(REVIEW_TOKENS, LEAST_TOKENS - 1, -1000):
+            worst = worst_case(provider, text, tokens)
+            if worst is None or worst <= most:
+                return tokens
+    return LEAST_TOKENS
 
 
 def review(provider, m: dict, ci: str, lessons: str, author_known: bool, previous: list,
-           signoff: bool = False) -> tuple[Review | None, float | None]:
+           signoff: bool = False, seen: dict | None = None,
+           max_tokens: int = REVIEW_TOKENS) -> tuple[Review | None, float | None]:
     with attributed("verify"):
         c = provider.chat(SYSTEM + (SIGNOFF if signoff else ""),
                           [{"role": "user", "content": prompt(m, ci, lessons, author_known, previous)}],
-                          REVIEW_TOKENS, f"qa:{m['title'][:40]}")
+                          max_tokens, f"qa:{m['title'][:40]}")
     # A cost the service did not measure (no usage, no reported price) is
     # unknown here, so the limit counts this call's worst case (QA on #227, B2).
     cost = c.cost_usd if getattr(c, "measured", True) else None
     result = parse(c.text, previous, m.get("criteria_ids") or m.get("criteria_count", 0))
     if result is None:
+        if seen is not None:       # why, in fixed words and numbers; never the reply itself
+            tokens = getattr(c, "output_tokens", None)
+            seen["why"] = ("cut off" if getattr(c, "truncated", False) is True
+                           else "empty" if not str(c.text or "").strip() else "not the agreed format")
+            seen["output_tokens"] = tokens if type(tokens) is int else None
         return None, cost
     result.vendor, result.model, result.cost_usd = c.vendor, c.model, cost
     if ci == "failed":
@@ -1090,6 +1141,7 @@ class Context:
     # reviewed once in it, and the first reviewer rotates by pull request, so the
     # models are compared on real work.
     once: str = ""
+    ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1110,6 +1162,10 @@ class Context:
                                                  provider.model, function, "qa", AGENT))
             if reason:
                 raise Deferred(f"administrator control: {reason}")
+
+    def left(self) -> float | None:
+        """Seconds until this pass must be over; None when it has no end."""
+        return None if self.ends is None else self.ends - self.clock()
 
     def afford(self, counted: float, reserve: float) -> None:
         """Before every paid request: what already counts against this pull
@@ -1156,6 +1212,8 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
     which resolves it; while unresolved it counts in full, so a paid call whose
     result could not be posted is never free (QA on #227, B1). If even this
     cannot be posted, nothing is spent."""
+    if ctx.ends is not None and ctx.clock() + STEP_S[step] > ctx.ends:
+        raise Deferred(f"too little of this run is left for a {step}")
     # Capacity is checked before posting, but the slot is taken only once the
     # reservation is written: a failed write spends nothing and must not use up
     # the slot a later pull request could have (QA on #247, R2-F3).
@@ -1192,11 +1250,12 @@ def _return_slot(ctx: Context, n: int, spend: Spend, sent: bool | None = None) -
         spend.took_slot = False
 
 
-def _release(ctx: Context, n: int, head: str, spend: Spend) -> None:
+def _release(ctx: Context, n: int, head: str, spend: Spend, unfinished: bool = False) -> None:
     """A deferred step spent nothing more: resolve its reservation at what the
     step's records already carry (usually nothing), so a wait for a budget or
     an outage never eats the pull request's limit. If this cannot be posted,
-    the reservation stays counted: conservative, never free."""
+    the reservation stays counted: conservative, never free. ``unfinished``: the run
+    ended between two vendors, so a one-off round may finish this head's review."""
     _return_slot(ctx, n, spend)
     if not spend.nonce:
         return
@@ -1204,7 +1263,8 @@ def _release(ctx: Context, n: int, head: str, spend: Spend) -> None:
         ctx.say(n, note_comment("paid step released", "deferred with nothing more spent; the reservation "
                                 "is resolved.", ctx.secret,
                                 spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
-                                            "kind": "release", "at": ctx.clock()}, remainder=True)))
+                                            "kind": "release", "at": ctx.clock(),
+                                            **({"unfinished": True} if unfinished else {})}, remainder=True)))
 
 
 def _counted(history: list) -> float:
@@ -1307,7 +1367,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
     ``spend`` in this one): LimitReached when the request might not fit."""
     from .budget import BudgetRefused
     n = pr["number"]
-    errors = 0
+    errors, asked = 0, False
     text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, lessons, known, previous)
     while True:
         provider = pick(ctx.providers, excluded, prefer=prefer)
@@ -1318,11 +1378,19 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                 raise Deferred("no reviewer reachable now")
             return None
         ctx.check(provider, "verify")
-        worst = worst_case(provider, text, REVIEW_TOKENS)
+        # Again before every request, the first included: writing the reservation and the
+        # checks above take time too. Nothing asked yet: the step is given back whole.
+        if (left := ctx.left()) is not None and left < STEP_S["sign-off" if signoff else "review"]:
+            raise (OutOfTime("too little of this run is left to ask another vendor") if asked
+                   else Deferred("too little of this run is left to ask a vendor"))
+        asked = True
+        tokens = allowance(provider, text, ctx.per_pr_usd - counted - spend.counted, ctx.per_pr_usd)
+        worst = worst_case(provider, text, tokens)
         ctx.afford(counted + spend.counted, spend.reserve(worst))
         excluded = excluded | {provider.vendor}
         try:
-            result, cost = review(provider, m, ci, lessons, known, previous, signoff)
+            seen: dict = {}
+            result, cost = review(provider, m, ci, lessons, known, previous, signoff, seen, tokens)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
@@ -1350,10 +1418,11 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         if result is not None:
             return result
         ctx.say(n, note_comment(f"`{provider.vendor}` gave no readable review",
-                                "it is passed over for this head; the next independent vendor reviews.",
+                                f"the reply was {seen.get('why', 'unreadable')}. It is passed over for this "
+                                "head; the next independent vendor reviews.",
                                 ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                                         "kind": "attempt", "vendor": provider.vendor,
-                                                        "signoff": signoff, "cost_usd": cost,
+                                                        "signoff": signoff, "cost_usd": cost, **seen,
                                                         "at": ctx.clock()})))
 
 
@@ -1368,6 +1437,17 @@ def _limit(ctx: Context, n: int, head: str, history: list, spend: Spend | None, 
                  + (f" {safe(why)}." if why else "") + " A person takes it from here.", "limit", extra)
 
 
+def _outgrown(record: dict) -> bool:
+    """A head left out only for its diff's length, under a smaller limit than today's: it
+    is looked at again. Any other reason, and the same limit, still leave it to a person."""
+    limit = record.get("patch_limit")
+    if limit is None and record.get("kind") == "stop" and record.get("reason") == "too large":
+        limit = OLD_PATCH_CHARS          # an older sign-off stop kept no reason: looked at once more
+    if limit is None and str(record.get("reason") or "").startswith("the diff is "):
+        limit = OLD_PATCH_CHARS
+    return type(limit) is int and limit < MAX_PATCH_CHARS
+
+
 def step(ctx: Context, pr: dict) -> dict:
     """Take one pull request one step. Returns what happened."""
     n, head = pr["number"], pr["head"]["sha"]
@@ -1380,10 +1460,12 @@ def step(ctx: Context, pr: dict) -> dict:
     # review nobody could read may send the code out again. The attempt is signed before
     # the first request; one given back unused (_release) was never sent.
     unused = ({r.get("reserve") for r in history if r.get("kind") == "release"}
-              - {r.get("reserve") for r in history if r.get("kind") == "attempt"})
+              - {r.get("reserve") for r in history if r.get("kind") == "attempt"}
+              # Cut off between two vendors: the same head's review goes on with the others.
+              | {r.get("reserve") for r in here if r.get("kind") == "release" and r.get("unfinished")})
     if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
         return {"pr": n, "status": "reviewed once in this round"}
-    if any(r.get("kind") in ("stop", "skip") for r in here):
+    if any(r.get("kind") in ("stop", "skip") and not _outgrown(r) for r in here):
         return {"pr": n, "status": "waiting for a person"}
     signoffs = [r for r in here if r.get("kind") == "signoff"]
     if signoffs:
@@ -1427,7 +1509,8 @@ def step(ctx: Context, pr: dict) -> dict:
     except QAError as exc:
         ctx.say(n, note_comment(f"not reviewed {head[:7]}", f"{safe(exc)}. A person reviews this head; the "
                                 "change is never reviewed in part.", ctx.secret,
-                                {**rec, "kind": "skip", "reason": str(exc)[:200]}))
+                                {**rec, "kind": "skip", "reason": str(exc)[:200],
+                                 **({"patch_limit": MAX_PATCH_CHARS} if isinstance(exc, DiffTooLong) else {})}))
         return {"pr": n, "status": "too large"}
     try:
         authors, known = author_vendors(ctx.gh, pr, ctx.login, ctx.secret)
@@ -1453,8 +1536,8 @@ def step(ctx: Context, pr: dict) -> dict:
                       total, spend)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
-    except Deferred:
-        _release(ctx, n, head, spend)
+    except Deferred as exc:
+        _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
         return _stop(ctx, n, head, f"no independent reviewer for {head[:7]}", "every configured vendor "
@@ -1465,7 +1548,7 @@ def step(ctx: Context, pr: dict) -> dict:
     can_fix = may_fix(ctx, pr)
     if result.verdict == "pass":
         try:
-            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m)
+            mut = mutation(ctx.check_ws or ctx.make_ws, pr, m, ctx.left if ctx.ends is not None else None)
         except Exception as exc:  # noqa: BLE001  the check could not run: said, never assumed
             mut = {"tests": [], "caught": None, "error": f"{type(exc).__name__} while preparing it"}
         if mut is not None and mut.get("error"):
@@ -1528,7 +1611,9 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         m = material(ctx.gh, pr, head, ctx.trusted)
         m["check"] = ctx.required_check
     except QAError as exc:
-        return _stop(ctx, n, head, "sign-off by a person", f"{safe(exc)}.", "too large")
+        return _stop(ctx, n, head, "sign-off by a person", f"{safe(exc)}.",
+                     *(("too large", {"patch_limit": MAX_PATCH_CHARS}) if isinstance(exc, DiffTooLong)
+                       else ("not whole",)))
     same_head(ctx.gh, pr, head)
     if pick(ctx.providers, excluded) is None:
         return _stop(ctx, n, head, "sign-off by a person", "No independent third vendor is available. "
@@ -1540,8 +1625,8 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
-    except Deferred:
-        _release(ctx, n, head, spend)
+    except Deferred as exc:
+        _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
         return _stop(ctx, n, head, "sign-off by a person", "no third vendor that neither wrote, reviewed "
@@ -1639,6 +1724,10 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         limit. Returns the call's worst case, which it counts as if its cost
         comes back unknown."""
         ctx.check(provider, "build")
+        # The first call needs a whole fix's time: getting ready took some of it.
+        first = counted.completed == 0 and spend.counted == 0
+        if (left := ctx.left()) is not None and left < (STEP_S["fix"] if first else CALL_S):
+            raise OutOfTime("too little of this run is left for " + ("a fix" if first else "another model call"))
         worst = worst_case(provider, text, max_tokens)
         ctx.afford(_counted(history) + spend.counted, spend.reserve(worst))
         return worst
@@ -1656,6 +1745,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             # The branch moved after the review: nothing is spent on a head nobody reviewed.
             raise Deferred(f"the branch moved from {head[:7]}; the new head is reviewed first")
         _reserve(ctx, n, head, "fix", spend, history)
+        if ctx.ends is not None:
+            ws.time_left = ctx.left      # its test runs end with this pass too
         agent = ctx.make_agent(counted, ws)
         with attributed("build"):
             outcome = agent.run("build", fix_brief(pr, items, lessons))
