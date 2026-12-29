@@ -15,10 +15,11 @@ import json
 import math
 import re
 import threading
+import time
 from contextlib import contextmanager
 
 from .budget import cost
-from .providers import OpenRouterProvider, ProviderError, urllib_transport
+from .providers import _CALL_ENDS, OpenRouterProvider, ProviderError, urllib_transport
 
 # OpenRouter vendor prefixes a model may come from. The work team is still
 # at least three distinct vendors for autonomous work. Manual pilots retain three.
@@ -100,6 +101,9 @@ def weekly_remaining(data: dict, cap: float) -> float:
     return remaining
 
 
+METADATA_S = 60.0       # a whole look at the key, before a paid call's own time limit starts
+
+
 class InFlight:
     """The most the requests now under way on one key may cost. Agents working at
     once see the same remaining credit, so each request must fit beside the others."""
@@ -134,6 +138,7 @@ class PilotOpenRouter(OpenRouterProvider):
         self.in_flight = InFlight()        # pilot_providers shares one between the models of a key
 
     def metadata(self, endpoint):
+        token = _CALL_ENDS.set(time.monotonic() + METADATA_S)
         try:
             status, body = self.transport("GET", f"https://{self.host}{endpoint}",
                                           {"Authorization": f"Bearer {self._key}"}, None, 30)
@@ -141,6 +146,8 @@ class PilotOpenRouter(OpenRouterProvider):
                 return json.loads(body)["data"]
         except (KeyError, OSError, TypeError, ValueError):
             pass
+        finally:
+            _CALL_ENDS.reset(token)
         raise ProviderError("OpenRouter pilot metadata unavailable")
 
     def verify_cap(self):

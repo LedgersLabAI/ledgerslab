@@ -54,6 +54,7 @@ from pathlib import Path
 
 from .github_app import AppAuthError, GitHubApp, WriteClient, select_installation
 from .providers import AJLayerProvider
+from .workspace import GIT_LEFT
 
 # Ledger's Lab under its old and its current owner; GitHub redirects the old name.
 LEDGERSLAB_REPOS = frozenset({"aj78607860/ledgerslab", "ledgerslabai/ledgerslab"})
@@ -391,7 +392,9 @@ def ready_image(image: str, run=subprocess.run) -> str:
     without any of this job's settings: the test container itself never pulls."""
     if "@" in image:
         env = {k: os.environ[k] for k in ("PATH", "HOME", "DOCKER_HOST") if k in os.environ}
-        if run(["docker", "pull", "-q", image], env=env, capture_output=True, timeout=600).returncode != 0:
+        left = GIT_LEFT.get()            # as for git: a check late in a pass ends with it
+        limit = 600 if left is None else max(min(left(), 600), 1)
+        if run(["docker", "pull", "-q", image], env=env, capture_output=True, timeout=limit).returncode != 0:
             raise ValueError("the repository's test image could not be fetched")
     return image
 
@@ -512,7 +515,7 @@ def carry_others(env, budget, secret: bytes, *, app=None, installation=None, now
 def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, stopped, gate,
                app=None, installation=None, redact=None, transport=None, now=None, max_steps: int = 40,
                round_budget=None, clock=time.time,
-               ends: float | None = None) -> dict:
+               ends: float | None) -> dict:
     """One QA pass over every repository in ``LEDGERSLAB_QA_REPOS``. Each
     repository's result is reported on its own; one failure never stops the rest.
     Their weekly spend was carried before the run began (``carry_others``).

@@ -456,7 +456,7 @@ class API:
 def test_run_others_refuses_anything_but_the_layer():
     with pytest.raises(ValueError):
         qa_repos.run_others({"LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber"}, budget=budget(), trusted={AJ},
-                            secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None, app=App(),
+                            secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None, app=App(),
                             installation=App().installation())
 
 
@@ -464,7 +464,7 @@ def test_run_others_reviews_each_repository_on_its_default_branch():
     api = API()
     app = App(transport=api)
     out = qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber"}, budget=budget(),
-                              trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None,
+                              trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None,
                               app=app, installation=app.installation(), transport=Layer())
     assert out == {"AJ78607860/Caliber": []}
     assert ("GET", "/repos/AJ78607860/Caliber/pulls?state=open&base=main&per_page=100&page=1") in api.paths
@@ -474,7 +474,7 @@ def test_one_repository_failing_never_stops_the_others():
     api = API()
     app = App(repos=("AJ78607860/Caliber", "AJ78607860/other"), transport=api)
     out = qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/other,AJ78607860/Caliber"},
-                              budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+                              budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out["AJ78607860/other"][0]["status"] == "error" and out["AJ78607860/Caliber"] == []
 
@@ -1225,7 +1225,7 @@ def test_r6f3_ledgers_lab_is_refused_under_every_name(monkeypatch):
     with pytest.raises(ValueError, match="its own pass"):
         qa_repos.week_elsewhere(env, SECRET)
     with pytest.raises(ValueError, match="its own pass"):
-        qa_repos.run_others(env, budget=None, trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None)
+        qa_repos.run_others(env, budget=None, trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None)
     monkeypatch.setenv("LEDGERSLAB_REPOSITORY", "new-owner/lab")
     with pytest.raises(ValueError, match="its own pass"):
         qa_repos.parse_targets("new-owner/lab")
@@ -1293,7 +1293,7 @@ def test_other_repositories_use_the_layer_even_when_ledgers_lab_is_on_openrouter
     monkeypatch.setattr(qa, "run", run)
     api = API()
     app = App(repos=("AJ78607860/Caliber",), transport=api)
-    out = qa_repos.run_others(MIXED, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+    out = qa_repos.run_others(MIXED, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out == {"AJ78607860/Caliber": []}
     assert seen == {"names": {"ajllm"}, "pins": ["openai", "anthropic", "x-ai"], "classes": {"code"}}

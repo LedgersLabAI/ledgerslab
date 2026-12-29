@@ -304,7 +304,7 @@ def test_one_sweep_allows_fixes_only_on_the_repository_named(monkeypatch):
     app = App(perms=WRITER, repos=(REPO, OTHER), transport=Two())
     env = {**ENV, "LEDGERSLAB_QA_REPOS": f"{REPO},{OTHER}:release", "LEDGERSLAB_TEST_IMAGE": DIGEST,
            "LEDGERSLAB_QA_FIXES": json.dumps({OTHER: {}})}
-    out = qa_repos.run_others(env, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+    out = qa_repos.run_others(env, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out == {REPO: [], OTHER: []}
     assert seen[REPO].make_ws is None and seen[REPO].private_fixes is False and seen[REPO].chain == 0

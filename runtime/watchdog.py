@@ -360,7 +360,7 @@ class GitHubReader:
                 at = handed_over_at(events)
             except (OSError, RuntimeError, ValueError, TypeError, AttributeError):   # the last two: not a list of events
                 print(f"watchdog: the history of #{issue['number']} could not be read; "
-                      "its deadline is counted from its last change", file=sys.stderr)
+                      "its deadline is counted from its creation", file=sys.stderr)
                 continue
             if at is not None:
                 found[issue["number"]] = at

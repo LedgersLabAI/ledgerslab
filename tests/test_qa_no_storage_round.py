@@ -63,7 +63,7 @@ def round_ctx(gh, providers, **kw):
 
 def run(env, now=NOW, app=None, **kw):
     app = app or App(transport=API())
-    return qa_repos.run_others(env, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+    return qa_repos.run_others(env, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                                gate=None, app=app, installation=app.installation(), now=now,
                                **{"clock": lambda: now, **kw})
 

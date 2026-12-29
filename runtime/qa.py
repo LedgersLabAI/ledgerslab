@@ -105,7 +105,7 @@ SOURCE = re.compile(r"\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|css|html|json|ya?ml|toml|s
 # posts nothing, so late in a pass a step is left for the next one instead.
 PASS_S = 50 * 60
 STEP_S = {"review": 12 * 60, "sign-off": 12 * 60, "fix": 25 * 60}   # the time each may need
-CALL_S = 6 * 60             # a fixer's next call: with the 5 minutes after PASS_S, one whole reply
+CALL_S = 8 * 60             # a fixer's next call: with the 5 minutes after PASS_S, one whole reply and the job's setup
 TESTS_S = 30                # less than this proves nothing about a test run
 MAX_COMMENT = 60_000        # GitHub refuses comments over 65,536 characters
 MAX_WHY = 500               # of a fixer's own reason for stopping, kept and shown
@@ -931,11 +931,18 @@ REVIEW_TOKENS = 16_000
 LEAST_TOKENS = 6_000
 
 
+def _week_left(provider) -> float:
+    """What the provider's own weekly budget still allows; no limit counts as endless."""
+    left = getattr(getattr(provider, "budget", None), "week_left", lambda: None)()
+    return math.inf if left is None else left
+
+
 def allowance(provider, text: str, room: float, others=()) -> int:
     """The reply length to pay for: the longest that fits ``room``, what is left for this
     pull request. Where it can, it leaves enough for the cheapest of ``others``, the
     vendors that could still be asked after this one. Never below LEAST_TOKENS: if
     that does not fit either, the limit stops the review."""
+    room = min(room, _week_left(provider))       # or a small rest of the week would put it off for days
     after = [w for p in others if (w := worst_case(p, text, LEAST_TOKENS)) is not None]
     for most in ((room - min(after), room) if after else (room,)):
         for tokens in range(REVIEW_TOKENS, LEAST_TOKENS - 1, -1000):
@@ -1892,7 +1899,17 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
 
     def charged() -> dict:
         # The agent total can include estimates already debited at worst case.
-        return {"cost_usd": spend.measured, "reserve": spend.nonce, "counted_usd": spend.counted}
+        # Dated when it ends: what is spent across the start of a week belongs to the new one.
+        return {"cost_usd": spend.measured, "reserve": spend.nonce, "counted_usd": spend.counted,
+                "at": ctx.clock()}
+
+    def in_time(outcome):
+        """A build whose tests the end of the pass cut short says nothing about its fixer."""
+        left = ctx.left()
+        if (left is not None and left < TESTS_S and outcome.status != "abandoned"
+                and not (outcome.status == "finished" and outcome.tests_passed)):
+            raise OutOfTime("this run ended while the fixer was testing")
+        return outcome
 
     def incurred() -> bool:
         return counted.completed > 0 or spend.counted > 0
@@ -1914,15 +1931,15 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             if ctx.suite_in_ci and agent.test_command == whole:
                 agent.test_command = "true"     # no test beside this change: CI and the next review judge it
         with attributed("build"):
-            outcome = agent.run("build", brief_)
+            outcome = in_time(agent.run("build", brief_))
             if whole and not ctx.suite_in_ci and agent.test_command != whole and outcome.status == "finished" and outcome.tests_passed:
                 # Its own runs covered the tests beside the change; the whole suite decides the push.
                 code_, output = ws.run(whole)
                 if code_ != 0:
                     agent.test_command = whole
-                    outcome = agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the whole test suite "
+                    outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the whole test suite "
                                         "fails with it. Make it pass (untrusted output):\n<untrusted>\n"
-                                        + inert(output[-6000:]) + "\n</untrusted>")
+                                        + inert(output[-6000:]) + "\n</untrusted>"))
         cost = charged()["cost_usd"]
         if outcome.status != "finished" or not outcome.tests_passed or not ws.changed():
             why = why_not(ws, outcome)
