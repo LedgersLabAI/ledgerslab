@@ -917,7 +917,7 @@ def cmd_tower(args) -> int:
                 serve_setup(int(os.environ.get("PORT", args.port)), missing, _public_hosts())
                 return 2
             secret = os.environ.get("LEDGERSLAB_TOWER_INGEST_SECRET", "").encode()
-            from .providers import urllib_transport as _transport
+            from .providers import no_redirect_transport as _transport  # sign-in secrets go to one address only
             from .team import team_from_env
             from .hosting import session_secret_from_env
             hosting = {"session": SessionAuth(secret=session_secret_from_env(os.environ)),
