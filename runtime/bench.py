@@ -483,6 +483,80 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
         shutil.rmtree(base, ignore_errors=True)
 
 
+def qa_material(case: ReviewCase, task: BenchTask, rules: str = "") -> dict:
+    """A review case as the pull request Quadrahelm QA would read: the diff file
+    by file, the changed files whole, and the repository's visible tests. The
+    case's id and note, which name the answer, are left out."""
+    base = Path(tempfile.mkdtemp(prefix="qa-case-"))
+    try:
+        repo = base / "repo"
+        copy_tree(task.root / "repo", repo)
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "benchmark task")
+        tests = "\n\n".join(f"=== {p.relative_to(repo)} (unchanged) ===\n{p.read_text()}"
+                            for p in sorted((repo / "tests").rglob("*.py")))
+        copy_tree(case.root / "files", repo)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "change under review")
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True,
+                                  timeout=60, check=True).stdout
+        names = git("diff", "--name-only", "HEAD~1", "HEAD").split("\n")[:-1]
+        diff = "\n\n".join(f"--- {n}\n{git('diff', 'HEAD~1', 'HEAD', '--', n)}" for n in names)
+        context = "\n\n".join(f"=== {n} at the head ===\n{(repo / n).read_text()}"
+                              for n in names if (repo / n).is_file())
+        return {"names": names, "diff": diff, "context": context, "binary": [], "rules": rules,
+                "title": task.id, "criteria": "", "criteria_ids": [], "criteria_count": 0,
+                "ignored_issues": [],
+                "body": f"The task this change must do:\n{task.brief}\n\nThe tests already in the "
+                        f"repository, which this change passes:\n{tests}"}
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=time.monotonic) -> dict:
+    """One review case judged by the real QA reviewer (``qa.review``): the same
+    instructions, reply format and fail-closed reading as on a pull request.
+    Its findings are kept, so a person can tell a wrong rejection from a fair one."""
+    from . import qa
+    meter, started = Meter(provider), clock()
+    result, error = None, None
+    try:
+        result, _ = qa.review(meter, qa_material(case, task, rules), "passed", "", True, [])
+        error = None if result is not None else "unreadable"
+    except (BudgetRefused, ProviderError) as exc:
+        error = type(exc).__name__
+    verdict = {"pass": "pass", "changes": "reject"}[result.verdict] if result is not None else None
+    return {"case": case.id, "task": task.id, "expect": case.expect, "verdict": verdict,
+            "correct": verdict == case.expect, "vendor": provider.vendor, "model": provider.model,
+            "failure": error, "usd": meter.cost, "measured_usd": meter.usd,
+            "seconds": round(clock() - started, 1), "unreadable": int(error == "unreadable"),
+            "summary": result.summary if result is not None else "",
+            "findings": result.findings if result is not None else []}
+
+
+def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "") -> dict:
+    """Every case, by every model, ``repeats`` times: how often QA catches a
+    planted defect, and how often it rejects a clean change."""
+    bases = {t.id: t for t in frozen_tasks("public")}
+    results, stopped = [], None
+    for _ in range(repeats):             # whole rounds, so a cap leaves every case equally covered
+        for case in cases:
+            for provider in providers:
+                results.append(qa_one(case, bases[case.task], provider, rules))
+                if results[-1]["failure"] == "BudgetRefused":
+                    stopped = "the benchmark's spending cap was reached"
+                    return _qa_report(cases, repeats, results, stopped)
+    return _qa_report(cases, repeats, results, stopped)
+
+
+def _qa_report(cases, repeats, results, stopped) -> dict:
+    return {"format": "quadrahelm-qa-bench-v1", "reviews": [c.id for c in cases], "repeats": repeats,
+            "review_results": results, "review_models": summarise_reviews(results), "stopped": stopped}
+
+
 def _measured(row: dict) -> float:
     """What a row's calls reported, even where part of its cost is unknown."""
     known = _known_usd(row.get("usd"))

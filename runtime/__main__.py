@@ -1535,7 +1535,9 @@ def cmd_bench(args) -> int:
         tasks = (bench.frozen_tasks("public", only=[t for t in args.tasks.split(",") if t] or None)
                  if args.suite in ("build", "all") else [])
         reviews = (bench.public_reviews(only=[c for c in args.reviews.split(",") if c] or None)
-                   if args.suite in ("review", "all") else [])
+                   if args.suite in ("review", "all", "qa") else [])
+        if not 1 <= args.repeats <= 10 or (args.repeats > 1 and args.suite != "qa"):
+            raise ValueError("--repeats is 1 to 10, and only for --suite qa")
     except (ValueError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1566,11 +1568,15 @@ def cmd_bench(args) -> int:
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
-    report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
-                             reviews=reviews)
+    if args.suite == "qa":
+        rules = (Path(__file__).resolve().parent.parent / "AGENTS.md").read_text()[:12_000]
+        report = bench.run_qa_suite(reviews, providers, args.repeats, rules)
+    else:
+        report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
+                                 reviews=reviews)
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True))
-    _emit({"models": report["models"], "review_models": report["review_models"],
+    _emit({"models": report.get("models", {}), "review_models": report["review_models"],
            "stopped": report["stopped"], "out": args.out})
     return 0
 
@@ -1802,8 +1808,10 @@ def main(argv=None) -> int:
                                      "two runs (docs/benchmarks.md)")
     bsub = s.add_subparsers(dest="bench_cmd", required=True)
     b = bsub.add_parser("run", help="run the benchmark (paid: --paid --max-usd)")
-    b.add_argument("--suite", choices=("build", "review", "all"), default="all",
-                   help="build tasks, review cases (planted defects and clean changes), or both")
+    b.add_argument("--suite", choices=("build", "review", "all", "qa"), default="all",
+                   help="build tasks, review cases (planted defects and clean changes), or both; "
+                        "qa: the review cases judged by Quadrahelm QA's own reviewer")
+    b.add_argument("--repeats", type=int, default=1, help="--suite qa: times each case is reviewed (1 to 10)")
     b.add_argument("--tasks", default="", help="comma-separated task ids (default: all)")
     b.add_argument("--reviews", default="", help="comma-separated review case ids (default: all)")
     b.add_argument("--models", default="", help="2 to 8 model ids from distinct vendors, comma-separated (default: LEDGERSLAB_PILOT_MODELS)")

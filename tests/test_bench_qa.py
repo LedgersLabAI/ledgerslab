@@ -1,0 +1,76 @@
+"""The review cases judged by Quadrahelm QA's own reviewer. No paid call."""
+import json
+
+import pytest
+
+from runtime import bench, qa
+from runtime.__main__ import main
+from runtime.budget import BudgetRefused
+from runtime.providers import Completion
+
+PASS = json.dumps({"verdict": "pass", "summary": "fine", "findings": [], "previous": [], "criteria": []})
+MAJOR = json.dumps({"verdict": "pass", "summary": "one bug", "previous": [], "criteria": [],
+                    "findings": [{"severity": "major", "file": "a.py", "line": 1, "problem": "wrong sign",
+                                  "fix": "fix it"}]})
+
+
+class Model:
+    name, vendor, model = "fake", "openai", "openai/fake"
+
+    def __init__(self, answer):
+        self.answer, self.seen = answer, []
+
+    def chat(self, system, messages, max_tokens=1024, task=None):
+        self.seen.append((system, messages[0]["content"], task))
+        text = self.answer(messages[0]["content"]) if callable(self.answer) else self.answer
+        if isinstance(text, Exception):
+            raise text
+        return Completion(text=text, provider=self.name, vendor=self.vendor, model=self.model, input_tokens=10,
+                          output_tokens=10, cost_usd=0.1)
+
+
+@pytest.fixture(scope="module")
+def cases():
+    return bench.public_reviews()
+
+
+def test_qa_reads_the_whole_change_with_its_own_instructions_and_never_the_answer(cases):
+    model = Model(PASS)
+    report = bench.run_qa_suite(cases, [model], rules="THE RULES")
+    assert len(model.seen) == len(cases) == 6
+    for case, (system, shown, task) in zip(cases, model.seen, strict=True):
+        assert system == qa.SYSTEM and "THE RULES" in shown
+        for f in (case.root / "files").rglob("*.py"):
+            assert qa.inert(f.read_text()) in shown
+        assert "def test_" in shown and "+++ b/" in shown
+        assert case.id not in shown + task and case.note not in shown
+    assert report["stopped"] is None
+
+
+def test_a_reviewer_that_always_passes_catches_nothing_and_one_that_never_does_rejects_everything(cases):
+    lax = bench.run_qa_suite(cases, [Model(PASS)], repeats=2)["review_models"]["openai/fake"]
+    assert (lax["cases"], lax["catch_rate"], lax["false_reject_rate"]) == (12, 0.0, 0.0)
+    # QA fails closed: a major finding is a rejection, whatever verdict the model wrote.
+    report = bench.run_qa_suite(cases, [Model(MAJOR)])
+    strict = report["review_models"]["openai/fake"]
+    assert (strict["catch_rate"], strict["false_reject_rate"]) == (1.0, 1.0)
+    assert report["review_results"][0]["findings"][0]["problem"] == "wrong sign"
+
+
+def test_an_unreadable_reply_is_no_verdict_and_never_counts_as_right(cases):
+    m = bench.run_qa_suite(cases, [Model("no idea")])["review_models"]["openai/fake"]
+    assert m["no_verdict"] == m["unreadable"] == 6 and m["correct"] == 0
+
+
+def test_the_cap_stops_the_run_and_says_so(cases):
+    model = Model(BudgetRefused("cap"))
+    report = bench.run_qa_suite(cases, [model], repeats=3)
+    assert len(model.seen) == 1 and "cap" in report["stopped"]
+
+
+def test_the_command_needs_paid_and_a_sane_repeat_count(capsys):
+    assert main(["bench", "run", "--suite", "qa", "--list"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["reviews"]) == 6
+    assert main(["bench", "run", "--suite", "qa"]) == 2
+    assert main(["bench", "run", "--suite", "qa", "--repeats", "11", "--list"]) == 2
+    assert main(["bench", "run", "--suite", "review", "--repeats", "2", "--list"]) == 2
