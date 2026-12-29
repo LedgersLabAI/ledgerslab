@@ -1378,8 +1378,11 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                 raise Deferred("no reviewer reachable now")
             return None
         ctx.check(provider, "verify")
-        if asked and (left := ctx.left()) is not None and left < STEP_S["sign-off" if signoff else "review"]:
-            raise OutOfTime("too little of this run is left to ask another vendor")
+        # Again before every request, the first included: writing the reservation and the
+        # checks above take time too. Nothing asked yet: the step is given back whole.
+        if (left := ctx.left()) is not None and left < STEP_S["sign-off" if signoff else "review"]:
+            raise (OutOfTime("too little of this run is left to ask another vendor") if asked
+                   else Deferred("too little of this run is left to ask a vendor"))
         asked = True
         tokens = allowance(provider, text, ctx.per_pr_usd - counted - spend.counted, ctx.per_pr_usd)
         worst = worst_case(provider, text, tokens)
@@ -1438,6 +1441,8 @@ def _outgrown(record: dict) -> bool:
     """A head left out only for its diff's length, under a smaller limit than today's: it
     is looked at again. Any other reason, and the same limit, still leave it to a person."""
     limit = record.get("patch_limit")
+    if limit is None and record.get("kind") == "stop" and record.get("reason") == "too large":
+        limit = OLD_PATCH_CHARS          # an older sign-off stop kept no reason: looked at once more
     if limit is None and str(record.get("reason") or "").startswith("the diff is "):
         limit = OLD_PATCH_CHARS
     return type(limit) is int and limit < MAX_PATCH_CHARS
@@ -1607,7 +1612,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         m["check"] = ctx.required_check
     except QAError as exc:
         return _stop(ctx, n, head, "sign-off by a person", f"{safe(exc)}.", "too large",
-                     {"patch_limit": MAX_PATCH_CHARS} if isinstance(exc, DiffTooLong) else None)
+                     {"patch_limit": MAX_PATCH_CHARS})
     same_head(ctx.gh, pr, head)
     if pick(ctx.providers, excluded) is None:
         return _stop(ctx, n, head, "sign-off by a person", "No independent third vendor is available. "
