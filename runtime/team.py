@@ -33,6 +33,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -83,8 +84,9 @@ def clean_login(value) -> str:
 
 
 def clean_email(value) -> str:
-    email = str(value or "").strip().lower()
-    if len(email) > 254 or not EMAIL_RE.fullmatch(email):
+    text = str(value or "").strip()
+    email = text.lower()  # a few other letters turn into ASCII ones here, so the text itself is checked
+    if not text.isascii() or len(email) > 254 or not EMAIL_RE.fullmatch(email) or invite_key(email).startswith("@"):
         raise TeamError("not an email address")
     return email
 
@@ -173,9 +175,18 @@ class Invites:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
+    def held(self):
+        """While this is held, nobody is invited, admitted or removed, also not
+        by another process sharing the database. What is sent under it, after
+        checking ``access``, was sent before any later removal. Keep it short:
+        a removal waits for it."""
+        return self._write()
+
     def invite(self, login, role: str, actor: str) -> dict:
         """Every invitation gets its own random id, also when the same name is
-        invited again. Removing people and checking sessions both go by it."""
+        invited again. Removing people and checking sessions both go by it.
+        An invitation still waiting for its person keeps the role it was given:
+        changing that takes an explicit removal first."""
         login = clean_name(login)
         if role not in ROLES:
             raise TeamError("role must be member or admin")
@@ -187,6 +198,11 @@ class Invites:
                                   " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)"):
                 if key in (row["login_key"], invite_key(row["login"])):
                     raise TeamError(f"{row['login']} already has access: remove them first, then invite again")
+            waiting = db.execute("SELECT login, role FROM invites WHERE active=1 AND login_key=?", (key,)).fetchone()
+            if waiting and waiting["role"] != role:
+                as_role = {"admin": "an administrator", "member": "a member"}[waiting["role"]]
+                raise TeamError(f"{waiting['login']} is already invited as {as_role}:"
+                                " remove that invitation first, then invite again")
             db.execute(
                 "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id,invited_as)"
                 " VALUES (?,?,NULL,?,1,?,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
@@ -302,7 +318,7 @@ class TeamSessions:
         if not value or value.count(".") != 1:
             return None
         body, mac = value.split(".")
-        if not hmac.compare_digest(mac, self._mac(body)):
+        if not hmac.compare_digest(mac.encode(), self._mac(body).encode()):  # bytes: a crafted cookie must fail, not raise
             return None
         try:
             data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
@@ -363,6 +379,12 @@ class _SignIn:
         return state, {"client_id": self.client_id, "state": state, "code_challenge": challenge,
                        "code_challenge_method": "S256"}, f"{body}.{self._sign(body)}"
 
+    def _call(self, method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
+        try:
+            return self.transport(method, url, headers, body, 20)
+        except (OSError, http.client.HTTPException):
+            raise TeamError(f"{self.name} could not be reached") from None
+
     def _exchange(self, url: str, code: str, state: str, binding: str | None, redirect_uri: str,
                   **extra) -> dict:
         """Check the state (this browser only, in time, once), then exchange
@@ -386,9 +408,9 @@ class _SignIn:
         form = urllib.parse.urlencode({
             "client_id": self.client_id, "client_secret": self._client_secret, "code": code,
             "redirect_uri": redirect_uri, "code_verifier": parts[1], **extra}).encode()
-        status, raw = self.transport("POST", url, {
+        status, raw = self._call("POST", url, {
             "Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "ledgerslab-quadrahelm"}, form, 20)
+            "User-Agent": "ledgerslab-quadrahelm"}, form)
         try:
             answer = json.loads(raw) if status == 200 else None
         except ValueError:
@@ -412,9 +434,9 @@ class GitHubSignIn(_SignIn):
         token = self._exchange(TOKEN_URL, code, state, binding, redirect_uri).get("access_token")
         if not isinstance(token, str) or not token:
             raise TeamError("GitHub did not accept the sign-in")
-        status, raw = self.transport("GET", f"{API}/user", {
+        status, raw = self._call("GET", f"{API}/user", {
             "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-quadrahelm"}, None, 20)
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-quadrahelm"}, None)
         try:
             user = json.loads(raw) if status == 200 else None
             github_id, login = int(user["id"]), clean_login(user["login"])
@@ -428,7 +450,8 @@ class GoogleSignIn(_SignIn):
 
     The ID token comes straight from Google's token endpoint over TLS, in
     answer to our client secret, so its claims are checked but not its
-    signature (OpenID Connect Core, 3.1.3.7, item 6).
+    signature (OpenID Connect Core, 3.1.3.7, item 6). The transport must
+    therefore never follow a redirect to another address.
 
     Google vouches for who owns an address now only for its own: Gmail, and
     Google Workspace (the ``hd`` claim). It checked any other address when the
@@ -452,6 +475,7 @@ class GoogleSignIn(_SignIn):
             payload = answer["id_token"].split(".")[1]
             claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
             valid = (claims["iss"] in GOOGLE_ISSUERS and claims["aud"] == self.client_id
+                     and claims.get("azp", self.client_id) == self.client_id
                      and type(claims["exp"]) in (int, float)
                      and self.clock() < claims["exp"] < LATEST_EXPIRY
                      and hmac.compare_digest(claims["nonce"].encode(),

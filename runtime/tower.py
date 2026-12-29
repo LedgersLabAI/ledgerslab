@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -33,6 +33,7 @@ TASK_LABELS = {"agent-task", "ready", "building", "hold", "design:needed"}
 GOOD_CHECKS = {"success", "neutral", "skipped"}
 HEARTBEAT_TTL = 90
 STREAMS = threading.BoundedSemaphore(8)  # concurrent Quadrahelm event streams
+HAND_OVER_SECONDS = 3  # how long one slow reader can make a removal wait
 REPLAY_WINDOW = 2000  # the most recorded events one Time Machine window returns (jarvis.js knows this number)
 TOKEN = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -606,6 +607,20 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             person = self._person()
             return bool(person) and person["role"] == "admin"
 
+        @contextmanager
+        def _hand_over(self):
+            """Whether this reader may have what administrators see (anyone on a
+            local, unhosted Tower), true until the block ends: removing someone
+            waits for it, so what the block sends never follows their removal.
+            A reader too slow to take it is cut off."""
+            with team["invites"].held() if team else nullcontext():
+                waited = self.connection.gettimeout()
+                self.connection.settimeout(HAND_OVER_SECONDS)
+                try:
+                    yield hosting is None or self._signed_in()
+                finally:
+                    self.connection.settimeout(waited)
+
         def _member(self):
             """A signed-in member who is not an administrator."""
             person = self._person()
@@ -785,8 +800,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(200, {"ok": True})
             if not self._gate(parsed.path):
                 return None
-            if parsed.path == "/" and hosting is not None and self._member():
-                return self._reply(200, "text/html; charset=utf-8", (ASSETS / "team.html").read_bytes())
+            if parsed.path == "/" and hosting is not None:
+                # Anyone who isn't an administrator right now, also someone
+                # removed since the check above, gets the members' page.
+                kind, file = assets["/"]
+                administrators, members = ((ASSETS / name).read_bytes() for name in (file, "team.html"))
+                with self._hand_over() as administrator:
+                    return self._reply(200, kind, administrators if administrator else members)
             if parsed.path.startswith("/api/team/"):
                 return self._team_api("GET", parsed.path)
             if parsed.path == "/api/control":
@@ -978,23 +998,34 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                            (parse_qs(urlsplit(self.path).query).get("after") or ["0"])[0])
             except ValueError:
                 last = 0
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Accel-Buffering", "no")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
+            with self._hand_over() as allowed:
+                if not allowed:
+                    return self._json(401, {"error": "sign in required"})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
             deadline = time.monotonic() + 60
+
+            def send(frame):
+                """Checked again before every frame, after its event was read: once
+                someone is signed out or removed, nothing newer reaches them."""
+                with self._hand_over() as allowed:
+                    if not allowed:
+                        raise ConnectionResetError("signed out")
+                    return self.wfile.write(frame)
             try:
-                self.wfile.write(b"retry: 3000\n\n")
+                send(b"retry: 3000\n\n")
                 while time.monotonic() < deadline:
                     batch = jarvis.events.after(last, 200)
                     for event in batch:
                         last = event["seq"]
-                        self.wfile.write(f"id: {last}\nevent: jarvis\ndata: ".encode()
-                                         + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
+                        send(f"id: {last}\nevent: jarvis\ndata: ".encode()
+                             + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
                     if not batch:
-                        self.wfile.write(b": keep-alive\n\n")
+                        send(b": keep-alive\n\n")
                     self.wfile.flush()
                     with jarvis.events.changed:
                         jarvis.events.changed.wait(15)
