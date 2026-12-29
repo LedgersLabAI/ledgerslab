@@ -87,7 +87,9 @@ class World:
                  **self.risk.get(address, {}).get("trm", {})}]
 
     def screener(self, cases=None, **settings) -> Screener:
-        clients = [c("made-up-key", self.transport) for c in (Chainalysis, Arkham, TRM)]
+        clients = [Chainalysis("made-up-key", self.transport),
+                   Arkham("made-up-key", self.transport, sleep=lambda seconds: None),
+                   TRM("made-up-key", self.transport)]
         return Screener(clients, cases or Cases(), incoming=clients[1].incoming, **settings)
 
 

@@ -55,7 +55,8 @@ class Screener:
                          "exposures": [{"category": e.category, "direct": e.direct,
                                         "usd": None if e.usd is None else str(e.usd)}
                                        for e in r.exposures]} for r in reports],
-            "traces": [{"address": t.address, "chains": sorted(t.chains), "partial": t.partial,
+            "traces": [{"address": t.address, "chains": sorted(t.chains), "unpriced": t.unpriced,
+                        "cut_short": t.cut_short,
                         "origins": [[n, k, round(float(s * 100), 1)] for (n, k), s in
                                     sorted(t.origins.items(), key=lambda o: -o[1])],
                         "unexplained": {k: round(float(s * 100), 1)
@@ -91,7 +92,8 @@ def case_note(case: dict) -> str:
     out += ["", "## Source of funds (estimate)", ""]
     for t in case["traces"]:
         out.append(f"- {plain(t['address'])}, across {', '.join(t['chains'])}"
-                   + ("; some payments could not be read" if t["partial"] else ""))
+                   + (f"; payments with no known value or payer: {t['unpriced']}" if t["unpriced"] else "")
+                   + ("; only the largest payments were read" if t["cut_short"] else ""))
         out += [f"  - {share}% from {plain(name)} ({plain(kind)})" for name, kind, share in t["origins"]]
         out += [f"  - {share}% unexplained: {why}" for why, share in t["unexplained"].items()]
     if not case["traces"]:

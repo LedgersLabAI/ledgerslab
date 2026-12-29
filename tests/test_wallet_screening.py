@@ -55,7 +55,7 @@ def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
     ("chainalysis", {"risk": "Fine"}), ("chainalysis", {"risk": None}),
     ("chainalysis", {"exposures": "none"}), ("chainalysis", {"exposures": [{"value": "NaN"}]}),
     ("arkham", {"status": "UNPROCESSED"}), ("arkham", {"status": "NEW"}),
-    ("arkham", {"risk_level": 7}), ("trm", {"entities": {}}),
+    ("arkham", {"risk_level": 7}), ("chainalysis", {"cluster": {"category": ["x"]}}), ("trm", {"entities": {}}),
     ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]})])
 def test_an_unfinished_or_unreadable_answer_never_clears(world, provider, reply):
     world.risk[OUT] = {provider: reply}
@@ -141,12 +141,39 @@ def test_a_trace_always_accounts_for_all_the_money(world):
     assert t.unexplained == {"more steps than the limit": 1}
     world.down.add("api.arkm.com")
     t = trace(arkham.incoming, "ethereum", IN)
-    assert t.partial and t.unexplained == {"provider did not answer": 1}
+    assert t.failed and t.unexplained == {"provider did not answer": 1}
+
+
+def test_a_failed_trace_holds_even_a_small_withdrawal(world):
+    screener = world.screener()
+    screener.incoming = lambda *a: 1 / 0
+    assert rules(screener.screen(payout())) == {"WS-1"}
+
+
+def test_a_wallet_with_too_many_payments_holds_a_large_withdrawal(world):
+    for i in range(100):
+        world.pay("ethereum", wallet("exchange"), IN, 100 + i)
+    assert world.screener().screen(payout())["outcome"] == "clear"
+    assert rules(world.screener().screen(payout(usd="10000"))) == {"WS-6"}
+
+
+def test_transfer_lookups_keep_to_arkhams_limit(world):
+    now, waits = [100.0], []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+    arkham = Arkham("k", world.transport, clock=lambda: now[0], sleep=sleep)
+    for _ in range(3):
+        arkham.incoming("ethereum", IN)
+    assert waits == pytest.approx([1.1, 1.1])
 
 
 def test_an_unpriced_payment_is_reported_as_missing_not_ignored(world):
     world.pay("ethereum", wallet("nobody"), IN, None)
-    assert world.screener().screen(payout())["traces"][0]["partial"] is True
+    case = world.screener().screen(payout())
+    assert case["traces"][0]["unpriced"] == 1
+    assert "payments with no known value or payer: 1" in case_note(case)
 
 
 def test_providers_get_the_wallet_and_chain_only_over_fixed_hosts(world):
@@ -223,3 +250,5 @@ def test_bad_withdrawals_are_refused_before_anyone_is_asked():
         with pytest.raises(ValueError):
             replace(good, **change)
     assert wallet_key("0x" + OUT[2:].upper()) == OUT
+    assert wallet_key("BC1Q" + "A7" * 15) == "bc1q" + "a7" * 15
+    assert wallet_key("T" + "Ab" * 16) != wallet_key("T" + "ab" * 16)

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from decimal import Decimal, InvalidOperation
+from threading import Lock
 from urllib.parse import quote, urlencode
 
 from runtime.providers import Transport, no_redirect_transport
@@ -17,6 +19,7 @@ from runtime.providers import Transport, no_redirect_transport
 from .records import EVM, OK, PENDING, UNAVAILABLE, Exposure, Report, Transfer
 
 TIMEOUT = 20.0
+TRANSFER_GAP = 1.1  # seconds
 MAX_TRANSFERS = 100  # the largest payments into a wallet that a trace looks at
 
 
@@ -41,6 +44,12 @@ def level(value) -> str:
     if name not in ("none", "low", "medium", "high", "severe"):
         raise Unavailable("unreadable risk level")
     return name
+
+
+def text(value) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise Unavailable("unreadable reply")
+    return value or None
 
 
 def obj(value) -> dict:
@@ -119,8 +128,8 @@ class Chainalysis(Client):
                  for e in rows(data.get("exposures")) if money(e.get("value")) != 0]
         found += [Exposure(str(i.get("category") or "unknown"), True)
                   for i in rows(data.get("addressIdentifications"))]
-        return Report(self.name, OK, level(data.get("risk")), cluster.get("name"),
-                      cluster.get("category"), exposures=tuple(found),
+        return Report(self.name, OK, level(data.get("risk")), text(cluster.get("name")),
+                      text(cluster.get("category")), exposures=tuple(found),
                       detail=str(data.get("riskReason") or ""))
 
 
@@ -131,6 +140,10 @@ class Arkham(Client):
     chains = {"arbitrum": "arbitrum_one", "avalanche": "avalanche", "base": "base",
               "bitcoin": "bitcoin", "bsc": "bsc", "ethereum": "ethereum",
               "optimism": "optimism", "polygon": "polygon", "solana": "solana", "tron": "tron"}
+
+    def __init__(self, key, transport=no_redirect_transport, clock=time.monotonic, sleep=time.sleep):
+        super().__init__(key, transport)
+        self._clock, self._sleep, self._next, self._lock = clock, sleep, 0.0, Lock()
 
     def headers(self):
         return {"API-Key": self._key}
@@ -150,7 +163,7 @@ class Arkham(Client):
             raise Unavailable("unreadable reply")
         return Report(self.name, OK, level(risk.get("risk_level") or
                                            ("none" if risk["status"] == "NO_ACTIVITY" else None)),
-                      entity.get("name") or label.get("name"), entity.get("type"),
+                      text(entity.get("name")) or text(label.get("name")), text(entity.get("type")),
                       tuple(str(c) for c in clusters), tuple(self._exposures(risk)))
 
     @staticmethod
@@ -170,28 +183,37 @@ class Arkham(Client):
             yield Exposure("sanctions")  # scored, with nothing that says how close
 
     def incoming(self, chain: str, address: str) -> tuple[list[Transfer], bool]:
-        """The largest payments into a wallet, and whether that is all of them."""
+        """The largest payments into a wallet, and whether the list is complete."""
         if chain not in self.chains:
             raise Unavailable("chain not covered")
+        self._pace()
         data = obj(self.call("GET", "/transfers?" + urlencode(
             {"base": address, "flow": "in", "chains": self.chains[chain], "sortKey": "usd",
              "sortDir": "desc", "limit": MAX_TRANSFERS})))
         listed = rows(data.get("transfers"))
-        found, complete = [], len(listed) < MAX_TRANSFERS
+        found = []
         for row in listed:
             usd, sender = money(row.get("historicalUSD")), obj(row.get("fromAddress"))
-            if not usd or not sender.get("address"):
-                complete = False  # an unpriced or unnamed payment is missing, not zero
-                continue
             entity, label = obj(sender.get("arkhamEntity")), obj(sender.get("arkhamLabel"))
-            tx, start, on = str(row.get("transactionHash") or ""), sender["address"], chain
-            owner, kind = entity.get("name") or label.get("name"), entity.get("type")
+            tx, start, on = text(row.get("transactionHash")) or "", text(sender.get("address")), chain
+            owner, kind = text(entity.get("name")) or text(label.get("name")), text(entity.get("type"))
+            if not usd or not start:
+                found.append(Transfer(tx, chain, start or "", None))
+                continue
             if "bridge" in (kind or "").lower() and tx:
                 other = self._other_side(tx, address)
                 if other:
                     (on, start), owner, kind = other, None, None
             found.append(Transfer(tx, on, start, usd, owner, kind))
-        return found, complete
+        return found, len(listed) < MAX_TRANSFERS
+
+    def _pace(self) -> None:
+        """Arkham allows one transfer lookup a second, and refuses the rest."""
+        with self._lock:
+            wait = self._next - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+            self._next = self._clock() + TRANSFER_GAP
 
     def _other_side(self, tx: str, receiver: str) -> tuple[str, str] | None:
         names = {theirs: ours for ours, theirs in self.chains.items()}
@@ -237,7 +259,8 @@ class TRM(Client):
         for label in labels:
             worst = max(worst, level(label), key=order.index)
         first = entities[0] if entities else {}
-        return Report(self.name, OK, worst, first.get("entity"), first.get("category"),
+        return Report(self.name, OK, worst, text(first.get("entity")),
+                      text(first.get("category")),
                       exposures=tuple(found))
 
 

@@ -21,12 +21,12 @@ python -m specialists.wallet_screening
 
 | Rule | Outcome | When |
 | --- | --- | --- |
-| WS-1 | hold | A required provider has no finished answer |
+| WS-1 | hold | A required provider has no finished answer, or a trace lookup failed |
 | WS-2 | escalate | A provider reports sanctions exposure that is direct, or doesn't say that it is indirect |
 | WS-3 | hold | A provider reports only indirect sanctions exposure |
 | WS-4 | hold | A provider rates the wallet at or above the set level (`high` by default) |
 | WS-5 | escalate | The trace reaches a sanctioned source |
-| WS-6 | hold | A large withdrawal whose money mostly has no known source, or was not traced |
+| WS-6 | hold | A large withdrawal whose money mostly has no known source, was not traced, or was only partly read |
 | WS-7 | hold | Another customer shares the payout wallet, a funding wallet, a payer or an owner group |
 | WS-8 | hold | The trace reaches a mixer, darknet market, scam, hack or similar source |
 
@@ -37,7 +37,7 @@ A compliance officer sets four things in a private JSON file: `required` (which 
 ## How links and traces work
 
 - **Links.** The same payout address always counts, even at an exchange, because a deposit address there belongs to one account. An exchange's owner group, or an exchange paying two customers, doesn't count.
-- **Traces.** Each wallet's money is split across the payments into it by value, and each payer is followed back, across bridges too, until an owner is known or a limit is met. The shares always add up to 100%, and anything that could not be followed is shown as unexplained. It is an estimate, because coins mix in a wallet.
+- **Traces.** Each wallet's money is split across the payments into it by value, and each payer is followed back, across bridges too, until an owner is known or a limit is met. The shares always add up to 100%, and anything that could not be followed is shown as unexplained. It is an estimate, because coins mix in a wallet. Payments with no known value, such as spam tokens, are counted in the note but are outside the shares. Arkham allows one transfer lookup a second, so a long trace can take up to about 45 seconds.
 
 ## What each provider is used for
 

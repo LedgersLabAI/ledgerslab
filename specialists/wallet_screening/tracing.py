@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Callable
 
-from .providers import Unavailable
 from .records import Transfer, wallet_key
 
+FAILED = "provider did not answer"
 Incoming = Callable[[str, str], tuple[list[Transfer], bool]]
 
 
@@ -25,7 +25,9 @@ class Trace:
     unexplained: dict[str, Fraction] = field(default_factory=lambda: defaultdict(Fraction))
     payers: dict[str, str | None] = field(default_factory=dict)  # direct payers, with owner type
     chains: set[str] = field(default_factory=set)
-    partial: bool = False  # some wallet had payments that were not read
+    unpriced: int = 0  # payments with no known value or payer, so outside the shares
+    cut_short: bool = False  # some wallet had more payments than were read
+    failed: bool = False  # a lookup got no answer
 
     @property
     def explained(self) -> Fraction:
@@ -46,9 +48,12 @@ def trace(incoming: Incoming, chain: str, address: str, max_hops: int = 4,
             lookups += 1
             try:
                 transfers, complete = incoming(on, wallet)
-            except Unavailable:
-                transfers, complete, reason = [], False, "provider did not answer"
-            result.partial |= not complete
+            except Exception:  # any fault leaves this share unexplained, and holds the withdrawal
+                transfers, complete, reason = [], True, FAILED
+                result.failed = True
+            result.cut_short |= not complete
+            result.unpriced += sum(t.usd is None for t in transfers)
+            transfers = [t for t in transfers if t.usd is not None]
             reason = reason or (None if transfers else "no payments found")
         if reason:
             result.unexplained[reason] += share

@@ -8,6 +8,7 @@ from decimal import Decimal
 LEVELS = ("none", "low", "medium", "high", "severe")
 OK, PENDING, UNAVAILABLE = "ok", "pending", "unavailable"
 EVM = re.compile(r"0x[0-9a-fA-F]{40}")
+BECH32 = re.compile(r"(?:bc1|ltc1)[0-9a-z]+|(?:BC1|LTC1)[0-9A-Z]+")
 ADDRESS = re.compile(r"[A-Za-z0-9]{20,120}")
 CHAINS = ("arbitrum", "avalanche", "base", "bitcoin", "bsc", "ethereum", "litecoin",
           "optimism", "polygon", "solana", "tron")
@@ -18,10 +19,12 @@ SERVICES = ("exchange", "cex", "dex", "bridge", "custod", "payment", "hosted", "
 
 def wallet_key(address: str) -> str:
     """One spelling per wallet. An EVM address is the same wallet on every EVM
-    chain and in any letter case; other addresses are case-sensitive."""
+    chain and in any letter case, and a Bitcoin or Litecoin "bc1" address may be
+    written in capitals. Other addresses are case-sensitive."""
     if not isinstance(address, str) or not ADDRESS.fullmatch(address):
         raise ValueError("not a wallet address")
-    return address.lower() if EVM.fullmatch(address) else address
+    any_case = EVM.fullmatch(address) or BECH32.fullmatch(address)
+    return address.lower() if any_case else address
 
 
 def is_service(owner_type: str | None) -> bool:
@@ -87,10 +90,11 @@ class Report:
 @dataclass(frozen=True)
 class Transfer:
     """One payment into a wallet. For a bridge payout, ``sender`` and ``chain``
-    are the wallet and chain the money left on the other side."""
+    are the wallet and chain the money left on the other side. ``usd`` is None when
+    the provider has no price or no payer for it."""
     tx: str
     chain: str
     sender: str
-    usd: Decimal
+    usd: Decimal | None
     owner: str | None = None
     owner_type: str | None = None

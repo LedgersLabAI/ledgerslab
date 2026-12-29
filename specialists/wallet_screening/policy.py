@@ -92,6 +92,8 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
         if report.status == OK and LEVELS.index(report.level) >= LEVELS.index(policy.hold_level):
             add("WS-4", HOLD, f"{report.provider} rates the wallet {report.level}")
     for t in traces:
+        if t.failed:
+            add("WS-1", HOLD, "the trace could not be finished")
         if any("sanction" in f"{name} {kind}".lower() for name, kind in t.origins):
             add("WS-5", ESCALATE, "the trace reaches a sanctioned source")
         risky = sorted({name for name, kind in t.origins
@@ -105,6 +107,8 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
             if t.explained * 100 < policy.min_explained_pct:
                 add("WS-6", HOLD, f"only {float(t.explained * 100):.0f}% of the money in "
                     f"{t.address} has a known source")
+            elif t.cut_short:
+                add("WS-6", HOLD, "the trace met a wallet with too many payments to read them all")
     if links:
         people = len({link.customer for link in links})
         add("WS-7", HOLD, f"wallets are shared with {people} other customer"
