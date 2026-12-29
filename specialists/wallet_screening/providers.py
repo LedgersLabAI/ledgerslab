@@ -1,7 +1,8 @@
 """Chainalysis, Arkham and TRM, each turned into the same ``Report``.
 
 Every client has one fixed HTTPS host, never follows a redirect, and sends only
-the wallet address and chain: no customer reference, amount or case. An answer
+public chain data: the wallet, the chain and, to follow a bridge, the hash of the
+transaction. It never sends a customer reference, an amount or a case. An answer
 it can't read is ``unavailable``, never a low risk. The sources for each request
 shape, and which are still unconfirmed, are in docs/wallet-screening.md.
 """
@@ -61,22 +62,29 @@ def obj(value) -> dict:
     return value
 
 
-def rows(value) -> list[dict]:
-    if value is None:
+def rows(data: dict, field: str, optional: bool = False) -> list[dict]:
+    """A list the reply must have. Missing is not the same as empty."""
+    value = data.get(field)
+    if value is None and optional:
         return []
     if not isinstance(value, list) or not all(isinstance(r, dict) for r in value):
         raise Unavailable("unreadable reply")
     return value
 
 
+def refuse(*request):
+    """What a client has instead of a network until ``live_clients`` gives it one."""
+    raise Unavailable("live screening is off")
+
+
 class Client:
     name = host = ""
     chains: dict[str, str] = {}
 
-    def __init__(self, key: str, transport: Transport = no_redirect_transport):
+    def __init__(self, key: str, transport: Transport | None = None):
         if not key or any(c.isspace() for c in key):
             raise ValueError(f"{self.name} needs its API key")
-        self._key, self._send = key, transport
+        self._key, self._send = key, transport or refuse
 
     def headers(self) -> dict:
         raise NotImplementedError
@@ -91,14 +99,21 @@ class Client:
                                      {"Accept": "application/json",
                                       "Content-Type": "application/json", **self.headers()},
                                      data, TIMEOUT)
+        except Unavailable:
+            raise
         except Exception:  # a transport error can quote the address it was calling
             raise Unavailable("no connection") from None
         if status not in (200, 201):
             raise Unavailable(f"HTTP {int(status)}")
         try:
-            return json.loads(raw)
+            answer = json.loads(raw)
         except ValueError:
             raise Unavailable("unreadable reply") from None
+        said = json.dumps(answer, ensure_ascii=False)
+        if any(json.dumps(secret, ensure_ascii=False)[1:-1] in said
+               for secret in (self._key, *self.headers().values())):
+            raise Unavailable("the reply repeats the key")  # so it can't reach a case record
+        return answer
 
     def screen(self, chain: str, address: str) -> Report:
         if chain not in self.chains:
@@ -125,12 +140,11 @@ class Chainalysis(Client):
         cluster = obj(data.get("cluster"))
         # Every category is listed, most with no value: only real contact counts.
         found = [Exposure(str(e.get("category") or "unknown"), None, money(e.get("value")))
-                 for e in rows(data.get("exposures")) if money(e.get("value")) != 0]
+                 for e in rows(data, "exposures") if money(e.get("value")) != 0]
         found += [Exposure(str(i.get("category") or "unknown"), True)
-                  for i in rows(data.get("addressIdentifications"))]
+                  for i in rows(data, "addressIdentifications")]
         return Report(self.name, OK, level(data.get("risk")), text(cluster.get("name")),
-                      text(cluster.get("category")), exposures=tuple(found),
-                      detail=str(data.get("riskReason") or ""))
+                      text(cluster.get("category")), exposures=tuple(found))
 
 
 class Arkham(Client):
@@ -141,7 +155,7 @@ class Arkham(Client):
               "bitcoin": "bitcoin", "bsc": "bsc", "ethereum": "ethereum",
               "optimism": "optimism", "polygon": "polygon", "solana": "solana", "tron": "tron"}
 
-    def __init__(self, key, transport=no_redirect_transport, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, key, transport=None, clock=time.monotonic, sleep=time.sleep):
         super().__init__(key, transport)
         self._clock, self._sleep, self._next, self._lock = clock, sleep, 0.0, Lock()
 
@@ -169,11 +183,12 @@ class Arkham(Client):
     @staticmethod
     def _exposures(risk):
         named = False
-        for row in rows(risk.get("exposure")):
+        for row in rows(risk, "exposure", optional=risk["status"] == "NO_ACTIVITY"):
             total, direct = money(row.get("attributed_usd")), money(row.get("direct_usd"))
             if total != 0 or direct:
                 hop = row.get("nearest_hop")
-                near = True if direct or hop == 1 else None if hop is None else False
+                # Only a real count of two or more steps shows that contact is indirect.
+                near = True if direct else hop == 1 if type(hop) is int and hop >= 1 else None
                 found = Exposure(str(row.get("category") or "unknown"), near, total)
                 named |= found.sanctions
                 yield found
@@ -190,15 +205,15 @@ class Arkham(Client):
         data = obj(self.call("GET", "/transfers?" + urlencode(
             {"base": address, "flow": "in", "chains": self.chains[chain], "sortKey": "usd",
              "sortDir": "desc", "limit": MAX_TRANSFERS})))
-        listed = rows(data.get("transfers"))
+        listed = rows(data, "transfers")
         found = []
         for row in listed:
             usd, sender = money(row.get("historicalUSD")), obj(row.get("fromAddress"))
             entity, label = obj(sender.get("arkhamEntity")), obj(sender.get("arkhamLabel"))
             tx, start, on = text(row.get("transactionHash")) or "", text(sender.get("address")), chain
             owner, kind = text(entity.get("name")) or text(label.get("name")), text(entity.get("type"))
-            if not usd or not start:
-                found.append(Transfer(tx, chain, start or "", None))
+            if not usd or not start:  # a known value with no payer still counts, as unexplained
+                found.append(Transfer(tx, chain, start or "", usd or None))
                 continue
             if "bridge" in (kind or "").lower() and tx:
                 other = self._other_side(tx, address)
@@ -220,7 +235,7 @@ class Arkham(Client):
         same = (lambda a, b: a.lower() == b.lower()) if EVM.fullmatch(receiver) else str.__eq__
         by_chain = obj(self.call("GET", f"/tx/{quote(tx, safe='')}"))
         for record in by_chain.values():
-            for bridge in rows(obj(record).get("bridges")):
+            for bridge in rows(obj(record), "bridges", optional=True):
                 source, end = obj(bridge.get("source")), obj(bridge.get("destination"))
                 if (bridge.get("status") == "success" and source.get("chain") in names
                         and source.get("address") and same(str(end.get("address")), receiver)):
@@ -240,13 +255,16 @@ class TRM(Client):
                 + base64.b64encode(f"{self._key}:{self._key}".encode()).decode()}
 
     def fetch(self, chain, address):
-        answer = rows(self.call("POST", "/public/v2/screening/addresses",
-                                [{"address": address, "chain": self.chains[chain]}]))
+        answer = rows({"all": self.call("POST", "/public/v2/screening/addresses",
+                                        [{"address": address, "chain": self.chains[chain]}])}, "all")
         if len(answer) != 1:
             raise Unavailable("unreadable reply")
-        entities, found, worst = rows(answer[0].get("entities")), [], "none"
+        entities, found, worst = rows(answer[0], "entities"), [], "none"
+        for entity in entities:  # any of the wallet's owners being sanctioned is direct contact
+            owner = Exposure(text(entity.get("category")) or "unknown", True)
+            found += [owner] if owner.sanctions else []
         labels = [e.get("riskScoreLevelLabel") for e in entities]
-        for row in rows(answer[0].get("addressRiskIndicators")):
+        for row in rows(answer[0], "addressRiskIndicators"):
             total = money(row.get("totalVolumeUsd"))
             owned = row.get("riskType") == "OWNERSHIP"  # the wallet itself, whatever it moved
             if total == 0 and not owned:

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from .cases import Cases
 from .policy import Policy, decide
 from .records import UNAVAILABLE, Payout, Report, is_service, wallet_key
-from .tracing import Incoming, trace
+from .tracing import Incoming, percentages, trace
 
 
 def plain(text) -> str:
@@ -40,11 +40,18 @@ class Screener:
         wallets.add(("payout wallet", wallet_key(payout.address)))
         if not any(is_service(r.owner_type) for r in reports):
             wallets |= {("owner group", f"{r.provider}:{c}") for r in reports for c in r.clusters}
-        wallets |= {("payer", key) for t in traces for key, kind in t.payers.items()
-                    if not is_service(kind)}
+        wallets |= {("payer", key) for t in traces for key, service in t.payers.items()
+                    if not service}
         links = self.cases.links(payout.customer, {key for _, key in wallets})
         outcome, reasons = decide(self.policy, payout, reports, traces, links)
         earlier = self.cases.earlier_payouts(wallet_key(payout.address), payout.id)
+        shares = []
+        for t in traces:
+            parts = [(*who, s) for who, s in sorted(t.origins.items(), key=lambda o: (-o[1], o[0]))]
+            parts += [(None, why, s) for why, s in sorted(t.unexplained.items())]
+            shares.append([{"owner": owner, "type": kind, "share": str(s), "percent": pct}
+                           for (owner, kind, s), pct in
+                           zip(parts, percentages([p[2] for p in parts]))])
         result = {
             "payout": payout.id, "customer": payout.customer, "chain": payout.chain,
             "asset": payout.asset, "address": payout.address, "usd": str(payout.usd),
@@ -57,11 +64,7 @@ class Screener:
                                        for e in r.exposures]} for r in reports],
             "traces": [{"address": t.address, "chains": sorted(t.chains), "unpriced": t.unpriced,
                         "cut_short": t.cut_short,
-                        "origins": [[n, k, round(float(s * 100), 1)] for (n, k), s in
-                                    sorted(t.origins.items(), key=lambda o: -o[1])],
-                        "unexplained": {k: round(float(s * 100), 1)
-                                        for k, s in sorted(t.unexplained.items())}}
-                       for t in traces],
+                        "sources": found} for t, found in zip(traces, shares)],
             "links": [{"customer": link.customer, "how": link.how} for link in links],
             "earlier_payouts": earlier,
         }
@@ -94,8 +97,8 @@ def case_note(case: dict) -> str:
         out.append(f"- {plain(t['address'])}, across {', '.join(t['chains'])}"
                    + (f"; payments with no known value or payer: {t['unpriced']}" if t["unpriced"] else "")
                    + ("; only the largest payments were read" if t["cut_short"] else ""))
-        out += [f"  - {share}% from {plain(name)} ({plain(kind)})" for name, kind, share in t["origins"]]
-        out += [f"  - {share}% unexplained: {why}" for why, share in t["unexplained"].items()]
+        out += [f"  - {s['percent']}% unexplained: {s['type']}" if s["owner"] is None else
+                f"  - {s['percent']}% from {plain(s['owner'])} ({plain(s['type'])})" for s in t["sources"]]
     if not case["traces"]:
         out.append("- Not traced.")
     out += ["", "## Linked customers", ""]

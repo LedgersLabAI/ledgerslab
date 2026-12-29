@@ -20,15 +20,12 @@ PROVIDERS = ("chainalysis", "arkham", "trm")
 @dataclass(frozen=True)
 class Policy:
     """What the compliance officer may set. The sanctions rules, and holding
-    when a required provider has no answer, are not settings."""
-    required: tuple[str, ...] = PROVIDERS
+    until all three providers have answered, are not settings."""
     hold_level: str = "high"
     source_check_usd: Decimal = Decimal(10000)
     min_explained_pct: int = 70
 
     def __post_init__(self):
-        if not self.required or not set(self.required) <= set(PROVIDERS):
-            raise ValueError("required must name at least one known provider")
         if self.hold_level not in ("low", "medium", "high"):
             raise ValueError("hold_level must be low, medium or high")
         if not self.source_check_usd.is_finite() or self.source_check_usd < 0:
@@ -42,10 +39,6 @@ class Policy:
         data = json.loads(text)
         if not isinstance(data, dict) or set(data) - {f.name for f in fields(cls)}:
             raise ValueError("unknown setting in the screening policy")
-        if "required" in data:
-            if not isinstance(data["required"], list):
-                raise ValueError("required must be a list")
-            data["required"] = tuple(data["required"])
         if "source_check_usd" in data:
             try:
                 data["source_check_usd"] = Decimal(str(data["source_check_usd"]))
@@ -76,7 +69,7 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
         found.append(Reason(rule, outcome, text))
 
     answered = {r.provider: r for r in reports}
-    for name in policy.required:
+    for name in PROVIDERS:
         report = answered.get(name)
         if report is None or report.status != OK:
             add("WS-1", HOLD, f"{name} has no finished answer"

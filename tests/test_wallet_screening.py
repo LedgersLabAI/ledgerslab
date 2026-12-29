@@ -3,16 +3,18 @@ import json
 import sqlite3
 from dataclasses import replace
 from decimal import Decimal
+from fractions import Fraction
+from itertools import permutations
 
 import pytest
 
-from specialists.wallet_screening.cases import Cases
+from specialists.wallet_screening.cases import Cases, FileMark, Reviewer, StoreDamaged
 from specialists.wallet_screening.demo import World, story, wallet
 from specialists.wallet_screening.engine import Screener, case_note
 from specialists.wallet_screening.policy import Policy
 from specialists.wallet_screening.providers import CLIENTS, TRM, Arkham, Chainalysis, live_clients
-from specialists.wallet_screening.records import Payout, wallet_key
-from specialists.wallet_screening.tracing import trace
+from specialists.wallet_screening.records import Payout, Transfer, wallet_key
+from specialists.wallet_screening.tracing import percentages, trace
 
 OUT, IN = wallet("out"), wallet("in")
 
@@ -56,7 +58,9 @@ def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
     ("chainalysis", {"exposures": "none"}), ("chainalysis", {"exposures": [{"value": "NaN"}]}),
     ("arkham", {"status": "UNPROCESSED"}), ("arkham", {"status": "NEW"}),
     ("arkham", {"risk_level": 7}), ("chainalysis", {"cluster": {"category": ["x"]}}), ("trm", {"entities": {}}),
-    ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]})])
+    ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]}), ("trm", {"entities": None}),
+    ("trm", {"addressRiskIndicators": None}), ("chainalysis", {"exposures": None}),
+    ("chainalysis", {"addressIdentifications": None}), ("arkham", {"exposure": None})])
 def test_an_unfinished_or_unreadable_answer_never_clears(world, provider, reply):
     world.risk[OUT] = {provider: reply}
     case = world.screener().screen(payout())
@@ -84,6 +88,11 @@ def test_a_client_that_crashes_and_one_that_is_missing_both_hold(world):
     ("arkham", {"sanctions_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3, "exposure": [
         {"category": "sanctions", "attributed_usd": 40, "nearest_hop": 3}]}, "hold"),
+    *[("arkham", {"exposure": [{"category": "sanctions", "attributed_usd": 40, "nearest_hop": hop}]},
+       "escalate") for hop in (1, 0, -2, "3", True, 2.5, None)],
+    ("trm", {"entities": [{"entity": "A", "category": "Exchange", "riskScoreLevelLabel": "Low"},
+                          {"entity": "B", "category": "Sanctions", "riskScoreLevelLabel": "Low"}]},
+     "escalate"),
     ("trm", {"addressRiskIndicators": [{"category": "Sanctions", "riskType": "OWNERSHIP",
              "totalVolumeUsd": "0", "categoryRiskScoreLevelLabel": "Low"}]}, "escalate"),
     ("trm", {"addressRiskIndicators": [{"category": "Sanctions", "riskType": "INDIRECT",
@@ -163,7 +172,7 @@ def test_transfer_lookups_keep_to_arkhams_limit(world):
     def sleep(seconds):
         waits.append(seconds)
         now[0] += seconds
-    arkham = Arkham("k", world.transport, clock=lambda: now[0], sleep=sleep)
+    arkham = Arkham("made-up-key", world.transport, clock=lambda: now[0], sleep=sleep)
     for _ in range(3):
         arkham.incoming("ethereum", IN)
     assert waits == pytest.approx([1.1, 1.1])
@@ -202,7 +211,7 @@ def test_live_use_is_off_until_a_person_switches_it_on():
 
 
 @pytest.mark.parametrize("text", [
-    '{"required": []}', '{"required": ["other"]}', '{"required": "trm"}', '{"hold_level": "severe"}',
+    '{"required": ["trm"]}', '{"hold_level": "severe"}',
     '{"source_check_usd": "NaN"}', '{"source_check_usd": -1}', '{"min_explained_pct": 101}',
     '{"min_explained_pct": true}', '{"ignore_sanctions": true}', '[]'])
 def test_a_policy_that_is_malformed_or_loosens_a_fixed_rule_is_refused(text):
@@ -211,29 +220,61 @@ def test_a_policy_that_is_malformed_or_loosens_a_fixed_rule_is_refused(text):
 
 
 def test_a_private_policy_can_be_stricter(world):
-    policy = Policy.load('{"hold_level": "low", "source_check_usd": 50, "required": ["trm"]}')
+    policy = Policy.load('{"hold_level": "low", "source_check_usd": 50}')
     assert rules(world.screener(policy=policy).screen(payout())) == {"WS-4"}
 
 
-def test_only_a_named_person_closes_a_case_and_entries_never_change(world, tmp_path):
-    cases = Cases(str(tmp_path / "cases.db"))
+REVIEWERS = {"proof-1": Reviewer("r1", "Reviewer One")}
+
+
+def test_only_a_signed_in_reviewer_closes_a_case(world):
+    cases = Cases(sign_in=REVIEWERS.get)
     with pytest.raises(ValueError):
-        cases.add_decision("W-1", "Reviewer One", "release", "Checked")
+        cases.add_decision("W-1", "proof-1", "release", "Checked")  # nothing screened yet
     world.screener(cases).screen(payout())
-    for person, decision, note in (("", "release", "x"), ("R", "pay", "x"), ("R", "release", " ")):
+    for proof in ("", "Reviewer One", "r1", None):
+        with pytest.raises(PermissionError):
+            cases.add_decision("W-1", proof, "release", "Checked")
+    for decision, note in (("pay", "x"), ("release", " ")):
         with pytest.raises(ValueError):
-            cases.add_decision("W-1", person, decision, note)
-    cases.add_decision("W-1", "Reviewer One", "refuse", "Source not shown")
-    assert [kind for kind, _, _ in cases.history("W-1")] == ["screening", "decision"]
-    db = sqlite3.connect(tmp_path / "cases.db")
+            cases.add_decision("W-1", "proof-1", decision, note)
+    cases.add_decision("W-1", "proof-1", "refuse", "Source not shown")
+    kind, _, body = cases.history("W-1")[-1]
+    assert kind == "decision" and (body["person_id"], body["person"]) == ("r1", "Reviewer One")
+    closed = world.screener().cases  # no sign-in set up: nobody can decide
+    with pytest.raises(PermissionError):
+        closed.add_decision("W-1", "proof-1", "release", "Checked")
+
+
+def test_a_changed_or_missing_entry_is_found_the_newest_included(world, tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    cases = Cases(path, mark, REVIEWERS.get)
+    world.screener(cases).screen(payout())
+    cases.add_decision("W-1", "proof-1", "refuse", "Source not shown")
+    assert Cases(path, mark).intact()
+    db = sqlite3.connect(path)
     for sql in ("UPDATE entries SET body = '{}'", "DELETE FROM entries"):
         with pytest.raises(sqlite3.IntegrityError):
             db.execute(sql)
-    assert cases.intact()
+    db.execute("DROP TRIGGER entries_no_delete")
+    db.execute("DELETE FROM entries WHERE seq = 2")
+    db.commit()
+    assert not cases.intact()
+    with pytest.raises(StoreDamaged):  # and the store won't carry on as if nothing was lost
+        world.screener(cases).screen(payout("2"))
+    assert not Cases(path).intact()  # nor without its mark
+
+
+def test_an_edited_entry_is_found(world, tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    screener = world.screener(Cases(path, mark))
+    screener.screen(payout())
+    screener.screen(payout("2"))
+    db = sqlite3.connect(path)
     db.execute("DROP TRIGGER entries_no_update")
     db.execute("UPDATE entries SET body = '{}' WHERE seq = 1")
     db.commit()
-    assert not Cases(str(tmp_path / "cases.db")).intact()
+    assert not Cases(path, mark).intact()
 
 
 def test_a_name_from_a_provider_cannot_write_its_own_line_in_the_note(world):
@@ -252,3 +293,54 @@ def test_bad_withdrawals_are_refused_before_anyone_is_asked():
     assert wallet_key("0x" + OUT[2:].upper()) == OUT
     assert wallet_key("BC1Q" + "A7" * 15) == "bc1q" + "a7" * 15
     assert wallet_key("T" + "Ab" * 16) != wallet_key("T" + "ab" * 16)
+
+
+def test_a_known_payment_with_no_payer_stays_in_the_total(world):
+    rows = world.paid[("ethereum", IN)]
+    rows.append({"transactionHash": "t", "chain": "ethereum", "historicalUSD": 15000, "from": None})
+    case = world.screener().screen(payout(usd="10000"))
+    assert case["traces"][0]["sources"][-1] == {
+        "owner": None, "type": "payer not known", "share": "3/4", "percent": 75.0}
+    assert rules(case) == {"WS-6"}
+
+
+def test_the_order_of_payments_never_changes_the_result(world):
+    kinds = [("Example Exchange", "cex"), (None, None), ("Example Exchange", "cex")]
+    outcomes = set()
+    for order in permutations(range(3)):
+        screener = world.screener()
+        screener.incoming = lambda chain, address: ([Transfer(
+            str(i), "ethereum", wallet("payer"), Decimal(10), *kinds[i]) for i in order], True)
+        screener.screen(payout())
+        case = screener.screen(payout("2", "b", out=wallet("out 2"), funding=(wallet("in 2"),)))
+        outcomes.add(json.dumps([case["outcome"], case["links"], case["traces"]]))
+    assert len(outcomes) == 1 and '"payer"' in outcomes.pop()
+
+
+def test_the_shares_in_the_record_and_the_note_total_100(world):
+    for parts in (3, 6, 7, 11, 1500):
+        assert round(sum(percentages([Fraction(1, parts)] * parts)), 6) == 100
+    for name in ("one", "two"):
+        world.own(wallet(name), f"Example {name}", "cex")
+        world.pay("ethereum", wallet(name), IN, 5000)
+    sources = world.screener().screen(payout())["traces"][0]["sources"]
+    assert sum(Fraction(s["share"]) for s in sources) == 1
+    assert sorted(s["percent"] for s in sources) == [33.3, 33.3, 33.4]
+
+
+@pytest.mark.parametrize("provider, reply", [
+    ("chainalysis", {"cluster": {"name": "made-up-key", "category": "exchange"}}),
+    ("chainalysis", {"riskReason": "token made-up-key"}),
+    ("trm", {"note": "Basic bWFkZS11cC1rZXk6bWFkZS11cC1rZXk="})])
+def test_a_reply_that_repeats_the_key_never_reaches_the_record(world, provider, reply):
+    world.risk[OUT] = {provider: reply}
+    case = world.screener().screen(payout())
+    assert rules(case) == {"WS-1"}
+    assert "made-up-key" not in json.dumps(case) and "bWFkZS11" not in json.dumps(case)
+
+
+@pytest.mark.parametrize("client", [Chainalysis, Arkham, TRM])
+def test_a_client_made_directly_has_no_network(client, monkeypatch):
+    monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **k: pytest.fail("network"))
+    report = client("made-up-key").screen("ethereum", OUT)
+    assert (report.status, report.detail) == ("unavailable", "live screening is off")

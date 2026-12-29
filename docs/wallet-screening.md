@@ -14,14 +14,14 @@ python -m specialists.wallet_screening
 
 - Rules decide, not a model. The same facts always give the same outcome, and the note is filled in from the record.
 - It gives one of three outcomes: `clear` (no rule was met), `hold` (a person must look) or `escalate` (sanctions: the compliance officer must look). `clear` is not an approval.
-- It has no way to pay, release or approve anything. A named person's decision can be recorded, and recording it tells no payment system anything.
-- If a required provider is down, slow, unsure or unreadable, the withdrawal is held.
+- It has no way to pay, release or approve anything. Only a reviewer whom the host has signed in can record a decision, and recording it tells no payment system anything.
+- If any provider is down, slow, unsure or unreadable, the withdrawal is held.
 
 ## The rules
 
 | Rule | Outcome | When |
 | --- | --- | --- |
-| WS-1 | hold | A required provider has no finished answer, or a trace lookup failed |
+| WS-1 | hold | Any of the three providers has no finished answer, or a trace lookup failed |
 | WS-2 | escalate | A provider reports sanctions exposure that is direct, or doesn't say that it is indirect |
 | WS-3 | hold | A provider reports only indirect sanctions exposure |
 | WS-4 | hold | A provider rates the wallet at or above the set level (`high` by default) |
@@ -32,7 +32,7 @@ python -m specialists.wallet_screening
 
 One provider is enough to stop a withdrawal, and no provider can overrule another.
 
-A compliance officer sets four things in a private JSON file: `required` (which providers must answer), `hold_level`, `source_check_usd` and `min_explained_pct`. The defaults in the code are placeholders, not advice. Real values never go in this repository, because they would show people how to stay under them. The sanctions rules, and holding when a required provider has no answer, can't be switched off.
+A compliance officer sets three things in a private JSON file: `hold_level`, `source_check_usd` and `min_explained_pct`. The defaults in the code are placeholders, not advice. Real values never go in this repository, because they would show people how to stay under them. The sanctions rules, and holding until all three providers have answered, can't be switched off.
 
 ## How links and traces work
 
@@ -55,8 +55,11 @@ The bot doesn't register withdrawals with Chainalysis KYT. A payment system that
 
 - Keys are read from the host's secret settings: `WALLET_SCREENING_CHAINALYSIS_KEY`, `WALLET_SCREENING_ARKHAM_KEY` and `WALLET_SCREENING_TRM_KEY`. A person enters them on the host. They never go in chat, an issue or a repository.
 - `WALLET_SCREENING_LIVE=on` switches real calls on.
-- Providers get the wallet address and chain. They never get the customer reference, the amount or the case.
+- Providers get public chain data only: the wallet address, the chain and, for Arkham, the hash of a bridge transaction, because that is the only way to look up its other side. They never get the customer reference, the amount or the case.
+- A reply that repeats the key is thrown away, so the key can't reach a case record.
 - Chainalysis [reported](https://www.chainalysis.com/blog/security-incident-october-30/) in November 2026 that live tokens and password hashes for all its users had been exposed. It requires new API keys and an approved list of IP addresses, so use a key made after that and a host with a fixed outgoing address.
+- The case store keeps the newest entry's hash in a separate mark (`FileMark`). Put that file where nobody who can change the database can change it. If the two disagree, the store stops until a person has looked. A crash at the wrong moment can also cause that.
+- Reviewers are identified by the host's own sign-in, passed to the store as `sign_in`. Without it, nobody can close a case.
 - Case records hold customers' data. Run the bot and its database in the operator's own private environment, one per client.
 
 ## Not built yet

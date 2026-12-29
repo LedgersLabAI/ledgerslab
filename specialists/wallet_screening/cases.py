@@ -1,15 +1,19 @@
 """The case store: every screening and every person's decision, never changed.
 
 Each entry holds the hash of the one before it, so an edit or a gap shows. The
-bot writes screenings. Only a named person's decision closes a case.
+newest hash is also kept outside the database, so losing the newest entries
+shows too. The bot writes screenings. Only a signed-in reviewer closes a case.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from contextlib import closing
+from dataclasses import dataclass
+from typing import Callable
 
 from .policy import Link
 
@@ -33,9 +37,63 @@ def _hash(previous: str, payout: str, kind: str, at: float, body: str) -> str:
     return hashlib.sha256(json.dumps([previous, payout, kind, at, body]).encode()).hexdigest()
 
 
+class StoreDamaged(RuntimeError):
+    """The database and its outside mark disagree. A person must look before it is used again."""
+
+
+@dataclass(frozen=True)
+class Reviewer:
+    """A person the host has signed in and allows to decide cases."""
+    id: str
+    name: str
+
+
+# Turns the host's own proof of sign-in into the reviewer, or None if it isn't one.
+SignIn = Callable[[object], Reviewer | None]
+
+
+class Mark:
+    """The newest entry's number and hash, kept apart from the database."""
+
+    def __init__(self):
+        self._value = (0, "")
+
+    def load(self) -> tuple[int, str]:
+        return self._value
+
+    def save(self, seq: int, digest: str) -> None:
+        self._value = (seq, digest)
+
+
+class FileMark(Mark):
+    """A mark in a file. Keep it somewhere that whoever can change the database can't change."""
+
+    def __init__(self, path: str):
+        self._path = path
+
+    def load(self):
+        try:
+            with open(self._path, encoding="utf-8") as file:
+                seq, digest = json.load(file)
+        except FileNotFoundError:
+            return 0, ""
+        except ValueError:
+            raise StoreDamaged("the mark can't be read") from None
+        return seq, digest
+
+    def save(self, seq, digest):
+        with open(self._path + ".new", "w", encoding="utf-8") as file:
+            json.dump([seq, digest], file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(self._path + ".new", self._path)
+
+
 class Cases:
-    def __init__(self, path: str = ":memory:", clock=time.time):
+    def __init__(self, path: str = ":memory:", mark: Mark | None = None,
+                 sign_in: SignIn = lambda proof: None, clock=time.time):
         self._db, self._clock = sqlite3.connect(path, isolation_level=None), clock
+        self._mark, self._sign_in = mark or Mark(), sign_in
         self._db.executescript(SCHEMA)
 
     def _append(self, payout: str, kind: str, body: dict, wallets=()) -> None:
@@ -43,13 +101,16 @@ class Cases:
         with closing(self._db.cursor()) as cur:
             cur.execute("BEGIN IMMEDIATE")
             try:
-                last = cur.execute("SELECT hash FROM entries ORDER BY seq DESC LIMIT 1").fetchone()
-                previous = last[0] if last else ""
-                cur.execute("INSERT INTO entries (payout, kind, at, body, previous, hash) "
-                            "VALUES (?,?,?,?,?,?)",
-                            (payout, kind, at, text, previous,
-                             _hash(previous, payout, kind, at, text)))
+                last = cur.execute("SELECT seq, hash FROM entries ORDER BY seq DESC LIMIT 1").fetchone()
+                seq, previous = last or (0, "")
+                if self._mark.load() != (seq, previous):
+                    raise StoreDamaged("the newest case entries don't match the mark")
+                digest = _hash(previous, payout, kind, at, text)
+                cur.execute("INSERT INTO entries VALUES (?,?,?,?,?,?,?)",
+                            (seq + 1, payout, kind, at, text, previous, digest))
                 cur.executemany("INSERT OR IGNORE INTO wallets VALUES (?,?,?,?)", wallets)
+                # Before the commit: a crash between the two stops the store, and never hides a loss.
+                self._mark.save(seq + 1, digest)
                 cur.execute("COMMIT")
             except BaseException:
                 cur.execute("ROLLBACK")
@@ -58,13 +119,19 @@ class Cases:
     def add_screening(self, payout: str, body: dict, wallets) -> None:
         self._append(payout, "screening", body, wallets)
 
-    def add_decision(self, payout: str, person: str, decision: str, note: str) -> None:
-        """Record what a person decided. This tells no payment system anything."""
-        if decision not in DECISIONS or not person.strip() or not note.strip():
-            raise ValueError("a decision needs a person, a known decision and a note")
+    def add_decision(self, payout: str, proof: object, decision: str, note: str) -> None:
+        """Record what a signed-in reviewer decided. This tells no payment system anything.
+
+        ``proof`` is whatever the host's sign-in accepts. The name in the record
+        comes from that sign-in, never from the caller."""
+        person = self._sign_in(proof)
+        if not isinstance(person, Reviewer) or not person.id.strip() or not person.name.strip():
+            raise PermissionError("only a signed-in reviewer can decide a case")
+        if decision not in DECISIONS or not note.strip():
+            raise ValueError("a decision needs a known outcome and a note")
         if not any(kind == "screening" for kind, _, _ in self.history(payout)):
             raise ValueError("no screening to decide on")
-        self._append(payout, "decision", {"person": person.strip(), "decision": decision,
+        self._append(payout, "decision", {"person": person.name, "person_id": person.id, "decision": decision,
                                           "note": note.strip()})
 
     def history(self, payout: str) -> list[tuple[str, float, dict]]:
@@ -87,6 +154,7 @@ class Cases:
             "AND payout != ? ORDER BY payout", (key, payout))]
 
     def intact(self) -> bool:
+        """True when no entry was changed and none is missing, the newest included."""
         previous, expected = "", 1
         for seq, payout, kind, at, body, before, digest in self._db.execute(
                 "SELECT seq, payout, kind, at, body, previous, hash FROM entries ORDER BY seq"):
@@ -94,4 +162,4 @@ class Cases:
                     or digest != _hash(previous, payout, kind, at, body)):
                 return False
             previous, expected = digest, seq + 1
-        return True
+        return self._mark.load() == (expected - 1, previous)

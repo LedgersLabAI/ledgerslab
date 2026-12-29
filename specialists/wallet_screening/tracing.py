@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Callable
 
-from .records import Transfer, wallet_key
+from .records import Transfer, is_service, wallet_key
 
 FAILED = "provider did not answer"
 Incoming = Callable[[str, str], tuple[list[Transfer], bool]]
@@ -23,7 +23,8 @@ class Trace:
     address: str
     origins: dict[tuple[str, str], Fraction] = field(default_factory=lambda: defaultdict(Fraction))
     unexplained: dict[str, Fraction] = field(default_factory=lambda: defaultdict(Fraction))
-    payers: dict[str, str | None] = field(default_factory=dict)  # direct payers, with owner type
+    # Direct payers, and whether every payment from each came from a known service.
+    payers: dict[str, bool] = field(default_factory=dict)
     chains: set[str] = field(default_factory=set)
     unpriced: int = 0  # payments with no known value or payer, so outside the shares
     cut_short: bool = False  # some wallet had more payments than were read
@@ -34,12 +35,21 @@ class Trace:
         return sum(self.origins.values(), Fraction())
 
 
+def percentages(shares: list[Fraction]) -> list[float]:
+    """Shares of one as percentages to one decimal place that still total 100."""
+    tenths = [int(s * 1000) for s in shares]
+    by_loss = sorted(range(len(shares)), key=lambda i: (tenths[i] - shares[i] * 1000, i))
+    for i in by_loss[:1000 - sum(tenths)]:
+        tenths[i] += 1
+    return [t / 10 for t in tenths]
+
+
 def trace(incoming: Incoming, chain: str, address: str, max_hops: int = 4,
           max_lookups: int = 40, min_share: Fraction = Fraction(1, 100)) -> Trace:
     result, lookups = Trace(address, chains={chain}), 0
     queue = [(chain, address, Fraction(1), 0, frozenset({wallet_key(address)}))]
     while queue:
-        queue.sort(key=lambda step: -step[2])  # the largest share first, before a limit is met
+        queue.sort(key=lambda step: (-step[2], step[0], step[1]))  # the largest first, in any order given
         on, wallet, share, hops, path = queue.pop(0)
         reason = ("more steps than the limit" if hops >= max_hops else
                   "too small to follow" if share < min_share else
@@ -64,10 +74,10 @@ def trace(incoming: Incoming, chain: str, address: str, max_hops: int = 4,
             try:
                 payer = wallet_key(t.sender)
             except ValueError:
-                result.unexplained["unreadable payer"] += part
+                result.unexplained["payer not known"] += part
                 continue
             if hops == 0:
-                result.payers[payer] = t.owner_type
+                result.payers[payer] = result.payers.get(payer, True) and is_service(t.owner_type)
             if t.owner:
                 result.origins[(t.owner, t.owner_type or "unknown type")] += part
             elif payer in path:
