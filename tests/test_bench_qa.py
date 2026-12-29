@@ -1,5 +1,6 @@
 """The review cases judged by Quadrahelm QA's own reviewer. No paid call."""
 import json
+import os
 import subprocess
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from runtime import bench, qa
 from runtime.__main__ import main
 from runtime.budget import BudgetRefused
-from runtime.providers import Completion
+from runtime.providers import Completion, ProviderError
 
 PASS = json.dumps({"verdict": "pass", "summary": "fine", "findings": [], "previous": [], "criteria": []})
 MAJOR = json.dumps({"verdict": "pass", "summary": "one bug", "previous": [], "criteria": [],
@@ -80,7 +81,27 @@ def test_a_rejection_counts_as_a_catch_only_once_a_person_confirms_it(cases, tmp
 
 def test_an_unreadable_reply_is_no_verdict_and_never_counts_as_right(cases):
     m = bench.run_qa_suite(cases, [Model("no idea")])["review_models"]["openai/fake"]
-    assert m["no_verdict"] == m["unreadable"] == 6 and m["verdict_matches"] == 0 and m["catch_rate"] == 0
+    assert m["no_verdict"] == m["unreadable"] == 6 and m["verdict_matches"] == m["scored"] == 0
+    assert m["catch_rate"] is m["false_reject_rate"] is m["verdict_match_rate"] is None
+
+
+def test_a_provider_failure_is_counted_but_never_scored(cases):
+    report = bench.run_qa_suite(cases, [Model(ProviderError("down"))])
+    m = report["review_models"]["openai/fake"]
+    assert (report["planned"], report["completed"], m["no_verdict"], m["scored"]) == (6, 0, 6, 0)
+    assert m["catch_rate"] is m["false_reject_rate"] is m["defect_reject_rate"] is None
+    answers = iter([ProviderError("down")] + [PASS] * 11)
+    report = bench.run_qa_suite(cases, [Model(lambda _: next(answers))], repeats=2)
+    m = report["review_models"]["openai/fake"]
+    assert (report["completed"], m["cases"], m["scored"], m["defects"] + m["clean"]) == (11, 12, 11, 11)
+    assert len(report["review_results"]) == 12 and m["false_reject_rate"] == 0
+
+
+def test_each_review_is_saved_before_the_next_is_paid_for(cases):
+    seen = []
+    model = Model(PASS)
+    bench.run_qa_suite(cases, [model], save=lambda r: seen.append((len(model.seen), len(r["review_results"]))))
+    assert seen == [(n, n) for n in range(1, 7)]
 
 
 def test_a_review_the_cap_refused_is_never_scored(cases):
@@ -113,6 +134,20 @@ def test_a_paid_run_without_a_results_file_is_refused_before_any_call(monkeypatc
     assert main(["bench", "run", "--suite", "qa", "--paid", "--max-usd", "1",
                  "--out", str(tmp_path / "missing" / "qa.json")]) == 2
     assert "cannot write" in capsys.readouterr().out
+    assert main(["bench", "run", "--suite", "qa", "--paid", "--max-usd", "1", "--out", os.devnull]) == 2
+    assert "cannot write" in capsys.readouterr().out
+
+
+def test_the_command_leaves_a_report_a_person_can_judge(cases, monkeypatch, tmp_path, capsys):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "pilot_providers", lambda *a, **k: [Model(MAJOR)])
+    out = tmp_path / "qa.json"
+    assert main(["--state", str(tmp_path / "s.db"), "bench", "run", "--suite", "qa", "--paid",
+                 "--max-usd", "1", "--out", str(out)]) == 0
+    assert json.loads(capsys.readouterr().out)["completed"] == 6
+    report = json.loads(out.read_text())
+    assert len(report["review_results"]) == 6 and all(r["findings"] for r in report["review_results"])
+    assert sorted(p.name for p in tmp_path.glob("qa.json*")) == ["qa.json"]
 
 
 def test_the_command_needs_paid_and_a_sane_repeat_count(capsys):

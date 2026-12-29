@@ -1505,6 +1505,13 @@ def cmd_economics(args) -> int:
     return 0
 
 
+def _replace_file(path: Path, text: str) -> None:
+    """Write a file whole or not at all: a write cut short keeps the last version."""
+    part = path.with_name(path.name + ".part")
+    part.write_text(text)
+    os.replace(part, path)
+
+
 def cmd_bench(args) -> int:
     """The benchmark set (docs/benchmarks.md): run it, compare two runs or verify it."""
     from . import bench
@@ -1560,8 +1567,10 @@ def cmd_bench(args) -> int:
         _emit({"error": "--suite qa needs --out: a person judges its findings, and only that file has them"})
         return 2
     if args.out:
-        try:
-            Path(args.out).open("a").close()     # before anything is paid for
+        try:                                     # before anything is paid for
+            if Path(args.out).exists() and not Path(args.out).is_file():
+                raise OSError("not a regular file")
+            _replace_file(Path(args.out), "")
         except OSError as exc:
             _emit({"error": f"cannot write --out: {type(exc).__name__}"})
             return 2
@@ -1586,12 +1595,13 @@ def cmd_bench(args) -> int:
         return 2
     if args.suite == "qa":
         rules = (Path(__file__).resolve().parent.parent / "AGENTS.md").read_text()[:12_000]
-        report = bench.run_qa_suite(reviews, providers, args.repeats, rules)
+        report = bench.run_qa_suite(reviews, providers, args.repeats, rules, save=lambda so_far:
+                                    _replace_file(Path(args.out), json.dumps(so_far, indent=2, sort_keys=True)))
     else:
         report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
                                  reviews=reviews)
     if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True))
+        _replace_file(Path(args.out), json.dumps(report, indent=2, sort_keys=True))
     if args.suite == "qa":
         _emit({**{k: report[k] for k in ("planned", "completed", "review_models", "stopped")},
                "out": args.out})

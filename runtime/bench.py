@@ -540,32 +540,48 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
             "findings": result.findings if result is not None else []}
 
 
-def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "") -> dict:
+def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "",
+                 save=lambda report: None) -> dict:
     """Every case, by every model, ``repeats`` times: how often QA rejects a
-    faulty change, and how often it rejects a clean one. A review the spending
-    cap refused was never given, so it is not scored."""
+    faulty change, and how often it rejects a clean one. ``save`` gets the report
+    so far after each review, so a run that is cut off keeps what it paid for."""
     bases = {t.id: t for t in frozen_tasks("public")}
-    results, refused = [], None
+    plan = [(c, p) for _ in range(repeats) for c in cases for p in providers]
+    results = []
+
+    def report(refused=None) -> dict:
+        return {"format": QA_FORMAT, "reviews": [c.id for c in cases], "repeats": repeats,
+                "planned": len(plan), "completed": sum(r["verdict"] is not None for r in results),
+                "review_results": results, "review_models": summarise_qa(results), "refused": refused,
+                "stopped": "the benchmark's spending cap was reached" if refused else None}
     # Whole rounds, so a cap leaves every case about equally covered.
-    for case, provider in [(c, p) for _ in range(repeats) for c in cases for p in providers]:
+    for case, provider in plan:
         row = qa_one(case, bases[case.task], provider, rules)
-        if row["failure"] == "BudgetRefused":
-            refused = row
-            break
+        if row["failure"] == "BudgetRefused":       # never given, so never scored
+            return report(row)
         results.append(row)
-    return {"format": QA_FORMAT, "reviews": [c.id for c in cases], "repeats": repeats,
-            "planned": len(cases) * len(providers) * repeats, "completed": len(results),
-            "review_results": results, "review_models": summarise_qa(results), "refused": refused,
-            "stopped": "the benchmark's spending cap was reached" if refused else None}
+        save(report())
+    return report()
 
 
 def summarise_qa(results: list[dict]) -> dict:
-    """Per model, what the verdicts show, apart from what a person confirmed. The
-    catch rate stays unknown until every rejection of a faulty change is judged."""
-    models = summarise_reviews([{**r, "correct": r["verdict_matches"]} for r in results])
+    """Per model, what the verdicts show, apart from what a person confirmed. A
+    review with no verdict (a provider failure, an unreadable reply) counts in
+    ``no_verdict`` and the cost, never in a rate. The catch rate stays unknown
+    until every rejection of a faulty change is judged."""
+    rows = [{**r, "correct": r["verdict_matches"]} for r in results]
+    models = summarise_reviews(rows)
+    scored = summarise_reviews([r for r in rows if r["verdict"] is not None])
     for name, m in models.items():
-        m["verdict_matches"], m["verdict_match_rate"] = m.pop("correct"), m.pop("accuracy")
-        m["defects_rejected"], m["defect_reject_rate"] = m.pop("caught"), m.pop("catch_rate")
+        s = scored.get(name, {})
+        m["scored"] = s.get("cases", 0)
+        for key in ("defects", "clean", "false_rejects"):
+            m[key] = s.get(key, 0)
+        m["false_reject_rate"] = s.get("false_reject_rate")
+        for old, new in (("correct", "verdict_matches"), ("caught", "defects_rejected"),
+                         ("accuracy", "verdict_match_rate"), ("catch_rate", "defect_reject_rate")):
+            del m[old]
+            m[new] = s.get(old, 0 if old in ("correct", "caught") else None)
         judged = [r["defect_found"] for r in results if str(r["model"]) == name
                   and r["expect"] == r["verdict"] == "reject"]
         m["caught"], m["unjudged"] = judged.count(True), judged.count(None)

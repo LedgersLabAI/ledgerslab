@@ -100,7 +100,9 @@ how many clean changes it rejects. A rejection alone doesn't show that QA saw
 the planted defect, so the catch rate is unknown until a person has judged it:
 in the results file, compare each row's `findings` with `planted`, set
 `defect_found` to `true` or `false` wherever it is `null`, then run `bench judge`.
-A paid run therefore needs `--out`. A review refused by the spending cap is not scored; `completed` and `planned`
+A paid run therefore needs `--out`, a regular file, saved after every review.
+A review that gives no verdict (a provider failure or an unreadable reply) counts
+in `no_verdict` and the cost, not in the rates. A review refused by the spending cap is not scored; `completed` and `planned`
 show how much ran. `bench compare` doesn't read these reports.
 `--repeats 3` reviews each case three times. It covers the first review of a small change: not QA's fixes,
 its mutation check or large pull requests, and it goes through OpenRouter, not
