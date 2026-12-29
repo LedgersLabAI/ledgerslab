@@ -7,6 +7,7 @@ inject a fake ``Transport`` so no network or paid call is made.
 from __future__ import annotations
 
 import base64
+import contextvars
 import http.client
 import json
 import threading
@@ -38,6 +39,7 @@ Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
 # This limits the whole exchange: connecting, headers and body, whether it
 # succeeds or fails. It is not retried: the model may have been billed.
 MAX_REPLY_S = 600.0
+_CALL_ENDS: contextvars.ContextVar = contextvars.ContextVar("call_ends", default=None)   # one call, retries included
 
 
 class _Limit:
@@ -73,10 +75,11 @@ class _Limit:
 
 
 def _exchange(method, url, headers, body, timeout, *handlers):
-    """One request and its whole reply within ``MAX_REPLY_S``. It runs beside the
+    """One request and its whole reply within ``MAX_REPLY_S``, or what its call has left. It runs beside the
     caller, who stops waiting at the limit whatever it is doing: looking up the
     address and the TLS handshake have no socket yet that could be shut down."""
     limit, ctx, done = _Limit(), ssl.create_default_context(), {}
+    ends = min(time.monotonic() + MAX_REPLY_S, _CALL_ENDS.get() or math.inf)
 
     class Http(urllib.request.HTTPHandler):
         def http_open(self, req):
@@ -98,10 +101,11 @@ def _exchange(method, url, headers, body, timeout, *handlers):
                     done["reply"] = exc.code, exc.read()
         except BaseException as exc:  # noqa: BLE001  raised again in the caller
             done["error"] = exc
+        done["at"] = time.monotonic()
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    worker.join(MAX_REPLY_S)
-    if worker.is_alive():
+    worker.join(max(ends - time.monotonic(), 0))
+    if worker.is_alive() or done["at"] > ends:       # late is late, even if it finished just now
         limit.end()
         raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
     if "error" in done:
@@ -233,9 +237,15 @@ class Provider:
         if urlsplit(url).netloc != self.host:
             raise ProviderError("refusing to send credentials to an unexpected host")
         data = self._encode(json.dumps(payload).encode())
+        ends = time.monotonic() + MAX_REPLY_S        # the whole call: every attempt and the waits between
         for delay in (*RETRY_DELAYS, None):
+            pause = delay and delay + random.uniform(0, delay / 4)   # jitter: do not retry in step
             try:
-                status, body = self.transport("POST", url, headers, data, self.timeout)
+                token = _CALL_ENDS.set(ends)
+                try:
+                    status, body = self.transport("POST", url, headers, data, self.timeout)
+                finally:
+                    _CALL_ENDS.reset(token)
             except TimeoutError as exc:
                 raise ReplyTimeout(f"{self.name}: {str(exc)[:80] or 'the reply timed out'}") from None
             except urllib.error.URLError as exc:
@@ -249,11 +259,11 @@ class Provider:
                     error.possibly_billed = not unsent
                     raise error from None
                 status, body = 0, b""
-            if status not in RETRYABLE and status != 0 or delay is None:
+            if status not in RETRYABLE and status != 0 or delay is None or time.monotonic() + pause >= ends:
                 break
             self.retries += 1
             log.warning("%s HTTP %s; retrying in %.0f s", self.name, status or "unreachable", delay)
-            self.sleep(delay + random.uniform(0, delay / 4))   # jitter: do not retry in step
+            self.sleep(pause)
         if status == 0:
             raise ProviderError(f"{self.name} unreachable")
         if status >= 300:  # includes a redirect that was not followed
