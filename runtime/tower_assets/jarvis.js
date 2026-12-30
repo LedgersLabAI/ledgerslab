@@ -357,7 +357,7 @@
   const TAB_GROUPS = [
     [["needs-you", "Needs you"], ["command", "Conversation"]],
     [["deploy", "Live map"], ["map", "Agent map"]],
-    [["tasks", "Tasks"], ["prs", "Pull requests"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
+    [["tasks", "Tasks"], ["prs", "Pull requests"], ["qa", "QA reviews"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
     [["projects", "Projects"], ["missions", "Missions"]],
     [["ledger", "Spend"], ["performance", "Performance"]],
     [["learning", "Learning"], ["memory", "Collective memory"]],
@@ -416,6 +416,7 @@
     return false;
   }
 
+  // ``base`` is the page the chips are on; the chosen filter is always the ``f`` parameter.
   function filterChips(base, filters, active, counts, extra = {}) {
     return h("div", {class: "chips", role: "navigation", "aria-label": "Filters"},
       Object.entries(filters).map(([key, [label]]) =>
@@ -1140,6 +1141,69 @@
         if (!list.length) tbody.append(h("tr", {}, h("td", {colspan: "5", class: "muted", text: "No pull requests match."})));
       }
       return {update: draw};
+    },
+  };
+
+  // ---- QA reviews (runtime/qa_board.py): read from GitHub on opening, never stored
+  const QA_STATE = {passed: ["Passed", "good"], changes: ["Changes needed", "bad"], advisory: ["Passed, you confirm", "warn"],
+    person: ["You decide", "warn"], reviewing: ["Reviewing now", "live"], unfinished: ["Didn’t finish", "warn"],
+    outdated: ["New version, not reviewed", "warn"], not_reviewed: ["Not reviewed", ""], unknown: ["Couldn’t read", "warn"]};
+  const QA_FILTERS = {
+    all: ["All open", () => true],
+    changes: ["Changes needed", (p) => p.state === "changes"],
+    passed: ["Passed", (p) => p.state === "passed" || p.state === "advisory"],
+    waiting: ["No verdict on this version", (p) => !["changes", "passed", "advisory"].includes(p.state)],
+  };
+  PAGES.qa = {
+    title: "Work", nav: "tasks", sub: "What independent QA found on each open pull request",
+    mount(root, r) {
+      const f = QA_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
+      let q = (r.q.get("q") || "").toLowerCase(), data = null, gone = false;
+      const head = h("div", {class: "toolbar"}), say = h("p", {class: "muted", role: "status"}), count = h("div", {class: "count-line"}), tbody = h("tbody");
+      const again = h("button", {type: "button", class: "btn", text: "Refresh", on: {click: () => load()}});
+      root.append(h("p", {class: "lede", text: "Read from QA’s comments on GitHub. This page starts no review. Code and findings stay on GitHub: open a pull request to read them."}), head,
+        h("div", {class: "toolbar"}, searchBox("Search by number or title…", q, (v) => { q = v; draw(); }), again), say, count,
+        h("div", {class: "glass table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Pull request", "QA result", "Open findings", "Reviewed by", "QA cost", "Reviewed"].map((x) => h("th", {text: x})))), tbody)));
+      function findings(p) {
+        if (!p.findings || p.state === "unknown") return "—";
+        const n = p.findings.blocking + p.findings.other;
+        return !n ? "none" : `${p.findings.blocking} blocking, ${p.findings.other} other`;
+      }
+      function draw() {
+        if (!data) return;
+        const all = data.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project})));
+        const counts = Object.fromEntries(Object.entries(QA_FILTERS).map(([k, [, fn]]) => [k, all.filter(fn).length]));
+        head.replaceChildren(filterChips("qa", QA_FILTERS, f, counts));
+        const list = all.filter(QA_FILTERS[f][1]).filter((p) => !q || `#${p.number} ${p.title} ${p.project}`.toLowerCase().includes(q));
+        const notes = data.projects.map((v) => v.status === "unavailable" ? `${v.project}’s pull requests couldn’t be read from GitHub. Check that this host’s read token covers that repository.`
+          : v.status === "not authorised" ? `${v.project} isn’t set up on this host.` : [v.complete === false ? `${v.project} has more open pull requests than are listed here.` : null,
+            v.waiting ? `${plural(v.waiting, "pull request")} on ${v.project} not read yet: press Refresh in a minute.` : null,
+            v.unread ? `QA’s comments on ${plural(v.unread, "pull request")} in ${v.project} couldn’t be read in full: open them on GitHub.` : null].filter(Boolean).join(" "));
+        if (data.signatures !== "checked") notes.push("QA’s signatures aren’t checked on this host, so confirm a result on GitHub before relying on it.");
+        say.textContent = notes.filter(Boolean).join(" ");
+        const read = data.projects.some((v) => v.status === "connected");
+        count.textContent = read ? `${plural(list.length, "pull request")} · ${QA_FILTERS[f][0].toLowerCase()}` : "";
+        tbody.replaceChildren(...list.map((p) => {
+          const [label, tone] = QA_STATE[p.state] || QA_STATE.unknown;
+          const old = p.state !== p.last_verdict && p.last_verdict && QA_STATE[p.last_verdict];
+          return h("tr", {},
+            h("td", {class: "title-cell"}, h("b", {}, h("a", {class: "gh", href: p.url, target: "_blank", rel: "noopener noreferrer", title: "Open on GitHub", text: `#${p.number} ${p.title}`})), h("div", {class: "muted", text: p.project + (p.draft ? " · draft" : "")})),
+            h("td", {"data-label": "QA result"}, badge(label, tone), old ? h("div", {class: "muted", text: "Earlier version: " + old[0].toLowerCase()}) : p.person_decides && p.state !== "person" ? h("div", {class: "muted", text: "QA has stopped; you decide"}) : null),
+            h("td", {"data-label": "Open findings", text: findings(p)}),
+            h("td", {"data-label": "Reviewed by", title: p.model || null}, p.vendor ? vendorName(vendorOf({vendor: p.vendor}) || p.vendor) : "—"),
+            h("td", {"data-label": "QA cost", class: "mono", text: p.cost_usd == null ? "unknown" : "$" + p.cost_usd.toFixed(2)}),
+            h("td", {"data-label": "Reviewed", text: p.reviewed_at ? ago(p.reviewed_at) : "—"}));
+        }));
+        if (!list.length) tbody.append(h("tr", {}, h("td", {colspan: "6", class: "muted", text: read ? "No pull requests match." : "Nothing could be read."})));
+      }
+      async function load() {
+        again.disabled = true; say.textContent = "Reading QA’s results from GitHub…";
+        try { data = await api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}); if (!gone) draw(); }
+        catch (err) { if (!gone) say.textContent = err.status === 401 ? "Sign in as the administrator to see QA’s results." : "Couldn’t read QA’s results: " + err.message; }
+        finally { again.disabled = false; }
+      }
+      load();
+      return {update: () => {}, leave: () => { gone = true; }};
     },
   };
 

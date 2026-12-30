@@ -223,6 +223,17 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   for a suggestion. *Start* plans it again, checks it still holds the tasks you
   ticked, and approves them like *Go*; it needs a weekly budget and the mission
   runner, and says which is missing.
+- **Work → QA reviews** (`runtime/qa_board.py`) shows where independent QA stands on
+  every open pull request of the projects this host reads, Caliber included: the
+  verdict on its current version, open findings (a count), the reviewer, the cost
+  and a link to GitHub. It reads QA's signed comments with
+  `LEDGERSLAB_TOWER_TOKEN` when the page is opened: at most once a minute, or
+  every ten seconds for a project whose last read failed. It
+  starts no review, calls no model, writes nothing and keeps nothing on disk.
+  Finding text, file names and code stay on GitHub, because a reviewed repository
+  can be private. It needs no GitHub App connection: *Connect GitHub* is for agents
+  that build, not for QA. Administrators only: as elsewhere in Quadrahelm, each one sees
+  every project this host reads, and nobody else sees the page.
 - The emergency stop also stops every planned or active mission.
 - Repository names and plans are shown only to the signed-in administrator;
   the shared event stream records counts only.
