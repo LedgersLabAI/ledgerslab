@@ -588,7 +588,7 @@ def assistant_failure(exc, adapter=None) -> str:
         status = int(found.group(1))
         if adapter == "layer" and model_choice() == "open":
             # Nothing else answers instead. A Layer without the choice refuses the request itself.
-            if status == 422 and message.endswith("(invalid_request)"):
+            if status == 422 and getattr(exc, "kind", None) == "invalid_request":
                 return "open source models aren't available yet; choose another button"
             if status in (502, 503):
                 return "no open source model could answer; try again or choose another button"

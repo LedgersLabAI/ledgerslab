@@ -276,7 +276,9 @@ class Provider:
                 kind = err if isinstance(err, str) else (err.get("type") or err.get("code") or kind)
             except (ValueError, AttributeError):
                 pass
-            raise ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
+            error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
+            error.kind = str(kind)
+            raise error
         try:
             return json.loads(body)
         except ValueError:
