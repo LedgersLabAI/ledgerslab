@@ -33,6 +33,7 @@ MAX_COMMENT_PAGES = 10
 MAX_READS = 60            # pull requests whose comments one request reads; the rest say so
 WORKERS = 6
 REFRESH_SECONDS = 60.0
+RETRY_SECONDS = 10.0      # a failed read is tried again sooner
 REVIEWING_SECONDS = 3600  # a reservation with no result is "reviewing" for one QA job at most
 VERDICTS = ("review", "signoff")
 STATES = ("passed", "changes", "advisory", "person", "reviewing", "unfinished", "outdated",
@@ -46,6 +47,8 @@ def read_records(comments, repos, number: int, key: bytes | None) -> list[dict]:
     records are kept, and the caller must say they are unchecked."""
     out, seen = [], set()
     for comment in comments or []:
+        if not isinstance(comment, dict):
+            continue
         user = comment.get("user") or {}
         if user.get("type") != "Bot" and not str(user.get("login") or "").endswith("[bot]"):
             continue
@@ -145,7 +148,8 @@ class QABoard:
         if not repo:
             return {"project": name, "status": "not authorised", "read_at": None, "pulls": []}
         cached = self._views.get(name)
-        if cached and now - cached[0] < REFRESH_SECONDS:
+        if cached and now - cached[0] < (
+                REFRESH_SECONDS if cached[1]["status"] == "connected" else RETRY_SECONDS):
             return cached[1]
         try:
             pulls, complete = self._pages(name, "/pulls?state=open&sort=updated&direction=desc", MAX_PULL_PAGES)
@@ -154,18 +158,21 @@ class QABoard:
             view = {"project": name, "status": "unavailable", "error": type(exc).__name__,
                     "read_at": None, "pulls": []}
         else:
+            rows, waiting = self._read(name, repo, pulls, now)
             view = {"project": name, "status": "connected", "read_at": now, "complete": complete,
-                    "pulls": self._read(name, repo, pulls, now)}
+                    "waiting": waiting, "pulls": rows}
         self._views[name] = (now, view)
         return view
 
-    def _read(self, name, repo, pulls, now) -> list[dict]:
+    def _read(self, name, repo, pulls, now) -> tuple[list[dict], int]:
+        """The rows, and how many were left for the next read by ``MAX_READS``."""
         fresh = {}
         for pr in pulls:
             hit = self._rows.get((name, pr["number"]))
             if hit and hit[0] == pr.get("updated_at"):
                 fresh[pr["number"]] = hit[1]
-        todo = [pr for pr in pulls if pr["number"] not in fresh][:MAX_READS]
+        todo = [pr for pr in pulls if pr["number"] not in fresh]
+        waiting, todo = max(0, len(todo) - MAX_READS), todo[:MAX_READS]
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             for pr, history in zip(todo, pool.map(lambda p: self._history(name, repo, p), todo)):
                 fresh[pr["number"]] = history
@@ -174,7 +181,7 @@ class QABoard:
         for pr in pulls:
             if fresh.get(pr["number"]) is not None and pr.get("updated_at"):
                 self._rows[(name, pr["number"])] = (pr["updated_at"], fresh[pr["number"]])
-        return [self._row(repo, pr, fresh.get(pr["number"]), now) for pr in pulls]
+        return [self._row(repo, pr, fresh.get(pr["number"]), now) for pr in pulls], waiting
 
     def _history(self, name, repo, pr) -> list[dict] | None:
         """This pull request's records, or None when they can't be read whole."""

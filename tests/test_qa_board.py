@@ -4,7 +4,7 @@ import json
 import pytest
 
 from runtime import qa
-from runtime.qa_board import MAX_READS, REFRESH_SECONDS, QABoard, standing
+from runtime.qa_board import MAX_READS, REFRESH_SECONDS, RETRY_SECONDS, QABoard, standing
 from tests.test_jarvis import PROJECT, _call, server  # noqa: F401  (fixture)
 
 KEY = b"k" * 32
@@ -138,18 +138,37 @@ def test_one_failure_is_unknown_and_never_hides_the_rest():
     assert [v["status"] for v in views] == ["unavailable", "connected", "not authorised"]
 
 
+def test_a_malformed_comment_is_skipped():
+    assert only(GitHub({1: [None, "x", comment(review("pass"))]}))["state"] == "passed"
+
+
+def test_a_failed_read_is_retried_sooner_than_a_good_one():
+    now, gh = [T], GitHub({1: []})
+    b = board(gh, now=now)
+    gh.fail = {"Private"}
+    assert b.board()["projects"][0]["status"] == "unavailable"
+    gh.fail = set()
+    assert b.board()["projects"][0]["status"] == "unavailable"      # not on every press
+    now[0] += RETRY_SECONDS + 1
+    assert b.board()["projects"][0]["status"] == "connected"
+
+
 def test_reads_are_bounded_and_repeated_only_for_what_changed():
     now, count = [T], MAX_READS + 5
     gh = GitHub({n: [] for n in range(1, count + 1)})
     b = board(gh, now=now)
-    states = [p["state"] for p in b.board()["projects"][0]["pulls"]]
+    view = b.board()["projects"][0]
+    states = [p["state"] for p in view["pulls"]]
+    assert view["waiting"] == 5
     assert states.count("not_reviewed") == MAX_READS and states.count("unknown") == 5
     before = len(gh.reads)
     b.board()
     assert len(gh.reads) == before                    # within a minute: nothing is read again
     now[0] += REFRESH_SECONDS + 1
     gh.pulls[0]["updated_at"] = "2027-01-15T09:00:00Z"
-    rows = b.board()["projects"][0]["pulls"]
+    view = b.board()["projects"][0]
+    rows = view["pulls"]
+    assert view["waiting"] == 0
     assert all(p["state"] == "not_reviewed" for p in rows)
     assert len(gh.reads) - before == 1 + 1 + 5        # the list, the changed one, the five left over
 

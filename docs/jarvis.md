@@ -231,7 +231,8 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   starts no review, calls no model, writes nothing and keeps nothing on disk.
   Finding text, file names and code stay on GitHub, because a reviewed repository
   can be private. It needs no GitHub App connection: *Connect GitHub* is for agents
-  that build, not for QA. Administrator only.
+  that build, not for QA. Administrators only: as elsewhere in Quadrahelm, each one sees
+  every project this host reads, and nobody else sees the page.
 - The emergency stop also stops every planned or active mission.
 - Repository names and plans are shown only to the signed-in administrator;
   the shared event stream records counts only.

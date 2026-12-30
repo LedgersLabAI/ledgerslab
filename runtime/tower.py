@@ -947,7 +947,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(200, {"projects": jarvis.missions.projects()})
             if parsed.path == "/api/jarvis/qa":
                 # QA's results on open pull requests: GitHub reads only, operator
-                # only, because a reviewed repository may be private.
+                # only, because a reviewed repository may be private. As on every
+                # page, an administrator sees all of this host's projects.
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
                 wanted = (query.get("project") or [""])[0]
