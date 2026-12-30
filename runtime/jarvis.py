@@ -1298,6 +1298,12 @@ class Jarvis:
                                     "owner": owner}
         return {"token": token, "summary": summary, "kind": action["kind"]}
 
+    def on_confirm(self, token, callback):
+        """Call ``callback`` if this proposal is confirmed (it must not raise or wait)."""
+        with self._pending_lock:
+            if token in self._pending:
+                self._pending[token]["on_confirm"] = callback
+
     def execute(self, token, reason="", owner=None):
         with self._pending_lock:
             pending = self._pending.get(token or "")
@@ -1307,6 +1313,8 @@ class Jarvis:
                 self._pending.pop(token or "", None)
         if not pending or pending["expires"] < self.clock():
             raise PermissionError("That confirmation has expired or belongs to another session. Ask again.")
+        if pending.get("on_confirm"):
+            pending["on_confirm"]()
         action = pending["action"]
         kind = action["kind"]
         if kind == "master_stop":

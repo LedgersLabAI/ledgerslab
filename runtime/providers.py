@@ -7,6 +7,7 @@ inject a fake ``Transport`` so no network or paid call is made.
 from __future__ import annotations
 
 import base64
+import contextlib
 import contextvars
 import http.client
 import json
@@ -162,6 +163,8 @@ class Completion:
     # False when the service reported no usage and no price, so cost_usd is this
     # side's estimate, not a measurement. Spend limits must not treat it as known.
     measured: bool = True
+    # The AJ LLM Layer's id for this call, to grade the answer with later.
+    call_id: str | None = None
 
 
 CACHE = {"type": "ephemeral"}
@@ -334,7 +337,8 @@ class Provider:
         # estimate: an estimate, not a measurement (QA counts its own worst case).
         return Completion(self.name, self.vendor, exact_model or self.model, text, tin, tout,
                           spent, truncated, usage,
-                          measured=actual is not None or (tin is not None and tout is not None))
+                          measured=actual is not None or (tin is not None and tout is not None),
+                          call_id=self._call_id())
 
     def _truncated(self, data) -> bool:
         return False
@@ -342,6 +346,10 @@ class Provider:
     def _actual_cost(self) -> float | None:
         """The cost the service reported for the last call, if it reports one;
         otherwise the spend controls price the tokens themselves."""
+        return None
+
+    def _call_id(self) -> str | None:
+        """The service's id for the last call, where answers can be graded."""
         return None
 
     def _request(self, system, messages, max_tokens) -> dict:
@@ -418,6 +426,43 @@ class OpenRouterProvider(OpenAIProvider):
                            "Content-Type": "application/json"}, payload)
 
 
+# The buttons in Quadrahelm's chat: who may answer. Change a label or note here
+# and the page follows; the first is where everyone starts (the administrator's decision).
+# ``sends`` is what the Layer is told: personal data goes only to approved companies.
+MODEL_CHOICES = (
+    {"id": "all", "label": "Every model",
+     "note": "Any AI company can answer, including ones that keep or train on what you send: your message, "
+             "attached files, task titles and anything looked up on GitHub.",
+     "sends": {"data_class": "non_personal", "model_pool": "all"}},
+    {"id": "open", "label": "Open source",
+     "note": "Only open source models. The company running one may still keep or train on what you send.",
+     "sends": {"data_class": "non_personal", "model_pool": "open"}},
+    {"id": "private", "label": "Private",
+     "note": "Only approved companies whose terms say they don't train on what you send. "
+             "Some keep it for a short time to check for abuse.",
+     "sends": {"data_class": "personal", "model_pool": "private"}},
+)
+# Private unless a chat request says otherwise, so nothing else that uses the
+# chat's provider is opened up by accident.
+_MODEL_CHOICE: contextvars.ContextVar = contextvars.ContextVar("model_choice", default="private")
+
+
+def model_choice() -> str:
+    return _MODEL_CHOICE.get()
+
+
+@contextlib.contextmanager
+def choosing_models(choice):
+    """Answer this chat request with the person's choice. None (not stated) is the
+    starting choice; anything unrecognised is private."""
+    known = [c["id"] for c in MODEL_CHOICES]
+    token = _MODEL_CHOICE.set(known[0] if choice is None else choice if choice in known else "private")
+    try:
+        yield
+    finally:
+        _MODEL_CHOICE.reset(token)
+
+
 class AJLayerProvider(Provider):
     """AJ's own LLM Layer (github.com/AJ78607860/AJ-LLM-Layer), ``POST /v1/complete``.
 
@@ -438,14 +483,15 @@ class AJLayerProvider(Provider):
     def __init__(self, base_url: str, budget: Budget, tier: str = "standard",
                  data_class: str = "personal", purpose: str = "quadrahelm",
                  pin: str | None = None, model_pin: str | None = None,
-                 encoded: bool = False, **kw):
+                 encoded: bool = False, person_chooses: bool = False, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
         from the author holds whatever the Layer would have chosen.
         ``model_pin``: one exact model of that vendor, when wanted.
         ``encoded``: send the body base64-encoded, for requests that carry
-        source code (the Layer must be new enough to accept it)."""
+        source code (the Layer must be new enough to accept it).
+        ``person_chooses``: each call follows ``choosing_models`` instead of ``data_class``."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -471,7 +517,7 @@ class AJLayerProvider(Provider):
         self.base_path = parts.path.rstrip("/")
         if self.base_path.endswith("/v1"):
             self.base_path = self.base_path[:-3]
-        self.data_class, self.purpose = data_class, purpose
+        self.data_class, self.purpose, self.person_chooses = data_class, purpose, person_chooses
         # Per-thread: the Tower answers several people at once with one provider.
         self._last = threading.local()
         if kw.get("transport", urllib_transport) is urllib_transport:
@@ -496,11 +542,13 @@ class AJLayerProvider(Provider):
         return f"https://{self.host}{self.base_path}{path}"
 
     def _request(self, system, messages, max_tokens):
-        self._last.cost, self._last.vendor = None, None
+        self._last.cost, self._last.vendor, self._last.call_id = None, None, None
         payload = {"system": system, "messages": messages, "tier": self.model,
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
+        if self.person_chooses:
+            payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
         if self.pin:
             payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
@@ -516,6 +564,9 @@ class AJLayerProvider(Provider):
         return base64.b64encode(body) if self.encoded else body
 
     def _parse(self, data):
+        call_id = data.get("call_id")
+        if isinstance(call_id, str) and re.fullmatch(r"call_[a-f0-9]{24}", call_id):
+            self._last.call_id = call_id
         usage = data.get("usage") or {}
         # A count that isn't a whole number of 0 or more is unknown, not zero (QA on #247, R6-F1).
         tin, tout = token_count(usage.get("input_tokens")), token_count(usage.get("output_tokens"))
@@ -546,6 +597,31 @@ class AJLayerProvider(Provider):
 
     def _actual_cost(self):
         return getattr(self._last, "cost", None)
+
+    def _call_id(self):
+        return getattr(self._last, "call_id", None)
+
+    def grade(self, call_id: str | None, correct: bool) -> threading.Thread | None:
+        """Tell the Layer whether an earlier answer was right, so it learns which
+        model is good. Only the call's id and the grade are sent. It is free, runs
+        in the background and never fails the caller: a lost grade is only a lost
+        grade. Grade only on evidence, never because a call returned something."""
+        if not call_id or not self._key:
+            return None
+
+        def send():
+            try:
+                status, _ = self.transport(
+                    "POST", self._url("/v1/feedback"),
+                    {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"},
+                    json.dumps({"call_id": call_id, "correct": correct}).encode(), 10.0)
+                if status >= 300:
+                    log.info("grade not recorded: HTTP %s", status)
+            except Exception as exc:  # noqa: BLE001  never the caller's problem
+                log.info("grade not recorded: %s", type(exc).__name__)
+        thread = threading.Thread(target=send, daemon=True)
+        thread.start()
+        return thread
 
 
 MAX_REPORTED_USD = 50.0  # one chat call never costs this; anything above is not believed
