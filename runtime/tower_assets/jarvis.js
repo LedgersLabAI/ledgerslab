@@ -1176,7 +1176,8 @@
         const list = all.filter(QA_FILTERS[f][1]).filter((p) => !q || `#${p.number} ${p.title} ${p.project}`.toLowerCase().includes(q));
         const notes = data.projects.map((v) => v.status === "unavailable" ? `${v.project}’s pull requests couldn’t be read from GitHub. Check that this host’s read token covers that repository.`
           : v.status === "not authorised" ? `${v.project} isn’t set up on this host.` : [v.complete === false ? `${v.project} has more open pull requests than are listed here.` : null,
-            v.waiting ? `${plural(v.waiting, "pull request")} on ${v.project} not read yet: press Refresh in a minute.` : null].filter(Boolean).join(" "));
+            v.waiting ? `${plural(v.waiting, "pull request")} on ${v.project} not read yet: press Refresh in a minute.` : null,
+            v.unread ? `QA’s comments on ${plural(v.unread, "pull request")} in ${v.project} couldn’t be read in full: open them on GitHub.` : null].filter(Boolean).join(" "));
         if (data.signatures !== "checked") notes.push("QA’s signatures aren’t checked on this host, so confirm a result on GitHub before relying on it.");
         say.textContent = notes.filter(Boolean).join(" ");
         const read = data.projects.some((v) => v.status === "connected");

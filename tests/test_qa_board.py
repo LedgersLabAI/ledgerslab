@@ -4,7 +4,7 @@ import json
 import pytest
 
 from runtime import qa
-from runtime.qa_board import MAX_READS, REFRESH_SECONDS, RETRY_SECONDS, QABoard, standing
+from runtime.qa_board import MAX_COMMENT_PAGES, MAX_READS, REFRESH_SECONDS, RETRY_SECONDS, QABoard, standing
 from tests.test_jarvis import PROJECT, _call, server  # noqa: F401  (fixture)
 
 KEY = b"k" * 32
@@ -133,9 +133,26 @@ def test_one_failure_is_unknown_and_never_hides_the_rest():
     gh.fail = {2}
     [view] = board(gh).board()["projects"]
     assert [p["state"] for p in view["pulls"]] == ["passed", "unknown"]
+    assert (view["unread"], view["waiting"]) == (1, 0)             # the page explains the unread row
     gh.fail = {"Down"}
     views = board(gh, projects={"Down": REPO, "Private": REPO, "Unset": None}).board()["projects"]
     assert [v["status"] for v in views] == ["unavailable", "connected", "not authorised"]
+
+
+def test_a_malformed_answer_costs_only_its_own_row_or_project():
+    gh = GitHub({1: [comment(review("pass"))], 2: [{"user": "odd", "body": 7}]})
+    [view] = board(gh).board()["projects"]
+    assert [p["state"] for p in view["pulls"]] == ["passed", "unknown"]
+    good, bad = GitHub({1: []}), GitHub({}, pulls=[{"title": "no number"}])
+    views = QABoard({"Bad": REPO, "Private": REPO}, lambda project, suffix:
+                    (bad if project == "Bad" else good).get(project, suffix), KEY, lambda: T).board()["projects"]
+    assert [v["status"] for v in views] == ["unavailable", "connected"]
+
+
+def test_too_many_comments_to_read_is_counted_as_unread():
+    gh = GitHub({1: [comment(review("pass"))] + [{}] * (MAX_COMMENT_PAGES * 100)})
+    [view] = board(gh).board()["projects"]
+    assert view["pulls"][0]["state"] == "unknown" and view["unread"] == 1
 
 
 def test_a_malformed_comment_is_skipped():

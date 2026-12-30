@@ -153,14 +153,14 @@ class QABoard:
             return cached[1]
         try:
             pulls, complete = self._pages(name, "/pulls?state=open&sort=updated&direction=desc", MAX_PULL_PAGES)
+            rows, waiting = self._read(name, repo, pulls, now)
+            view = {"project": name, "status": "connected", "read_at": now, "complete": complete,
+                    "waiting": waiting, "unread": sum(r["state"] == "unknown" and r["rounds"] is None
+                                                      for r in rows) - waiting, "pulls": rows}
         except Exception as exc:  # noqa: BLE001  one project's failure never hides the others
             # Never an empty list that reads as "nothing open", nor old rows shown as current.
             view = {"project": name, "status": "unavailable", "error": type(exc).__name__,
                     "read_at": None, "pulls": []}
-        else:
-            rows, waiting = self._read(name, repo, pulls, now)
-            view = {"project": name, "status": "connected", "read_at": now, "complete": complete,
-                    "waiting": waiting, "pulls": rows}
         self._views[name] = (now, view)
         return view
 
@@ -187,17 +187,17 @@ class QABoard:
         """This pull request's records, or None when they can't be read whole."""
         try:
             comments, complete = self._pages(name, f"/issues/{int(pr['number'])}/comments", MAX_COMMENT_PAGES)
-        except Exception:  # noqa: BLE001
+            if not complete:
+                return None
+            # GitHub's own current name too: the configured one may be from before a move.
+            named = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+            found = read_records(comments, (repo, named), pr["number"], self.key)
+            # Only what ``standing`` counts is kept in memory: never the findings' text.
+            return [{**{k: r.get(k) for k in ("kind", "head", "verdict", "qa_vendor", "qa_model", "at", "cost_usd")},
+                     "items": [{"severity": i.get("severity")} for i in r.get("items") or [] if isinstance(i, dict)]
+                     if isinstance(r.get("items"), list) else []} for r in found]
+        except Exception:  # noqa: BLE001  one pull request's failure never hides the others
             return None
-        if not complete:
-            return None
-        # GitHub's own current name too: the configured one may be from before a move.
-        named = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
-        found = read_records(comments, (repo, named), pr["number"], self.key)
-        # Only what ``standing`` counts is kept in memory: never the findings' text.
-        return [{**{k: r.get(k) for k in ("kind", "head", "verdict", "qa_vendor", "qa_model", "at", "cost_usd")},
-                 "items": [{"severity": i.get("severity")} for i in r.get("items") or [] if isinstance(i, dict)]
-                 if isinstance(r.get("items"), list) else []} for r in found]
 
     @staticmethod
     def _row(repo, pr, history, now) -> dict:
