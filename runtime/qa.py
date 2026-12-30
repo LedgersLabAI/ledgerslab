@@ -1262,7 +1262,6 @@ class Context:
     private: bool = False
     test_command: str = ""       # how another repository's tests are run
     suite_in_ci: bool = False    # its whole suite is too long to run here: its own CI runs it on every fix
-    no_storage: bool = False     # in AJ's no-storage round, whether it only reviews (``once``) or fixes too
     private_fixes: bool = False  # AJ listed this repository in LEDGERSLAB_QA_FIXES: QA may push a fix to it
     protected: frozenset = frozenset()  # that repository's long-lived branches, never pushed to
     max_prs: int | None = None    # pull requests given paid work per pass (the repository's dollar limit)
@@ -1652,8 +1651,7 @@ def step(ctx: Context, pr: dict) -> dict:
         return _signoff(ctx, pr, done[-1], history)
     if done:
         last = done[-1]
-        # A one-off round only reviews: what it found is fixed once AJ allows fixes there.
-        if not (last.get("fixable") or last.get("once")) or not may_fix(ctx, pr):
+        if not last.get("fixable") or not may_fix(ctx, pr):
             return {"pr": n, "status": "changes requested"}
         tried = [f for f in fixes if f.get("from_head") == head]
         ok = [f for f in tried if f.get("ok")]
@@ -2151,8 +2149,8 @@ def private_route(ctx: Context) -> None:
     code goes to models only through the AJ LLM Layer, each reviewer pinned to
     one vendor, as private code. Nothing from it is written to Ledger's Lab's
     memory, and QA pushes a fix only where AJ said it may. The one exception is a
-    no-storage round (AJ, 28 Dec 2026): every model held to hosts that keep nothing,
-    and review only unless LEDGERSLAB_QA_FIXES names the repository too. Raises QAError otherwise: refused, never degraded."""
+    no-storage round (AJ, 28 Dec 2026): review only, and every model held to hosts
+    that keep nothing. Raises QAError otherwise: refused, never degraded."""
     if not ctx.private:
         return
     if ctx.once:
@@ -2161,13 +2159,6 @@ def private_route(ctx: Context) -> None:
         if ctx.memory is not None or ctx.private_fixes or any(
                 t is not None for t in (ctx.make_ws, ctx.check_ws, ctx.make_agent)):
             raise QAError("a no-storage round only reviews and comments, and shares no memory")
-        return
-    if ctx.no_storage:
-        if (not ctx.private_fixes or not ctx.providers
-                or any(getattr(p, "no_storage", None) is not True for p in ctx.providers)):
-            raise QAError("a no-storage round that fixes uses only hosts that keep nothing, where fixes are allowed")
-        if ctx.memory is not None:
-            raise QAError("a private repository shares no memory with Ledger's Lab")
         return
     if not ctx.providers or any(getattr(p, "name", "") != "ajllm" or not getattr(p, "pin", None)
                                 or getattr(p, "data_class", "") != "code" for p in ctx.providers):

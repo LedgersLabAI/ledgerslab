@@ -237,8 +237,7 @@ class Round:
 
 def parse_round(env, targets: list[Target], now: float | None = None) -> Round | None:
     """The one no-storage round, or None. Anything unclear is refused. It is for one
-    repository and ends by itself, so it can never become a standing permission.
-    It only reviews, unless LEDGERSLAB_QA_FIXES names its repository too."""
+    repository and ends by itself, so it can never become a standing permission."""
     raw = (env.get(ROUND) or "").strip()
     if not raw:
         return None
@@ -254,6 +253,8 @@ def parse_round(env, targets: list[Target], now: float | None = None) -> Round |
     today = datetime.datetime.fromtimestamp(time.time() if now is None else now, datetime.timezone.utc).date()
     if last > today + datetime.timedelta(days=MAX_ROUND_DAYS):
         raise ValueError(f"{ROUND}: a round lasts at most {MAX_ROUND_DAYS} days")
+    if repo.lower() in parse_fixes(env.get("LEDGERSLAB_QA_FIXES", ""), targets):
+        raise ValueError(f"{ROUND}: a round only reviews, so LEDGERSLAB_QA_FIXES may not name its repository")
     if provider_mode(env) != "openrouter":
         raise ValueError(f"{ROUND} needs LEDGERSLAB_QA_PROVIDER=openrouter: its spend is held by the agents' key")
     return Round(repo.lower(), until)
@@ -577,13 +578,10 @@ def run_others(env, *, budget, trusted: set, secret: bytes, per_pr_usd: float, s
             fix = fixes.get(t.repo.lower())
             tools = fix_tools(app, installation, t.repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
                               redact=redact, max_steps=max_steps, base=base) if fix else {}
-            # Every request is already held to the round's last day (until_the_deadline). A pass
-            # that fixes must also push nothing after it: from midnight it counts as stopped.
-            halt = (lambda: bool(stopped and stopped()) or round_.over(clock())) if in_round and fix else stopped
             ctx = qa.Context(gh, login, secret, providers,
-                             trusted, stopped=halt, gate=gate, per_pr_usd=per_pr_usd,
+                             trusted, stopped=stopped, gate=gate, per_pr_usd=per_pr_usd,
                              required_check=t.check, check_app=t.app, private=True, pass_usd=repo_usd, lanes=qa.LANES,
-                             once=round_.until if in_round and not fix else "", no_storage=in_round,
+                             once=round_.until if in_round else "",
                              protected=frozenset({base, default}), ends=ends, chain=qa.MAX_CHAIN if fix else 0,
                              fix_fallbacks=qa.FIX_FALLBACKS_PER_PASS if fix else 0, **tools)
             out[t.repo] = qa.run(ctx, base=base)
