@@ -945,6 +945,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa":
+                # QA's results on open pull requests: GitHub reads only, operator
+                # only, because a reviewed repository may be private.
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("project") or [""])[0]
+                if wanted and wanted not in jarvis.tower.projects:
+                    return self._json(404, {"error": "no such project"})
+                return self._json(200, jarvis.qa_board.board(wanted))
             if parsed.path in ("/api/jarvis/github/repositories", "/api/jarvis/projects/suggestions"):
                 # Connect GitHub and "Quadrahelm suggests": GitHub reads only, operator only.
                 if not self._operator():

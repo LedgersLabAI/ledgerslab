@@ -439,6 +439,8 @@ class Jarvis:
         self.reader_kind = reader_kind
         self.bot = bot_login
         self.missions = None  # jarvis_missions.Missions, set by the host when available
+        from .qa_board import QABoard     # here: it uses this module's helpers
+        self.qa_board = QABoard(tower.projects, self._repo_get, handover_key, clock)
         self.brain = None  # jarvis_brain.Brain, set by the host; a default one is used if missing
         self._pending_lock = threading.Lock()
         self.configured = {}
