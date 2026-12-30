@@ -84,3 +84,16 @@ def test_a_grade_that_fails_never_stops_the_action(tmp_path, fault):
 def test_no_call_id_means_no_grade():
     t = LayerWithGrades()
     assert layer(t, budget=budget()).grade(None, True) is None and t.grades == []
+
+
+def test_a_confirmed_action_that_fails_is_not_graded(tmp_path, monkeypatch):
+    t = LayerWithGrades({"command": "pause #34"})
+    j = chat(tmp_path, t)
+    r = respond(j, "stop work on the explain task", can_write=True)
+
+    def down(*a, **kw):
+        raise RuntimeError("GitHub is down")
+    monkeypatch.setattr(j.writer, "add_label", down)
+    with pytest.raises(RuntimeError):
+        j.execute(r["proposal"]["token"])
+    assert t.grades == []

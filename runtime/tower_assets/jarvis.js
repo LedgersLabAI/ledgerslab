@@ -2783,7 +2783,7 @@
         context.activity_window = previous.window;
         context.activity_project = previous.project;
       }
-      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: prefs.models});
+      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {}).id});
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
       const spoken = reply(res, busy);

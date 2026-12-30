@@ -284,7 +284,7 @@ class Brain:
                     result["understood_as"] = command
                     token = (result.get("proposal") or {}).get("token")
                     if token and grade:
-                        # Right only once the administrator confirms this proposal.
+                        # Right only once the administrator confirms this proposal and it is done.
                         jarvis.on_confirm(token, lambda: grade(call_id, True))
                     return result
                 if grade:
