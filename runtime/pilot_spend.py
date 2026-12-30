@@ -62,16 +62,18 @@ def weekly_aggregate(data: dict) -> float:
 def weekly_remaining(data: dict, cap: float) -> float:
     """Spendable USD this week, or raise if the key cannot be verified.
 
-    The key's limit is enforced atomically by OpenRouter across every consumer
-    of the key. When that limit excludes BYOK, BYOK charges would escape the
-    atomic ceiling, so the key is accepted only while it reports no BYOK usage
-    this week: all spend is then credit spend, capped by the provider.
+    ``cap`` (the agents' share of the week) is held here: before every call, the
+    key's own weekly usage, as OpenRouter reports it, is taken off it. A key whose
+    limit is above ``cap`` is accepted, and preflight warns about it (AJ, 30 Dec
+    2026). The limit is still needed: OpenRouter enforces it atomically across
+    every consumer of the key, so it is the last stop if this count is ever wrong,
+    or if runs going at once each see the same money left. When that limit
+    excludes BYOK, BYOK charges would escape it, so the key is accepted only
+    while it reports no BYOK usage this week.
     """
     checks = (
         (isinstance(data, dict), "key metadata is not an object"),
         (isinstance(data, dict) and _positive(data.get("limit")), "key has no positive credit limit"),
-        (isinstance(data, dict) and _positive(data.get("limit")) and data["limit"] <= cap,
-         "key credit limit is above the configured weekly budget or the agents' share of it"),
         (isinstance(data, dict) and "limit_reset" in data
          and data.get("limit_reset") in (None, "weekly"),
          "key limit must reset weekly or never"),

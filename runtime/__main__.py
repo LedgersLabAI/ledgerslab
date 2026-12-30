@@ -1308,8 +1308,8 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
 
     One weekly budget in two fixed shares (R4-F2, R5-F1, R5-F2). The agents'
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
-    enforced by OpenRouter through their key's credit limit: every consumer of
-    the key refuses one whose limit is above the share. Layer QA's share is the
+    enforced before every call against the key's weekly usage. The key's own limit
+    may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
     weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
     private repositories have one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
@@ -1335,8 +1335,7 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
         if (not isinstance(data, dict) or (label not in (data.get("label"), data.get("name"))
                                            and not masked_key_matches(data.get("label"), key))):
             raise ValueError("the agents' OpenRouter key does not match LEDGERSLAB_PILOT_KEY_LABEL")
-        if agents_week_ceiling(data) > agents:
-            raise ValueError("the agents' OpenRouter key limit is above their share, agents_weekly_usd")
+        agents_week_ceiling(data)      # refuses a key whose week can't be bounded or read
     # Layer QA's week: the key's week when it resets weekly, else 7 days.
     budget.week_start = layer_week_start((data or {}).get("limit_reset"), now)
     try:
@@ -1381,9 +1380,9 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
 
 
 def agents_week_ceiling(data) -> float:
-    """The most the agents' OpenRouter key can spend in one week: its credit
-    limit, which OpenRouter enforces atomically per key period, not usage plus
-    what is left (QA on #247, R5-F2).
+    """The most OpenRouter itself lets the agents' key spend in one week: its
+    credit limit, enforced atomically per key period, not usage plus what is left
+    (QA on #247, R5-F2). It may be above the agents' share, which the runtime holds.
 
     Only a key whose limit never resets, or resets weekly (Monday 00:00 UTC,
     OpenRouter), bounds one week; BYOK charges must count inside that limit.
@@ -1450,8 +1449,12 @@ def cmd_preflight(args) -> int:
     import os
 
     from .preflight import problems
-    found = problems(os.environ)
-    _emit({"ok": not found, "problems": found})
+    warnings: list[str] = []
+    found = problems(os.environ, warnings)
+    _emit({"ok": not found, "problems": found, "warnings": warnings})
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for text in warnings:          # shown at the top of the run's page; stdout is the JSON
+            print(f"::warning title=Quadrahelm settings::{text}", file=sys.stderr)
     return 1 if found else 0
 
 

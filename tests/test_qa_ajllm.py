@@ -1147,20 +1147,31 @@ def test_r5f1_layer_qa_needs_a_stated_share_and_a_key_inside_it(tmp_path, monkey
     # No key yet: the agents' share is held back all the same.
     b = _week_budget(tmp_path, "nokey.db", monkeypatch, weekly=50.0, agents=30.0)
     assert m.qa_carry({}, b, GH([]), LOGIN, SECRET) == 30.0
-    with pytest.raises(ValueError, match="above their share"):
-        _carry(tmp_path, monkeypatch, "big.db", _key(0.0, 40.0, 40.0), weekly=50.0, agents=30.0)
+    # A key limit above the share changes neither share (AJ, 30 Dec 2026).
+    _carry(tmp_path, monkeypatch, "big.db", _key(0.0, 40.0, 40.0), weekly=50.0, agents=30.0)
 
 
-def test_r5f1_every_consumer_of_the_key_refuses_a_limit_above_the_share(tmp_path, monkeypatch):
+def test_every_consumer_of_the_key_is_held_to_the_share_whatever_its_limit(tmp_path, monkeypatch):
     from runtime.pilot_spend import pilot_providers
     b = _week_budget(tmp_path, "agents.db", monkeypatch, weekly=50.0, agents=30.0)
+    spent = [0.0]
 
     def transport(method, url, headers, body, timeout):
-        return 200, json.dumps({"data": _key(0.0, 40.0, 40.0)}).encode()     # inside the week, above the share
+        if url.endswith("/models"):
+            data = [{"id": i, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
+                    for i in ("openai/a", "anthropic/b", "x-ai/c")]
+        else:
+            data = _key(spent[0], 40.0, 40.0 - spent[0])              # inside the week, above the share
+        return 200, json.dumps({"data": data}).encode()
     env = {"LEDGERSLAB_PILOT_OPENROUTER_KEY": "sk-or-v1-" + "a" * 40, "LEDGERSLAB_PILOT_KEY_LABEL": "ledgerslab-pilot",
            "LEDGERSLAB_PILOT_MODELS": "openai/a,anthropic/b,x-ai/c"}
-    with pytest.raises(ProviderError, match="agents' share"):
-        pilot_providers(env, b, transport)
+    providers = pilot_providers(env, b, transport)
+    spent[0] = 12.0
+    assert [p.verify_cap() for p in providers] == [18.0] * 3          # 30-12, not the key's 28
+    spent[0] = 30.0                                                   # the key itself still has 10
+    for provider in providers:
+        with pytest.raises(ProviderError, match="weekly OpenRouter budget exhausted"):
+            provider.verify_cap()
 
 
 def test_r5f1_openrouter_qa_counts_layer_spend_and_refuses_an_enlarged_share(tmp_path, monkeypatch):
