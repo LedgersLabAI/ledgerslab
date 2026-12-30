@@ -33,7 +33,7 @@ def chat(tmp_path, transport):
 
 
 @pytest.mark.parametrize("asked,used", [("all", "all"), ("open", "open"), ("private", "private"),
-                                        (None, "all"),                      # everyone starts on every model
+                                        (None, "private"),                  # the buttons weren't shown yet
                                         ("", "private"), ("ALL", "private"), (["all"], "private"), (1, "private")])
 def test_the_choice_decides_what_the_layer_is_told(tmp_path, asked, used):
     t = Layer()

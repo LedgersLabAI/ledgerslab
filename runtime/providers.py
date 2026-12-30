@@ -455,10 +455,9 @@ def model_choice() -> str:
 
 @contextlib.contextmanager
 def choosing_models(choice):
-    """Answer this chat request with the person's choice. None (not stated) is the
-    starting choice; anything unrecognised is private."""
-    known = [c["id"] for c in MODEL_CHOICES]
-    token = _MODEL_CHOICE.set(known[0] if choice is None else choice if choice in known else "private")
+    """Answer this chat request with the person's choice. The page always states one
+    once it shows the buttons; anything missing or unrecognised is private."""
+    token = _MODEL_CHOICE.set(choice if choice in [c["id"] for c in MODEL_CHOICES] else "private")
     try:
         yield
     finally:
