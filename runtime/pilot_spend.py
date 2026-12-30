@@ -114,13 +114,20 @@ class InFlight:
     def __init__(self, clock=time.monotonic):
         self.lock, self.usd, self.doubtful, self.clock = threading.Lock(), 0.0, [], clock
 
+    def held(self) -> float:
+        return self.usd + sum(usd for until, usd in self.doubtful if until > self.clock())
+
     @contextmanager
     def hold(self, bound: float | None, remaining):
         """``remaining``: called under the lock, so no request ends between the reading and the claim."""
         with self.lock:
             self.doubtful = [(until, usd) for until, usd in self.doubtful if until > self.clock()]
-            if bound is None or bound + self.usd + sum(usd for _, usd in self.doubtful) > remaining():
-                raise ProviderError("remaining provider credit does not cover the requested token bound")
+            try:
+                if bound is None or bound + self.held() > remaining():
+                    raise ProviderError("remaining provider credit does not cover the requested token bound")
+            except ProviderError as exc:
+                exc.possibly_billed = False      # refused here: nothing was sent, so nothing is charged
+                raise
             self.usd += bound
         try:
             yield
@@ -173,6 +180,16 @@ class PilotOpenRouter(OpenRouterProvider):
                 and not masked_key_matches(data.get("label"), self._key)):
             raise _unverified("key does not match LEDGERSLAB_PILOT_KEY_LABEL")
         return weekly_remaining(data, self.cap)
+
+    def credit_left(self) -> float | None:
+        """What one more request may cost on this key now, for sizing a reply; None when it
+        can't be read. Only ``hold`` decides whether a request is sent."""
+        try:
+            left = self.verify_cap()
+        except ProviderError:
+            return None
+        with self.in_flight.lock:
+            return max(left - self.in_flight.held(), 0.0)
 
     def _request(self, system, messages, max_tokens):
         rates = self.budget.price(self.name, self.model)

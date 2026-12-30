@@ -149,6 +149,7 @@ def test_a_suite_too_long_to_run_here_is_left_to_that_repositorys_ci(tmp_path):
     def make_ws(branch):
         ws = real_ws(branch)
         ws.root, ws.run = tmp_path, lambda command: pytest.fail("the whole suite ran here")
+        ws.changed_files = lambda: ["gateway/ledger.py"]
         return ws
 
     def make_agent(provider, ws):
@@ -167,6 +168,38 @@ def test_a_suite_too_long_to_run_here_is_left_to_that_repositorys_ci(tmp_path):
     assert used == ["cd gateway && python -m pytest -q tests/test_books.py", "true"]
     said = [c["body"] for c in c.gh.comments[7] if "fix pushed" in c["body"]]
     assert len(said) == 1 and "no tests run here" in said[0] and "tests passing" not in said[0]   # never told as a pass
+
+
+@pytest.mark.parametrize("code,pushed", [(0, True), (1, False)])
+def test_a_test_the_fixer_wrote_itself_runs_before_its_fix_is_pushed(tmp_path, code, pushed):
+    (tmp_path / "tests").mkdir()
+    gh, ran, runs = GH([pr(branch="claude/x")]), [], []
+    c, made = _private(gh, private_fixes=True, suite_in_ci=True)
+    real_ws, real_agent = c.make_ws, c.make_agent
+
+    def make_ws(branch):
+        ws = real_ws(branch)
+        ws.root, ws.changed_files = tmp_path, lambda: ["tests/test_new.py"]
+        ws.run = lambda command: ran.append(command) or (code, "FAILED tests/test_new.py")
+        return ws
+
+    def make_agent(provider, ws):
+        agent = real_agent(provider, ws)
+        agent.test_command = "python -m pytest -q"
+
+        def run(mode, brief):
+            (tmp_path / "tests/test_new.py").write_text("")
+            runs.append((agent.test_command, brief))
+            return SimpleNamespace(status="finished", tests_passed=len(runs) == 1, failure=None)   # it can't mend it
+        agent.run = run
+        return agent
+    c.make_ws, c.make_agent = make_ws, make_agent
+    assert (qa.run(c)[0]["status"] == "fix pushed") is pushed is ("branch" in made)
+    assert ran == ["python -m pytest -q tests/test_new.py"] and runs[0][0] == "true"
+    if pushed:
+        assert "no tests run here" not in gh.bodies()[-1]
+    else:
+        assert runs[1][0] == ran[0] and "FAILED tests/test_new.py" in runs[1][1]
 
 
 @pytest.mark.parametrize("test", ["pytest -q", "make test", "python -m pytest -q tests/unit"])

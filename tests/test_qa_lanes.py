@@ -394,3 +394,115 @@ def test_a_failed_review_says_the_reason_on_the_pull_request():
     said = [b["body"] for b in gh.comments[7] if "failed after" in b["body"]]
     assert len(said) == 1 and "openrouter HTTP 502 (upstream)" in said[0]
     assert qa.failure_reason(OSError("a path or a token")) == "OSError"
+
+
+# --------------------------- the outside review of #348 (30 Dec 2026) ---
+
+def test_a_request_the_key_cannot_cover_is_not_sent_and_costs_nothing(monkeypatch):
+    """It was counted as possibly billed, and its company left out of the review."""
+    from runtime.pilot_spend import pilot_providers
+    from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    ledger, t = budget(), OpenRouter()
+    gpt = pilot_providers(ENV, ledger, t, qa=True)[0]
+    gpt.in_flight.usd = 1e9
+    with pytest.raises(ProviderError, match="does not cover") as caught:
+        gpt.complete("s", "code")
+    assert caught.value.possibly_billed is False and ledger.spent() == 0 and t.sent == []
+    gpt.in_flight.usd = 0.0
+    monkeypatch.setattr(gpt, "metadata", lambda path: None)          # the key can't be looked at
+    with pytest.raises(ProviderError) as caught:
+        gpt.complete("s", "code")
+    assert caught.value.possibly_billed is False and ledger.spent() == 0 and gpt.credit_left() is None
+
+
+def test_a_company_the_key_could_not_cover_is_neither_charged_nor_ruled_out():
+    refused = ProviderError("remaining provider credit does not cover the requested token bound")
+    refused.possibly_billed = False
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", error=refused), Model("x-ai", [PASS])])
+    c.ranking = ["openai", "x-ai"]
+    assert qa.run(c)[0]["status"] == "reviewed: qa:pass"
+    assert paid(gh) == ["review"] and any("does not cover" in e.get("why", "") for e in c.events)
+
+
+def test_a_reply_is_sized_to_the_credit_left_on_the_key(monkeypatch):
+    from runtime.pilot_spend import pilot_providers
+    from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+    gpt = pilot_providers(ENV, budget(), OpenRouter(), qa=True)[0]
+    whole = gpt.credit_left()
+    assert whole > 0 and qa.allowance(gpt, "x", 3.0) == qa.REVIEW_TOKENS
+    fits = qa.worst_case(gpt, "x", 9_000)
+    gpt.in_flight.usd = whole - fits                                  # the others hold the rest
+    assert gpt.credit_left() == pytest.approx(fits) and qa.allowance(gpt, "x", 3.0) in (8_000, 9_000)
+
+
+@pytest.mark.parametrize("error,kind", [
+    ({"code": 402, "message": "secret text"}, "402"), ({"type": "the prompt was: secret text"}, "error"),
+    ("secret text", "error"), ({"code": "x" * 61}, "error")])
+def test_only_a_short_code_of_a_refusal_is_repeated(monkeypatch, caplog, error, kind):
+    import json
+
+    from runtime.pilot_spend import pilot_providers
+    from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+
+    class Refuses(OpenRouter):
+        def __call__(self, method, url, *rest):
+            return (400, json.dumps({"error": error}).encode()) if method == "POST" else super().__call__(method, url, *rest)
+    with pytest.raises(ProviderError) as caught:
+        pilot_providers(ENV, budget(), Refuses(), qa=True)[0].complete("s", "code")
+    assert str(caught.value).endswith(f"HTTP 400 ({kind})") and "secret" not in caplog.text
+
+
+@pytest.mark.parametrize("change", [{"state": "closed"}, {"base": {"ref": "main"}}])
+def test_a_pull_request_closed_or_moved_while_it_waited_is_left_alone(monkeypatch, change):
+    first, second = pr(7), pr(8)
+    monkeypatch.setattr(qa, "_afresh", lambda c, p: {**p, **change})
+    asked = []
+
+    def one(p):
+        asked.append(p["number"])
+        return {"pr": p["number"], "status": "x", **({"busy": True} if p["number"] == 8 else {})}
+    out = qa._in_lanes(None, [first, second], one, 2)
+    assert asked.count(8) == 1 and out[1]["status"] == "closed or moved to another base while it waited"
+
+
+def test_one_that_ends_lets_one_that_waits_try_again(monkeypatch):
+    """Every waiting one was read and tried again each time any other ended."""
+    monkeypatch.setattr(qa, "_afresh", lambda c, p: p)
+    lock, tries, state = threading.Lock(), [], {"held": 0}
+
+    def one(p):
+        with lock:
+            tries.append(p["number"])
+            if state["held"]:
+                return {"pr": p["number"], "status": "busy", "busy": True}
+            state["held"] = 1
+        threading.Event().wait(0.02)
+        with lock:
+            state["held"] = 0
+        return {"pr": p["number"], "status": "done"}
+    out = qa._in_lanes(None, [pr(n) for n in range(1, 13)], one, 4)
+    assert [o["status"] for o in out] == ["done"] * 12 and len(tries) <= 30
+
+
+def test_taking_one_of_the_passs_slots_holds_the_lock():
+    from dataclasses import replace
+    c = ctx(GH([pr()]), [Model("openai")])
+    c.pass_usd, entered = 9.0, []
+
+    class Lock:
+        def __enter__(self):
+            entered.append(1)
+
+        def __exit__(self, *exc):
+            entered.append(-1)
+
+    class Taken(set):
+        def add(self, n):
+            assert sum(entered) == 1                         # nobody else can look between the check and this
+            super().add(n)
+    c.lock, c.taken = Lock(), Taken()
+    qa._take_slot(replace(c), 7, qa.Spend(1.0))
+    assert c.taken == {7}

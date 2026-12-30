@@ -272,7 +272,9 @@ class Provider:
             kind = "error"
             try:
                 err = json.loads(body).get("error", {})
-                kind = err if isinstance(err, str) else (err.get("type") or err.get("code") or kind)
+                said = str(err if isinstance(err, str) else (err.get("type") or err.get("code") or kind))
+                if re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", said):
+                    kind = said          # a short code only: free text could quote what was sent
             except (ValueError, AttributeError):
                 pass
             log.warning("%s refused %s: HTTP %s (%s)", self.name, self.model, status, str(kind)[:60])

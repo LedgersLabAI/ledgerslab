@@ -594,3 +594,32 @@ def test_building_a_test_image_ends_with_the_pass_too(tmp_path):
         workspace.GIT_LEFT.reset(token)
     qa_repos.build_image(image, "x", tmp_path, docker)
     assert given == [("pull", 100.0), ("build", 60.0), ("pull", 60.0), ("pull", 600), ("build", 900)]
+
+
+def test_a_fixers_checkout_ends_with_the_pass_and_its_push_does_not_inherit_it():
+    from runtime.workspace import GIT_LEFT
+    clock, seen = Clock(), []
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])
+    c.clock, c.ends = clock, clock() + 3600
+    real = c.make_ws
+
+    def make_ws(branch):
+        seen.append(GIT_LEFT.get()())
+        return real(branch)
+    c.make_ws = make_ws
+    qa.run(c)
+    qa.run(c)
+    assert seen and 0 < seen[-1] <= 3600 and GIT_LEFT.get() is None
+
+
+def test_each_other_repositorys_pass_gets_the_limits_of_this_one(monkeypatch):
+    from runtime import qa_repos
+    from tests.test_qa_ajllm import API, App, ENV, Layer, budget
+    seen = []
+    monkeypatch.setattr(qa, "run", lambda ctx, base=None: seen.append(ctx) or [])
+    app = App(transport=API())
+    qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber", "LEDGERSLAB_QA_REPO_USD": "12"}, budget=budget(), trusted=set(), secret=b"s" * 32,
+                        per_pr_usd=3.0, stopped=None, gate=None, app=app, installation=app.installation(),
+                        transport=Layer(), ends=1234.5)
+    assert seen and all((c.pass_usd, c.lanes, c.ends) == (12.0, qa.LANES, 1234.5) for c in seen)

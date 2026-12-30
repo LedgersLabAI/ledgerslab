@@ -95,6 +95,7 @@ OLD_PATCH_CHARS = 120_000   # the limit in force when a skip record names none
 MAX_CONTEXT_CHARS = 60_000
 MAX_FINDINGS = 25
 REFIX_AFTER_S = 3600        # a pushed fix that vanished (force-push) may be redone after this
+BUDGET_WAIT_S = 6 * 3600    # a fix the budget cut short is not started again sooner
 UNKNOWN_USD = 1.0           # a review whose cost is unknown counts as this much against the limit
 UNKNOWN_FIX_USD = 1.5       # a fix whose cost is unknown (it ran a whole agent) counts as this much
 EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
@@ -948,6 +949,9 @@ def allowance(provider, text: str, room: float, others=()) -> int:
     vendors that could still be asked after this one. Never below LEAST_TOKENS: if
     that does not fit either, the limit stops the review."""
     room = min(room, _week_left(provider))       # or a small rest of the week would put it off for days
+    credit = getattr(provider, "credit_left", lambda: None)()
+    if credit is not None:                       # or the dearest model would be refused for a length it can do without
+        room = min(room, credit)
     after = [w for p in others if (w := worst_case(p, text, LEAST_TOKENS)) is not None]
     for most in ((room - min(after), room) if after else (room,)):
         for tokens in range(REVIEW_TOKENS, LEAST_TOKENS - 1, -1000):
@@ -1655,6 +1659,8 @@ def step(ctx: Context, pr: dict) -> dict:
         ok = [f for f in tried if f.get("ok")]
         if ok and ctx.clock() - (ok[-1].get("at") or 0) < REFIX_AFTER_S:
             return {"pr": n, "status": "fix pushed; waiting for the new head"}
+        if any(f.get("reason") == "budget" and ctx.clock() - (f.get("at") or 0) < BUDGET_WAIT_S for f in tried):
+            return {"pr": n, "status": "waiting for the budget"}     # never paid for again and again
         if len(fixes) >= ctx.max_rounds:
             return _stop(ctx, n, head, "a person decides", f"{len(fixes)} rounds of fixes did not reach "
                          "`qa:pass`. The checklist above stands.", "rounds")
@@ -1885,10 +1891,14 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     except Exception:  # noqa: BLE001  lessons are advisory: the checklist's own files still match
         names = []
     lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
+    from .workspace import GIT_LEFT
+    token = GIT_LEFT.set(ctx.left if ctx.ends is not None else None)   # its checkout and image end with this pass
     try:
         ws = ctx.make_ws(pr["head"]["ref"])
     except Exception as exc:  # noqa: BLE001  nothing ran and nothing was spent: try again later
         raise Deferred(f"could not prepare the fixer's checkout ({type(exc).__name__})") from None
+    finally:
+        GIT_LEFT.reset(token)
     spend, untested = Spend(UNKNOWN_FIX_USD), False
 
     def before(text: str, max_tokens: int):
@@ -1942,15 +1952,21 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                 untested = True
         with attributed("build"):
             outcome = in_time(agent.run("build", brief_))
-            if whole and not ctx.suite_in_ci and agent.test_command != whole and outcome.status == "finished" and outcome.tests_passed:
-                # Its own runs covered the tests beside the change; the whole suite decides the push.
-                code_, output = ws.run(whole)
+            last_ = whole                    # its own runs covered the tests beside the change; the whole suite decides
+            if whole and ctx.suite_in_ci and outcome.status == "finished":
+                # Here its own test files and those beside what it changed decide: they were not known before.
+                last_ = focused_tests(whole, ws, [*names, *ws.changed_files()], items)
+                if last_ == whole:
+                    last_ = agent.test_command       # still none
+            if whole and agent.test_command != last_ and outcome.status == "finished" and outcome.tests_passed:
+                code_, output = ws.run(last_)
+                untested = False
                 if code_ != 0:
-                    agent.test_command = whole
+                    agent.test_command = last_
                     # One fixer, one allowance of turns: this goes on with what the first run left.
                     if isinstance(getattr(agent, "max_steps", None), int):
                         agent.max_steps = max(agent.max_steps - (getattr(outcome, "steps", None) or 0), 0)
-                    outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the whole test suite "
+                    outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the test command "
                                         "fails with it. Make it pass (untrusted output):\n<untrusted>\n"
                                         + inert(output[-6000:]) + "\n</untrusted>"))
         cost = charged()["cost_usd"]
@@ -2006,6 +2022,15 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     except Exception as exc:  # noqa: BLE001  incl. a budget refusal mid-fix: recorded, never repeated blindly
         from .budget import BudgetRefused
         from .providers import ProviderError
+        if incurred() and (isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
+            # The shared budget or the key's credit ran out under it: that says nothing about this fixer.
+            ctx.say(n, note_comment("fix stopped, not pushed", "the next call of the fix by "
+                                    f"`{provider.vendor}` was not sent ({safe(str(exc)[:120])}), after "
+                                    f"{counted.completed} model call(s). Nothing was pushed. Its cost so "
+                                    f"far is {money(charged()['cost_usd'])}, and it stays on this pull request's record.", ctx.secret,
+                                    {**base_record, "pushed": None, **charged(), "ok": False, "stopped": True,
+                                     "reason": "budget"}))
+            raise Deferred(f"not sent: {exc}"[:160]) from None
         if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred():
             _return_slot(ctx, n, spend, sent=False)
             # Refused or unreachable with nothing spent and nothing possibly billed:
@@ -2267,26 +2292,35 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
 
 def _in_lanes(ctx: Context, prs: list, one, lanes: int) -> list:
     """``one`` for every pull request, ``lanes`` at a time, results in order. One that found
-    the repository's money held by the others waits outside the lanes and is read afresh and
-    tried again when any of them ends, so cheap reviews make room in the same pass."""
+    the repository's money held by the others waits outside the lanes. For each one that ends,
+    one that waits is read afresh and tried again, so cheap reviews make room in the same pass."""
     results, waiting = [None] * len(prs), []
     with ThreadPoolExecutor(lanes, thread_name_prefix="qa") as pool:
         running = {pool.submit(one, pr): i for i, pr in enumerate(prs)}
         while running:
             done, _ = wait(running, return_when=FIRST_COMPLETED)
-            ended = False
+            ended = 0
             for future in done:
                 i, res = running.pop(future), future.result()
                 results[i] = res
                 if res is not None and res.pop("busy", False):
                     waiting.append(i)
                 else:
-                    ended = True
-            if waiting and (ended or not running):
-                for i in waiting:
-                    running[pool.submit(one, _afresh(ctx, prs[i]))] = i
-                waiting = []
+                    ended += 1
+            free = ended or (0 if running else lanes)
+            now, waiting = waiting[:free], waiting[free:]
+            for i in now:
+                running[pool.submit(_again, ctx, prs[i], one)] = i
     return results
+
+
+def _again(ctx: Context, pr: dict, one) -> dict | None:
+    """``one`` for a pull request that waited, unless it was closed or given another base."""
+    live = _afresh(ctx, pr)
+    if live.get("state", "open") != "open" or ((live.get("base") or {}).get("ref")
+                                               != (pr.get("base") or {}).get("ref")):
+        return {"pr": pr["number"], "status": "closed or moved to another base while it waited"}
+    return one(live)
 
 
 def _afresh(ctx: Context, pr: dict) -> dict:
