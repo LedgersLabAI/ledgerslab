@@ -51,3 +51,11 @@ assert.equal(context.stageElapsed([st, other], other, 2000), "Elapsed unknown");
 assert.equal(context.stageElapsed([{...st, ts: null}], {...st, ts: null}, 2000), "Elapsed unknown");
 assert.equal(context.stageElapsed([{...st, ts:0}, {...fin, ts:7300}], {...fin, ts:7300}, 9000), "Took 2h 2m");
 assert.equal(context.stageElapsed([{...st, ts:0}, {...fin, ts:7190}], {...fin, ts:7190}, 9000), "Took 2h 0m");
+
+// Filter chips: the first argument is the page, and the choice is the "f" parameter that each page reads.
+const chips = {URLSearchParams, h: (tag, props, ...kids) => ({props, kids: kids.flat()})};
+vm.runInNewContext(src.slice(src.indexOf("  function link("), src.indexOf("  function setQuery(")) +
+                   src.slice(src.indexOf("  function filterChips("), src.indexOf("  function searchBox(")), chips);
+const drawn = chips.filterChips("qa", {all: ["All open"], changes: ["Changes needed"]}, "changes", null).kids;
+assert.deepEqual(Array.from(drawn, c => c.props.href), ["#/qa?f=all", "#/qa?f=changes"]);
+assert.deepEqual(Array.from(drawn, c => c.props["aria-current"]), [null, "true"]);

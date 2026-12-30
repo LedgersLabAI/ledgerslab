@@ -227,7 +227,8 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   every open pull request of the projects this host reads, Caliber included: the
   verdict on its current version, open findings (a count), the reviewer, the cost
   and a link to GitHub. It reads QA's signed comments with
-  `LEDGERSLAB_TOWER_TOKEN` when the page is opened, at most once a minute. It
+  `LEDGERSLAB_TOWER_TOKEN` when the page is opened: at most once a minute, or
+  every ten seconds for a project whose last read failed. It
   starts no review, calls no model, writes nothing and keeps nothing on disk.
   Finding text, file names and code stay on GitHub, because a reviewed repository
   can be private. It needs no GitHub App connection: *Connect GitHub* is for agents

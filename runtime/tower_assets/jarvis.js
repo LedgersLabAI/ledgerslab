@@ -416,6 +416,7 @@
     return false;
   }
 
+  // ``base`` is the page the chips are on; the chosen filter is always the ``f`` parameter.
   function filterChips(base, filters, active, counts, extra = {}) {
     return h("div", {class: "chips", role: "navigation", "aria-label": "Filters"},
       Object.entries(filters).map(([key, [label]]) =>
@@ -1166,7 +1167,7 @@
       function findings(p) {
         if (!p.findings || p.state === "unknown") return "—";
         const n = p.findings.blocking + p.findings.other;
-        return !n ? "none" : `${p.findings.blocking} blocking, ${p.findings.other} minor`;
+        return !n ? "none" : `${p.findings.blocking} blocking, ${p.findings.other} other`;
       }
       function draw() {
         if (!data) return;
