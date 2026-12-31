@@ -1,5 +1,5 @@
 "use strict";
-try { sessionStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ }     // each sign-in gets the talking intro
+try { localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ }     // each sign-in gets the talking intro
 
 // Sign-in by invitation (#166, #336): each button shows only when it is switched on.
 (async () => {

@@ -128,6 +128,12 @@ def test_step_limit(tmp_path):
     assert "steps" in r["reply"] and len(model.prompts) == 5
 
 
+def test_a_model_that_is_not_registered_says_what_puts_it_right(tmp_path):
+    j, _, _ = brainy(tmp_path, BudgetRefused("model ajllm/standard is not registered"))
+    r = respond(j, "what needs me?")
+    assert "needs to register ajllm/standard in Admin and enable it" in r["reply"] and r["assistant_refused"] is True
+
+
 def test_spend_controls_fall_back_to_built_in_commands(tmp_path):
     j, _, _ = brainy(tmp_path, BudgetRefused("paid calls are off"))
     r = respond(j, "what needs me?")

@@ -168,6 +168,21 @@ def test_unknown_stays_unknown_without_github(tmp_path):
     assert "can't see" in respond(j, "what's happening with ledger's lab?")["reply"]
 
 
+def test_what_is_blocked_lists_the_blocked_tasks_even_when_none_needs_you(tmp_path):
+    j, _ = make_jarvis(tmp_path)
+    j.poll()
+    state = j.state()
+    assert respond(j, "what is blocked?")["reply"] == "Nothing is blocked."
+    task = state["tasks"][0]
+    j.state = lambda *a, **k: {**state, "attention": [], "tasks": [{**task, "status": "blocked", "attention": None}]}
+    r = respond(j, "what is blocked?")
+    assert r["reply"] == f"1 task is blocked: #{task['number']}, {task['title']}."
+    assert r["ui"] == [{"do": "select", "id": task["id"]}]
+    assert respond(j, "what needs me?")["reply"] == "Nothing needs you right now."
+    j.state = lambda *a, **k: {**state, "attention": [], "tasks": [{**task, "status": "merged"}]}
+    assert respond(j, "what is stuck?")["reply"] == "Nothing is blocked."
+
+
 def test_questions_are_grounded(tmp_path):
     j, _ = make_jarvis(tmp_path)
     j.poll()
@@ -206,6 +221,8 @@ def test_a_new_task_can_carry_its_own_spending_limit(tmp_path):
     j.execute(r["proposal"]["token"])
     assert "\nBudget: $2.50\n" in bodies[0]
     assert respond(j, "create a task: make sign-in load faster with a limit of $0", can_write=True)["proposal"] is None
+    assert respond(j, "create a task: make sign-in load faster with a limit of $1000.01", can_write=True)["proposal"] is None
+    assert respond(j, "create a task: make sign-in load faster with a limit of $1000", can_write=True)["proposal"]
     r = respond(j, "create a task: explain the $5 limit on the spend page", can_write=True)      # words, not a limit
     assert "at most" not in r["proposal"]["summary"]
 
@@ -1444,3 +1461,14 @@ def test_the_spend_meter_never_shows_an_unknown_cost_as_zero():
                          capture_output=True, text=True, check=True).stdout
     assert _json.loads(out) == ["cost unknown: 1 answer with no cost reported and 1 failed call", "$0.012",
                                 "$0.012 known, plus 2 failed calls", "cost unknown: 1 failed call"]
+
+
+def test_when_github_was_never_read_no_answer_says_nothing_is_waiting(tmp_path):
+    j, reader = make_jarvis(tmp_path)
+
+    def down(*a, **k):
+        raise OSError("offline")
+    j.tower._get = down
+    j.poll()
+    for asked in ("brief me", "status", "what needs me?", "which agents are working?"):
+        assert respond(j, asked)["reply"].startswith("I can't read GitHub just now"), asked
