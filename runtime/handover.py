@@ -340,6 +340,7 @@ class Handover:
         self.reassigned_to: dict[str, str] = {}  # per stage, this round: who it was handed to
         self._builder: str | None = None
         self.failures: list[dict] = []  # attempts that ended without a result
+        self.failures_built = 0  # how many of them came before the last signed build
         # Signed failures where the model, not the task, failed (policy.broken_model),
         # at a review, red-team or final-check stage: round, head, stage, vendor,
         # reason. That vendor is not paid again for that head in that round (#193).
@@ -476,6 +477,7 @@ class Handover:
                     self.verified_head = result
                 if stage == READY:
                     self.builders.add(event["vendor"])
+                    self.failures_built = len(self.failures)
                     self.builder_notes = handover_notes(event.get("notes"))
                 index = STAGES.index(stage) + 1
                 self.stage = STAGES[index] if index < len(STAGES) else AWAITING_CI
