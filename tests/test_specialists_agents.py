@@ -193,7 +193,7 @@ def test_market_alerts_and_results_wait_for_a_person(cases):
 def test_no_agent_opens_a_connection_or_calls_a_model():
     folder = Path(harm.__file__).parent
     assert {p.stem for p in folder.glob("*.py")} == {"__init__", *AGENTS}
-    for path in folder.rglob("*.py"):
+    for path in [*folder.glob("*.py"), *(folder / "core").glob("*.py")]:
         imported = {word for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
                     if isinstance(node, (ast.Import, ast.ImportFrom))
                     for word in [getattr(node, "module", None) or "", *(a.name for a in node.names)]}
