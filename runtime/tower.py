@@ -522,13 +522,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     administrator counts as one, and a member reaches only ``MEMBER_PATHS``."""
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
-    public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
+    public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
     assets = {
         "/login": ("text/html; charset=utf-8", "login.html"),
         "/login.js": ("text/javascript; charset=utf-8", "login.js"),
-        "/login-intro.js": ("text/javascript; charset=utf-8", "login-intro.js"),
-        "/login-sound.js": ("text/javascript; charset=utf-8", "login-sound.js"),
         "/login.css": ("text/css; charset=utf-8", "login.css"),
         "/": ("text/html; charset=utf-8", "jarvis.html" if jarvis is not None else "index.html"),
         "/tower": ("text/html; charset=utf-8", "index.html"),
@@ -549,6 +547,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower.js": ("text/javascript; charset=utf-8", "tower.js"),
         "/admin": ("text/html; charset=utf-8", "admin.html"),
         "/admin.css": ("text/css; charset=utf-8", "admin.css"),
+        "/room.css": ("text/css; charset=utf-8", "room.css"),
         "/admin.js": ("text/javascript; charset=utf-8", "admin.js"),
         "/brand.css": ("text/css; charset=utf-8", "brand.css"),
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),

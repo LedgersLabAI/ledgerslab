@@ -155,3 +155,9 @@ pre.raw { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wra
 .dep-agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
 .dep-agent { display: grid; justify-items: center; gap: 5px; padding: 16px 8px; border: 1px solid var(--line-strong); border-radius: 14px; color: inherit; } .dep-agent small { color: var(--muted); } .dep-agent:hover { text-decoration: none; background: #1C5CFF26; }
 #view .vav.logo { background: #fff; }
+@media (max-width: 760px) { #view .feed-row .tag { margin-left: auto; } #view .feed-row .spacer { order: 9; flex: 1 0 100%; white-space: normal; } }
+#view .glass:empty { display: none; }
+@media (max-width: 760px) { #page-sub { display: none; } }
+@media (max-width: 760px) { #view .toolbar input[type="search"], #view .toolbar .search { flex: 1 0 100%; } }
+.tour-say { color: #C9B6FF; font-weight: 600; } :root[data-theme="light"] .tour-say { color: #5B3FC4; }
+#view .tour-step { display: grid; grid-template-columns: auto 1fr; gap: 14px; } .tour-step > i { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #1C5CFF; color: #fff; font: 700 14px Inter, sans-serif; } .tour-step h2, .tour-step p { margin: 0 0 6px; } .tour-step h2 { font: 600 18px/1.3 "Space Grotesk", sans-serif; }

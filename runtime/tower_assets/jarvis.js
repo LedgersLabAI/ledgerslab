@@ -363,9 +363,9 @@
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
   const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
-    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide"};
+    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
   const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
-    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works"};
+    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
   const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
   let current = null;
   function mount(focus) {
@@ -634,11 +634,12 @@
 
   // ---- All screens, and the few things that apply to every one of them
   PAGES.more = {title: "All screens", sub: "Click one, or ask for it by name.", mount(root) {
-    root.append($("tools"), h("div", {class: "qcards"}, ORDER.map((n) => h("a", {class: "qcard glass", href: link(n)}, h("b", {text: SCREENS[n]}), h("span", {text: ABOUT[n]})))));
+    root.append($("tools"), h("div", {class: "qcards"}, ORDER.map((n) => h("a", {class: "qcard glass", href: link(n)}, h("b", {text: SCREENS[n]}), h("span", {text: ABOUT[n]}))),
+      ...[["/admin", "Admin", "Budgets, people and switches"], ["/tower", "Control Tower", "Engineering, read-only"]].map(([to, name, about]) => h("a", {class: "qcard glass", href: to}, h("b", {text: name}), h("span", {text: about})))));
     return {};
   }};
   // ---- What I did: this visit's changes, newest first, each with its undo; then what the agents did
-  PAGES.log = {title: "What I did", sub: "Everything I changed for you since you opened this page, then what the agents did", mount(root) {
+  PAGES.log = {title: "Everything I did", sub: "Everything I changed for you since you opened this page, then what the agents did", mount(root) {
     const mine = h("div"), theirs = h("div");
     root.append(panel("Since you opened this page", {}, mine), panel("What the agents did", {more: ["History and replay", link("replay")]}, theirs));
     return {update() {
@@ -2070,28 +2071,37 @@
     },
   };
 
-  // ---- First-visit tour (approved screens, 17 Dec 2026)
+  // ---- First-visit tour (approved screens, 31 Dec 2026): it says each step, and you can answer out loud
   const TOUR = [
-    ["Connect your first repository", "Open Projects and press Connect GitHub. Choose which repositories the agents may work on; they can’t see any others."],
-    ["Set up the project", "On Projects, switch it on and set its weekly budget and branch. Work stops cleanly at the budget."],
-    ["Give a mission", "On Missions, describe the outcome. Quadrahelm reads the repository and plans tasks with a cost cap for each. Choose the tasks, then press Go."],
-    ["Watch it, stop it", "Each task is built, reviewed by a different AI, red-teamed and tested. Stop mission halts one mission; Emergency stop, at the top, halts every agent."],
-    ["You merge", "Finished work arrives as a pull request. Nothing reaches production until you merge it. No AI ever makes a payment."],
+    ["Connect your first repository", "Choose which repositories the agents may work on. They can’t see any others.", "Connect GitHub."],
+    ["Set up the project", "Switch it on, and set its weekly budget and branch. Work stops cleanly at the budget.", "Open projects."],
+    ["Give a mission", "Describe the outcome. I read the repository and plan tasks with a cost cap for each. You choose the tasks, then say go.", "Open missions."],
+    ["Watch it, stop it", "Each task is built, reviewed by a different AI, red-teamed and tested. You can stop one mission, or every agent.", "Emergency stop."],
+    ["You merge", "Finished work arrives as a pull request. Nothing reaches production until you merge it. No AI ever makes a payment.", "Anything ready to merge?"],
   ];
+  let touring = null;
   function showTour(force) {
     try { if (!force && localStorage.getItem("jarvis.tour.done")) return; } catch (e) { if (!force) return; }
+    if (touring) touring.done();
     let i = 0;
-    const title = h("h2", {}), body = h("p", {}), step = h("p", {class: "muted"});
+    const title = h("h2", {}), body = h("p", {}), step = h("p", {class: "muted"}), words = h("p", {class: "tour-say"});
     const next = h("button", {type: "button", class: "primary"}), skip = h("button", {type: "button", class: "btn", text: "Skip the tour"});
     const box = h("div", {class: "tour", role: "dialog", "aria-modal": "true", "aria-label": "Welcome tour"},
-      h("div", {class: "tour-card glass"}, step, title, body, h("div", {class: "btn-row"}, next, skip)));
-    const done = () => { try { localStorage.setItem("jarvis.tour.done", "1"); } catch (e) { /* storage off: fine */ } box.remove(); };
-    const draw = () => { step.textContent = `Welcome to Quadrahelm · step ${i + 1} of ${TOUR.length}`; title.textContent = TOUR[i][0]; body.textContent = TOUR[i][1]; next.textContent = i === TOUR.length - 1 ? "Finish" : "Next"; next.focus(); };
-    next.addEventListener("click", () => { if (++i >= TOUR.length) done(); else draw(); });
+      h("div", {class: "tour-card glass"}, step, title, body, words, h("div", {class: "btn-row"}, next, skip)));
+    const done = () => { if (!touring) return; touring = null; window.removeEventListener("hashchange", done); stopSpeaking(); try { localStorage.setItem("jarvis.tour.done", "1"); } catch (e) { /* storage off: fine */ } box.remove(); };
+    const draw = () => { const [name, about, ask] = TOUR[i]; step.textContent = `Welcome to Quadrahelm · step ${i + 1} of ${TOUR.length}`; title.textContent = name; body.textContent = about; words.textContent = `Say “${ask}”`; next.textContent = i === TOUR.length - 1 ? "Finish" : "Next"; next.focus(); if (canLive()) speak(`${name}. ${about}`, true); };
+    const on = () => { if (++i >= TOUR.length) done(); else draw(); };
+    next.addEventListener("click", on);
     skip.addEventListener("click", done);
     box.addEventListener("keydown", (e) => { if (e.key === "Escape") done(); });
+    touring = {next: on, done}; window.addEventListener("hashchange", done);      // "connect GitHub": that screen takes over
     document.body.append(box); draw();
   }
+  PAGES.tour = {title: "First-visit tour", sub: "Five steps. I say each one, and you can answer out loud.", mount(root) {
+    root.append(...TOUR.map(([name, about, ask], i) => h("article", {class: "glass panel tour-step"}, h("i", {text: String(i + 1), "aria-hidden": "true"}), h("div", {}, h("h2", {text: name}), h("p", {text: about}), h("p", {class: "tour-say", text: `Say “${ask}”`})))),
+      h("div", {class: "btn-row"}, h("button", {type: "button", class: "primary", text: "Take the tour", on: {click: () => showTour(true)}})));
+    return {};
+  }};
 
   // ---- Map
   let agentFilter = null, showDone = false;
@@ -2643,9 +2653,13 @@
       const dots = h("div", {class: "dots", role: "group", "aria-label": "Colour"}, [["blue", "#1C7DFF"], ...["red", "orange", "gold", "yellow", "green", "teal", "purple", "pink", "silver"].map((n) => [n, Look.parse(n).hex])].map(([n, hex]) => {
         const on = n === "blue" ? !prefs.look : prefs.look === hex;
         return h("button", {type: "button", title: n, "aria-label": n, "aria-pressed": String(on), on: {click: () => change({do: "colour", to: n})}}, h("i", {style: "background:" + hex})); }));
-      youBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
-        h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox),
-        h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
+      const naming = h("div", {hidden: ""}), change1 = h("button", {type: "button", class: "btn", "aria-expanded": "false", "aria-controls": "naming", text: "Change", on: {click: () => {
+        naming.hidden = !naming.hidden; change1.textContent = naming.hidden ? "Change" : "Done"; change1.setAttribute("aria-expanded", String(!naming.hidden)); if (!naming.hidden) nameBox.focus(); }}});
+      naming.id = "naming";
+      youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: myName() ? `I call you ${myName()}` : "I don’t know your name yet"}), h("small", {text: "Or say “call me…”."})), change1), naming);
+      naming.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
+        h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox));
+      youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
         h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox);
       prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
@@ -3055,6 +3069,8 @@
   async function ask(text, opts = {}) {
     text = (text || "").trim();
     voiceTurn = !!opts.voice;
+    if (touring && /^(?:ok(?:ay)?[,.]? )?(?:next|carry on|continue|go on|yes|ok(?:ay)?)[.!]?$/i.test(text)) return touring.next();
+    if (touring && /^(?:skip|finish|end|stop|close)(?: the tour| it)?[.!]?$/i.test(text)) return touring.done();
     if (!text && attached) text = "Summarise this file.";
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
