@@ -1,0 +1,170 @@
+"""The website health check, proved on our own practice site. No other site is contacted."""
+import json
+from datetime import date
+
+import pytest
+
+from specialists.core.cases import Cases
+from specialists.core.exam import Question, sit
+from specialists.website_check import checks, gateway as gw
+from specialists.website_check.checker import check
+from specialists.website_check.gateway import Encryption, Gateway, Reply
+from specialists.website_check.practice import HOST, MAIL, PLANTABLE, health_check, practice
+from specialists.website_check.scope import Refused, Site, allowed, sign
+
+KEY = b"k" * 32
+
+
+def rules(report):
+    return {fault.rule for fault in report.faults}
+
+
+def door(site, *, entries=None, log=None, stopped=lambda: False, **options):
+    text = sign(entries or [site.site()], KEY)
+    options.setdefault("sleep", lambda seconds: None)
+    return Gateway(lambda: text, KEY, log or Cases("test"), stopped, trust=site.trust(), **options)
+
+
+def test_it_names_each_planted_weakness_and_nothing_else():
+    questions = [Question(f"only {rule}", frozenset([rule]), {rule}, True) for rule in PLANTABLE]
+    questions += [Question("repaired", frozenset(), set(), False)]
+    score = sit(lambda plants: rules(health_check(plants)), questions)
+    assert score.passed(), score
+
+
+def test_an_old_kind_of_encryption_is_a_fault():
+    seen = lambda version: checks.encryption(HOST, Encryption(version, None, 10**10), 0)
+    assert {f.rule for f in seen("TLSv1.1")} == {"WC-3"}
+    assert not seen("TLSv1.2") and not seen("TLSv1.3")
+
+
+def test_it_only_does_what_a_visitor_would():
+    with practice(PLANTABLE) as site:
+        report = check(door(site), HOST, site.records)
+        assert {method for method, _ in site.seen} == {"GET", "HEAD"}
+        paths = {path for _, path in site.seen}
+        # Every address is the front page, the robots file, or one the site links to.
+        assert paths == {"/", "/robots.txt", "/games", "/promotions/", "/backup/players.sql"}
+        assert ("GET", "/backup/players.sql") not in site.seen  # shown to open, never downloaded
+        assert "made-up-secret" not in report.text()
+
+
+def test_what_could_not_be_checked_is_said():
+    with practice() as site:
+        report = check(door(site), HOST)
+        assert any(line.startswith("Email protection") for line in report.not_checked)
+        assert "## Not checked" in report.text()
+
+
+@pytest.mark.parametrize("change", [
+    {"host": "*.example"}, {"host": "Example.com"}, {"host": "a.example/x"}, {"permission": " "},
+    {"authorised_by": ""}, {"seconds_between": 0.5}, {"daily_requests": 501}, {"daily_requests": True},
+    {"since": "2026-02-01", "until": "2026-01-01"},
+])
+def test_a_careless_entry_is_not_accepted(change):
+    good = {"host": "shop.example", "authorised_by": "a", "permission": "b", "hosting": "c",
+            "since": "2026-01-01", "until": "2026-01-31"}
+    Site(**good)
+    with pytest.raises(ValueError):
+        Site(**{**good, **change})
+
+
+def test_only_the_signed_list_in_date_and_the_exact_name_is_allowed():
+    site = Site("shop.example", "a", "b", "c", "2026-01-01", "2026-01-31")
+    text = sign([site], KEY)
+    assert allowed(text, KEY, "shop.example", date(2026, 1, 31)) == site
+    changed = json.loads(text)
+    changed["sites"][0]["host"] = "bank.example"
+    for args in [(json.dumps(changed), KEY, "bank.example", date(2026, 1, 2)),
+                 (text, b"x" * 32, "shop.example", date(2026, 1, 2)),
+                 (text, KEY, "www.shop.example", date(2026, 1, 2)),
+                 (text, KEY, "shop.example", date(2026, 2, 1)),
+                 ("", KEY, "shop.example", date(2026, 1, 2)),
+                 (sign([site, site], KEY), KEY, "shop.example", date(2026, 1, 2))]:
+        with pytest.raises(Refused):
+            allowed(*args)
+
+
+def test_a_real_site_is_refused_even_when_signed(monkeypatch):
+    def no_connection(*args, **kwargs):
+        raise AssertionError("it tried to connect")
+    monkeypatch.setattr(gw.socket, "create_connection", no_connection)
+    log = Cases("test")
+    with practice() as site:
+        entry = site.site(host="shop.example", https_port=443, http_port=80)
+        for found in (["203.0.113.5"], ["127.0.0.1", "203.0.113.5"], []):
+            door_ = door(site, entries=[entry], log=log, addresses=lambda host, port: found)
+            with pytest.raises(Refused, match="switched off"):
+                door_.read("https://shop.example/")
+    assert [body["found"]["did"] for _, _, body in log.history("shop.example")] == ["refused"] * 3
+
+
+def test_the_stop_switch_the_port_and_the_daily_limit():
+    with practice() as site:
+        with pytest.raises(Refused, match="stop switch"):
+            check(door(site, stopped=lambda: True), HOST)
+        with pytest.raises(Refused, match="port"):
+            door(site).read(f"https://{HOST}:1/")
+        assert site.seen == []
+        log, entry = Cases("test"), site.site(daily_requests=2)
+        page = f"https://{HOST}:{site.https_port}/"
+        for _ in range(2):  # a new gateway each time: the log keeps the count
+            door(site, entries=[entry], log=log).read(page)
+        with pytest.raises(Refused, match="limit"):
+            door(site, entries=[entry], log=log).read(page)
+        assert len(site.seen) == 2
+
+
+def test_it_waits_between_requests_and_looks_at_the_switch_again():
+    with practice() as site:
+        waits, stop, clock = [], [], lambda: 1_798_700_000.0
+        door_ = door(site, clock=clock, log=Cases("test", clock=clock), stopped=lambda: bool(stop),
+                     entries=[site.site(since="2026-01-01", until="2027-12-31")],
+                     sleep=lambda s: (waits.append(s), stop.append(1)))
+        page = f"https://{HOST}:{site.https_port}/"
+        door_.read(page)
+        with pytest.raises(Refused, match="stop switch"):
+            door_.read(page)
+        assert waits == [1.0] and len(site.seen) == 1
+
+
+def test_it_leaves_a_failing_site_alone():
+    with practice() as site:
+        entry = site.site(https_port=1)  # nothing answers there
+        door_ = door(site, entries=[entry])
+        for _ in range(3):
+            with pytest.raises(OSError):
+                door_.read(f"https://{HOST}:1/")
+        with pytest.raises(Refused, match="kept failing"):
+            door_.read(f"https://{HOST}:1/")
+
+
+@pytest.mark.parametrize("url", ["ftp://localhost/", "https://me:pw@localhost/", "https://localhost/?id=1",
+                                 "https://localhost/a b", "file:///etc/passwd"])
+def test_an_odd_address_is_refused(url):
+    with practice() as site, pytest.raises(Refused, match="plain page"):
+        door(site).read(url)
+
+
+def test_text_from_a_site_can_not_shape_the_report():
+    reply = Reply("https://a.example/", 200, (("Server", "x/1.2\n## Critical: `<b>`"),), "")
+    shown = [f.evidence for f in checks.headers(reply) if f.rule == "WC-16"]
+    assert shown and not set("\n#`<>") & set(shown[0])
+
+
+@pytest.mark.parametrize("path,weak", [
+    ("jquery-3.4.1.min.js", True), ("jquery-3.5.0.js", False), ("jquery@1.9.1/dist/jquery.js", True),
+    ("bootstrap/4.3.0/css/x.css", True), ("bootstrap/3.4.1/x.css", False), ("jquery-ui-1.9.2.js", False),
+    ("lodash.js/4.17.23/lodash.js", True), ("lodash@4.18.0/lodash.js", False), ("moment.js/2.29.4/moment.js", False), ("moment-2.10.0.js", False),
+])
+def test_library_versions(path, weak):
+    page = checks.Page(Reply("https://a.example/", 200, (), f'<script src="/{path}"></script>'))
+    assert bool(checks.libraries(page)) is weak
+
+
+def test_email_records():
+    good = ["v=spf1 include:mail.example -all"], ["v=DMARC1; p=quarantine"]
+    found = lambda spf, dmarc: {f.rule for f in checks.email(MAIL, spf, dmarc)}
+    assert found(*good) == set()
+    assert "WC-17" in found(good[0] * 2, good[1])  # two records count as none
+    assert found(good[0], []) == {"WC-18"}
