@@ -3003,8 +3003,11 @@
     const text = "Quadrahelm’s server isn’t answering. It’s probably restarting, which takes a minute or two. I’ll tell you when it’s back.";
     if (busy) { Object.assign(busy, {busy: false, err: true, text, at: Date.now()}); renderConvo(); } else say("jarvis", text, {err: true});
     const look = async () => {
-      if (!Restart || !await Restart.up()) { gone = setTimeout(look, 3000); return; }
-      await refresh(); gone = null;
+      let back = await api("/healthz", undefined, {soft: true, timeout: 10000}).then((r) => r.ok === true, () => false);
+      // It can go away again before the page has caught up: only a page that has caught up says it's back.
+      if (back) try { await refresh(); back = !(stateError && (stateError.down || !stateError.status)); } catch (err) { console.error(err); }
+      if (!back) { gone = setTimeout(look, 3000); return; }
+      gone = null;
       if (!asleep) say("jarvis", "I’m back. Please ask me again.");
     };
     gone = setTimeout(look, 3000);

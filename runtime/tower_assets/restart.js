@@ -18,12 +18,17 @@
     if (api.incomplete) return;
     api.incomplete = true;
     let before = [];
-    try { before = JSON.parse(sessionStorage.getItem(KEY) || "[]").filter((t) => Date.now() - t < WITHIN); } catch (_) { before = null; }
+    const keep = (list) => sessionStorage.setItem(KEY, JSON.stringify(list));
+    try { before = JSON.parse(sessionStorage.getItem(KEY) || "[]").filter((t) => Date.now() - t < WITHIN); keep(before); }
+    catch (_) {                                 // nothing can be kept here: one try, which the browser itself remembers
+      const nav = performance.getEntriesByType("navigation")[0];
+      before = nav && nav.type !== "reload" ? [] : null;
+    }
     if (!before || before.length >= MOST) return words(STUCK);      // never reload for ever
     words(WAIT);
     const look = async () => {
       if (!await up()) return setTimeout(look, EVERY);
-      try { sessionStorage.setItem(KEY, JSON.stringify([...before, Date.now()])); } catch (_) { return words(STUCK); }
+      try { keep([...before, Date.now()]); } catch (_) { /* the browser says it was reloaded */ }
       window.location.reload();
     };
     setTimeout(look, EVERY);

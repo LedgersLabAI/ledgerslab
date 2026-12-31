@@ -422,3 +422,20 @@ def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
     assert card[0] >= 14 and card[1] <= width - 14
     for inside in (button, field):
         assert inside[0] >= card[0] + 14 and inside[1] <= card[1] - 14
+
+
+@pytest.mark.parametrize("width,height,screen", [(320, 568, ""), (360, 640, ""), (390, 844, ""), (800, 600, "spend"), (1440, 900, "spend")])
+def test_the_hint_in_the_typing_box_is_never_cut(page, width, height, screen):
+    page.set_viewport_size({"width": width, "height": height})
+    if screen:
+        page.evaluate("(s) => { location.hash = '#' + s; }", screen)
+        page.wait_for_selector("#space.open")
+    if not page.locator("#ask-text").is_visible():
+        page.click("#kbd")
+    page.wait_for_timeout(700)
+    hint, needs, room = page.evaluate("""() => { const t = document.getElementById('ask-text'), s = getComputedStyle(t), c = document.createElement('canvas').getContext('2d');
+      c.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+      return [t.placeholder, c.measureText(t.placeholder).width, t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)]; }""")
+    assert hint and needs <= room, (hint, needs, room)
+    if width in (390, 1440):
+        assert hint == "Type to Quadrahelm"

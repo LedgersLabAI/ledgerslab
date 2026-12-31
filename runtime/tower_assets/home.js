@@ -41,16 +41,19 @@
   const space = $("space"), win = $("win");
   const boxes = new Map(), loud = {};
   let spots = null, open = null, only = null, lit = [], away = 0, last = performance.now(), born = 0;
+  // The hint is never cut in half: a narrow typing box gets a shorter one.
+  function hint() { const t = $("ask-text"); if (t.clientWidth) t.placeholder = t.clientWidth < 196 ? "Type here" : "Type to Quadrahelm"; }
   function lay() {
     if (open) {
       if (space.clientWidth <= 760) space.style.setProperty("--ft", Math.max(112, $("talkbox").offsetTop + $("talkbox").offsetHeight + 10) + "px");
       else space.style.setProperty("--room", Math.max(90, $("foot").offsetTop - $("talkbox").offsetTop - 10) + "px");   // the words stop above the typing box
-      return;
+      return hint();
     }
     spots = places({W: space.clientWidth, H: space.clientHeight, low: $("foot").offsetTop - 12, talk: $("talkbox").offsetHeight, names: [...boxes.keys()], loud, lit, only, typing: space.classList.contains("typing")});
     const put = (n, v) => space.style.setProperty("--" + n, v + "px");
     put("sy", spots.cy); put("ss", spots.size); put("tb", spots.words.bottom); put("cw", spots.words.width);
     for (const [n, b] of boxes) { const s = spots.out[n]; b.style.display = s ? "" : "none"; if (s) { b.classList.toggle("tight", s.h < 142); b.classList.toggle("small", s.h < 112); } }
+    hint();
   }
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   // The small panels: [{page, name, big, small, rows: [{logo, text}], bars: [0 to 1], meter: 0 to 1, loud, busy}]

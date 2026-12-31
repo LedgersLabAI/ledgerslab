@@ -13,9 +13,9 @@ pytestmark = pytest.mark.skipif(not CHROME, reason="Chrome is not installed")
 WORDS = "() => document.getElementById('it').textContent"
 
 
-def host_error(route):
+def host_error(route, status=502):
     """What the host itself answers with while the server is away: a page, not JSON."""
-    route.fulfill(status=502, content_type="text/html", body="<!DOCTYPE html><title>502</title>Bad Gateway")
+    route.fulfill(status=status, content_type="text/html", body="<!DOCTYPE html><title>502</title>Bad Gateway")
 
 
 @pytest.fixture
@@ -43,7 +43,7 @@ def test_a_file_lost_in_a_restart_is_explained_and_the_page_opens_again_by_itsel
 def test_a_file_that_never_comes_back_stops_the_reloading(page, faults):  # noqa: F811
     opened = []
     page.on("domcontentloaded", lambda _: opened.append(1))
-    page.route("**/talk.js", host_error)
+    page.route("**/talk.js", lambda r: host_error(r))
     page.evaluate("() => sessionStorage.setItem('quadrahelm.reloads', JSON.stringify([1, 2, 3].map((n) => Date.now() - n * 1000)))")
     page.reload()
     page.wait_for_function("() => document.getElementById('it').textContent.includes('still isn’t loading')")
@@ -53,15 +53,44 @@ def test_a_file_that_never_comes_back_stops_the_reloading(page, faults):  # noqa
     assert faults == []
 
 
-def test_a_question_during_a_restart_says_so_and_says_when_it_is_back(page, faults):  # noqa: F811
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_a_question_during_a_restart_says_so_and_says_when_it_is_back(page, faults, status):  # noqa: F811
     down = {"on": True}
     for path in ("**/api/jarvis/command", "**/healthz"):
-        page.route(path, lambda r: host_error(r) if down["on"] else r.continue_())
+        page.route(path, lambda r: host_error(r, status) if down["on"] else r.continue_())
     type_in(page, "what is the oldest open task about")
     page.wait_for_function("() => document.getElementById('it').textContent.includes('probably restarting')")
     type_in(page, "and the newest one")
     page.wait_for_function("() => document.getElementById('it').textContent.includes('Still no answer')")
     down["on"] = False
+    page.wait_for_function("() => document.getElementById('it').textContent === 'I’m back. Please ask me again.'")
+    assert faults == []
+
+
+def test_it_does_not_say_it_is_back_while_the_server_comes_and_goes(page, faults):  # noqa: F811
+    down, asked = {"on": True}, []
+
+    def state(route):
+        asked.append(1)
+        host_error(route) if down["on"] else route.fallback()
+    page.route("**/api/jarvis/command", lambda r: host_error(r))
+    page.route("**/api/jarvis/state*", state)       # /healthz answers, but the page still can't catch up
+    type_in(page, "what is the oldest open task about")
+    page.wait_for_function("() => document.getElementById('it').textContent.includes('probably restarting')")
+    page.wait_for_timeout(4500)
+    assert asked and "I’m back" not in page.evaluate(WORDS)
+    down["on"] = False
+    page.wait_for_function("() => document.getElementById('it').textContent === 'I’m back. Please ask me again.'")
+    assert faults == []
+
+
+def test_without_its_restart_watcher_the_page_still_says_when_the_server_is_back(page, faults):  # noqa: F811
+    page.route("**/restart.js", lambda r: host_error(r))
+    page.reload()
+    page.wait_for_function("() => document.querySelectorAll('#minis .mini').length > 0")
+    assert page.evaluate("() => window.QuadrahelmRestart === undefined")
+    page.route("**/api/jarvis/command", lambda r: host_error(r))
+    type_in(page, "what is the oldest open task about")
     page.wait_for_function("() => document.getElementById('it').textContent === 'I’m back. Please ask me again.'")
     assert faults == []
 
