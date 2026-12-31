@@ -784,7 +784,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
             session = team["sessions"].issue(user["id"], user["login"], token, provider, admitted[1])
-            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
+            # The newest sign-in is who you are: it ends an earlier password one in this browser.
+            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags(),
+                                   f"{SESSION_COOKIE}=; Max-Age=0" + self._flags()])
 
         def _team_api(self, method, path):
             if team is None:
@@ -1304,10 +1306,6 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             extra = []
             if path == "/logout":
                 cookie = f"{SESSION_COOKIE}=; Max-Age=0" + flags
-                if team is not None:
-                    who = team["sessions"].read(self.headers.get("Cookie"))
-                    team["sessions"].end((who or {}).get("sid"))
-                    extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             else:
                 try:
                     token = json.loads(self._body(4096)).get("token")
@@ -1318,6 +1316,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     status = {"unconfigured": 503, "locked": 429}.get(verdict, 401)
                     return self._json(status, {"error": "sign-in refused"})
                 cookie = f"{SESSION_COOKIE}={hosting['session'].issue()}; Max-Age=43200" + flags
+            # Signing out, or in with the password, ends a Google or GitHub sign-in in this browser.
+            if team is not None:
+                who = team["sessions"].read(self.headers.get("Cookie"))
+                team["sessions"].end((who or {}).get("sid"))
+                extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             body = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")

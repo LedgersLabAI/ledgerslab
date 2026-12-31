@@ -64,7 +64,7 @@ Panels float round the globe: what needs you, agents, work, spending, QA, what w
 
 ## A screen
 
-- Title, at most one line under it, "4 of 27" with arrows, then Close. On a phone the line is left out, and a swipe turns the page.
+- Title, at most one line under it, "4 of 28" with arrows, then Close. On a phone the line is left out, and a swipe turns the page.
 - Related screens share a row of tabs directly under the title.
 - What matters first: what needs you, then what is happening, then the history.
 - Deeper pages show a trail back at the top.

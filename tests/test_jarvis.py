@@ -206,6 +206,8 @@ def test_a_new_task_can_carry_its_own_spending_limit(tmp_path):
     j.execute(r["proposal"]["token"])
     assert "\nBudget: $2.50\n" in bodies[0]
     assert respond(j, "create a task: make sign-in load faster with a limit of $0", can_write=True)["proposal"] is None
+    assert respond(j, "create a task: make sign-in load faster with a limit of $1000.01", can_write=True)["proposal"] is None
+    assert respond(j, "create a task: make sign-in load faster with a limit of $1000", can_write=True)["proposal"]
     r = respond(j, "create a task: explain the $5 limit on the spend page", can_write=True)      # words, not a limit
     assert "at most" not in r["proposal"]["summary"]
 

@@ -90,8 +90,9 @@
   }
   async function loadMine() {
     let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (err) { meFault = "What I remember about you couldn't be read: " + err.message; if (route().name === "you") mount(); return; }
-    // The first time, what this browser already knew moves in with your sign-in. Somebody else's never does.
-    if (!d.known && !prefs.meOf) { me = d; prefs.meOf = d.tag; savePrefs(); } else takeMine(d);
+    // What this browser knew before memory was kept by sign-in could be anybody's, so it moves in only with the shared
+    // password or on your own machine, never into one person's Google or GitHub sign-in.
+    if (!d.known && !prefs.meOf && ["password", "local"].includes(d.via)) { me = d; prefs.meOf = d.tag; savePrefs(); } else takeMine(d);
     applyLook(); renderChrome(); if (["you", "settings", "dashboard"].includes(route().name) && !document.activeElement.matches("#view input")) mount();
   }
   // What to call you: the name you chose, on this device, or else the one the host is set up with.
@@ -362,9 +363,9 @@
     [["settings", "Settings"], ["controls", "Controls"]],
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
-  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
+  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
     performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
-  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
+  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
     performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
   const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
   let current = null;

@@ -169,3 +169,39 @@ def test_drop_downs_keep_the_field_colour_and_draw_their_own_arrow(page):
     page.wait_for_selector(".ms-field select")
     look = page.evaluate("() => { const s = getComputedStyle(document.querySelector('.ms-field select')); return [s.appearance, s.backgroundImage.includes('gradient'), parseFloat(s.paddingRight) >= 24]; }")
     assert look == ["none", True, True]
+
+
+@pytest.mark.parametrize("via,known,held_by,name", [
+    ("google", False, None, ""),               # a name left in a shared browser is not this person's
+    ("password", False, None, "Zed"),          # the shared password's memory takes in what the browser knew
+    ("password", False, "someone-else", ""),
+    ("google", True, "someone-else", "Priya")])
+def test_a_name_left_in_the_browser_never_becomes_another_persons(page, via, known, held_by, name):
+    sent = []
+
+    def me(route):
+        if route.request.method == "POST":
+            sent.append(route.request.post_data_json)
+        route.fulfill(json={"name": "Priya" if known else "", "sound": "", "look": "", "facts": [], "known": known,
+                            "via": via, "login": None, "tag": "mine"})
+    page.route("**/api/jarvis/me", me)
+    page.context.add_init_script("localStorage.setItem('jarvis.prefs', JSON.stringify({intro: false, callMe: 'Zed', meOf: %s}))" % json.dumps(held_by))
+    page.reload()
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('jarvis.prefs')).meOf === 'mine'")
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => JSON.parse(localStorage.getItem('jarvis.prefs')).callMe") == name
+    assert [s["name"] for s in sent if s.get("name")] == (["Zed"] if via == "password" and not held_by else [])
+
+
+def test_single_calls_opens_by_name_and_home_asks_before_acting(page):
+    type_in(page, "open single calls")
+    page.wait_for_function("() => location.hash === '#/calls'")
+    page.evaluate("() => { location.hash = '#/'; }")
+    type_in(page, "stop everything")
+    page.wait_for_selector("#acts button.go")
+    assert page.locator("#acts button").all_inner_texts() == ["Yes, go ahead", "Not now"] and page.confirmed == []
+    page.once("dialog", lambda d: d.accept("Testing"))          # the emergency stop asks why, for the audit log
+    page.locator("#acts button", has_text="Yes, go ahead").click()
+    page.wait_for_timeout(500)
+    assert [c["reason"] for c in page.confirmed] == ["Testing"]
+
