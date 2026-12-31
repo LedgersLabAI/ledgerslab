@@ -42,7 +42,11 @@
   const boxes = new Map(), loud = {};
   let spots = null, open = null, only = null, lit = [], away = 0, last = performance.now(), born = 0;
   function lay() {
-    if (open) { if (space.clientWidth <= 760) space.style.setProperty("--ft", Math.max(112, $("talkbox").offsetTop + $("talkbox").offsetHeight + 10) + "px"); return; }
+    if (open) {
+      if (space.clientWidth <= 760) space.style.setProperty("--ft", Math.max(112, $("talkbox").offsetTop + $("talkbox").offsetHeight + 10) + "px");
+      else space.style.setProperty("--room", Math.max(90, $("foot").offsetTop - $("talkbox").offsetTop - 10) + "px");   // the words stop above the typing box
+      return;
+    }
     spots = places({W: space.clientWidth, H: space.clientHeight, low: $("foot").offsetTop - 12, talk: $("talkbox").offsetHeight, names: [...boxes.keys()], loud, lit, only, typing: space.classList.contains("typing")});
     const put = (n, v) => space.style.setProperty("--" + n, v + "px");
     put("sy", spots.cy); put("ss", spots.size); put("tb", spots.words.bottom); put("cw", spots.words.width);
