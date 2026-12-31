@@ -248,3 +248,37 @@ def test_the_command_connects_with_a_token_that_cannot_change_code(monkeypatch):
            "LEDGERSLAB_PILOT_HANDOVER_KEY": "k" * 40}
     ctx = elastic_cli.setup(env, paid=False, switch=lambda env: None, comments_only=True)
     assert asked == {"require_image": False, "contents_write": False} and ctx.authors == {7}
+
+
+@pytest.mark.parametrize("vetoed", [0, 1])
+def test_a_veto_on_either_copy_of_a_lesson_withdraws_it(hub, vetoed):
+    first = hub.comments[0]
+    copy = {**first, "id": 900}
+    hub.comments.append(copy)
+    up = {"content": "+1", "user": {"id": AUTHOR, "type": "User"}}
+    ids = [first["id"], copy["id"]]
+    hub.reactions = {i: [up] for i in ids}
+    assert given(hub) == ["Round invoice totals half up"]
+    hub.reactions[ids[vetoed]] = [{**up, "content": "-1"}]
+    assert given(hub) == []
+
+
+def test_only_the_apps_own_comment_for_this_repository_can_be_confirmed(hub):
+    """The trusted thumbs-up is on the copy alone, so nothing genuine can hide a mistake."""
+    genuine = hub.comments[0]
+    up = [{"content": "+1", "user": {"id": AUTHOR, "type": "User"}}]
+    hub.comments, hub.reactions = [{**genuine, "id": 901, "user": {"login": "someone-else"}}], {901: up}
+    assert given(hub) == []
+    other = Hub("someone/else")
+    memory(other).record(lesson())
+    hub.comments = [{**other.comments[0], "id": 902}]
+    hub.reactions = {902: up}
+    assert given(hub) == []
+    hub.comments, hub.reactions = [genuine], {genuine["id"]: up}
+    assert given(hub) == ["Round invoice totals half up"]
+
+
+def test_too_many_reactions_to_check_for_a_veto_means_not_given(hub):
+    crowd = [{"content": "heart", "user": {"id": 5000 + n, "type": "User"}} for n in range(100)]
+    hub.reactions[hub.comments[0]["id"]] += crowd              # every page comes back full
+    assert given(hub) == []

@@ -141,3 +141,62 @@ def test_a_teams_misses_count_for_each_part(parts, learned, monkeypatch):
     qa._learn_missing_reviews(ctx(gh, [Model("openai")], seen), gh.prs[7])
     assert len(seen.recorded) == learned
     assert all((x.evidence["lines"] == 10) is (parts[0] is None) for x in seen.recorded)
+
+
+def used_up_after_two_misses(monkeypatch):
+    """The second unreadable reply uses up the pull request's limit."""
+    noted, seen = qa._unreadable, []
+
+    def note(c, *args, **kw):
+        noted(c, *args, **kw)
+        seen.append(1)
+        if len(seen) == 2:
+            c.per_pr_usd = 0.01
+    monkeypatch.setattr(qa, "_unreadable", note)
+
+
+@pytest.mark.parametrize("limit", [False, True])
+def test_reviews_that_never_came_teach_at_either_stop(limit, monkeypatch):
+    gh, seen = GH([{**pr(), "additions": 5, "deletions": 5}]), Recorder()
+    c = ctx(gh, [Model("anthropic"), Model("openai", ["", ""]), Model("x-ai", ["", ""])]
+            + ([Model("z-ai", ["", PASS])] if limit else []), seen)
+    if limit:
+        used_up_after_two_misses(monkeypatch)
+    [out] = qa.run(c)
+    assert ("(limit)" in out["status"]) is limit
+    [found] = seen.recorded
+    assert found.evidence["outcome"] == "qa-reviews-missing" and found.evidence["codes"] == {"empty": 2}
+
+
+@pytest.mark.parametrize("limit", [False, True])
+def test_a_sign_off_that_never_came_teaches_too_and_passes_nothing(limit, monkeypatch):
+    gh, seen = GH([pr()], files=[CODE, TEST]), Recorder()
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES, RESOLVED])], seen)
+    qa.run(c)
+    qa.run(c)
+    gh.prs[7]["head"]["sha"] = HEAD2
+    assert qa.run(c)[0]["status"] == "reviewed: qa:pass"
+    c.providers += [Model("x-ai", ["", ""]), Model("z-ai", ["", ""])]
+    if limit:
+        c.providers.append(Model("deepseek", ["", PASS]))
+        used_up_after_two_misses(monkeypatch)
+    [out] = qa.run(c)
+    assert ("(limit)" in out["status"]) is limit and "person" in out["status"]
+    [found] = [x for x in seen.recorded if x.evidence["outcome"] == "qa-sign-offs-missing"]
+    assert "gave no sign-off" in found.text and "still not signed off" in found.text
+    assert found.evidence["codes"] == {"empty": 2} and found.status == "unverified"
+    assert not [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "signoff"]
+
+
+@pytest.mark.parametrize("kind,asked,learned", [
+    ("review", False, 0), ("review", True, 1), ("signoff", False, 0), ("signoff", True, 0)])
+def test_a_version_that_got_its_answer_teaches_nothing(kind, asked, learned, monkeypatch):
+    """A review leaves only the sign-off to learn from; a sign-off leaves nothing."""
+    gh, seen = GH([pr()]), Recorder()
+    head = gh.prs[7]["head"]["sha"]
+    rows = [{"kind": "attempt", "vendor": v, "why": "empty", "head": head, "signoff": s}
+            for v in ("openai", "x-ai") for s in (False, True)] + [{"kind": kind, "head": head}]
+    monkeypatch.setattr(qa, "records", lambda *a: rows)
+    qa._learn_missing_reviews(ctx(gh, [Model("openai")], seen), gh.prs[7], signoff=asked)
+    assert len(seen.recorded) == learned
+    assert all(x.evidence["codes"] == {"empty": 2} for x in seen.recorded)      # the reviews' misses stay out

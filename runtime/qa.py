@@ -1856,11 +1856,13 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), True, [],
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
+        _learn_missing_reviews(ctx, pr, signoff=True)
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
         _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
+        _learn_missing_reviews(ctx, pr, signoff=True)
         return _stop(ctx, n, head, "sign-off by a person", "no third vendor that neither wrote, reviewed "
                      "nor fixed this change could sign off. The independent review passed; a person gives "
                      "the final sign-off.", "no third vendor", spend.note({}, remainder=True))
@@ -2233,24 +2235,26 @@ def _learn_failed_fixes(ctx: Context, pr: dict) -> None:
     ctx.events.append({"pr": pr["number"], "lesson": "recorded" if ok else "not recorded"})
 
 
-def _learn_missing_reviews(ctx: Context, pr: dict) -> None:
-    """A version left with no review after two or more calls becomes one candidate lesson."""
+def _learn_missing_reviews(ctx: Context, pr: dict, signoff: bool = False) -> None:
+    """A version left with no review, or no sign-off, after two or more calls for it
+    becomes one candidate lesson."""
     n, head = pr["number"], pr["head"]["sha"]
     if ctx.memory is None:
         return
     try:
         here = [r for r in records(ctx.gh, n, ctx.login, ctx.secret) if r.get("head") == head]
-        if any(r.get("kind") in ("review", "signoff") for r in here):
+        if any(r.get("kind") in (("signoff",) if signoff else ("review", "signoff")) for r in here):
             return
         live = ctx.gh.get(f"{ctx.gh.base}/pulls/{n}") or {}       # the list has no line counts
         lines = [live.get("additions"), live.get("deletions")]
         size = sum(lines) if all(type(x) is int for x in lines) else None
         groups: dict = {}       # a team's calls each read one part: misses on different parts are no pattern
         for r in here:
-            if r.get("kind") == "attempt":
+            if r.get("kind") == "attempt" and bool(r.get("signoff")) is signoff:
                 groups.setdefault(str(r.get("part")), []).append(r)
         part, worst = max(groups.items(), key=lambda g: len(g[1]), default=("None", []))
-        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None)
+        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None,
+                                             signoff=signoff)
         if lesson is None:
             return
         ok = ctx.memory.record(lesson)
