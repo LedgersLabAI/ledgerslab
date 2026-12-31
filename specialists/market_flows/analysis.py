@@ -16,6 +16,7 @@ from .labels import Book
 
 QUIET = 20          # fewer deposits a day than this and the wallets are not where customers pay
 WINDOW = 30
+SURE = 3.5          # standard errors before a weekday counts: seven are tried, so three gives false finds
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -158,7 +159,7 @@ def weekly_pattern(s: Series) -> dict[str, tuple[float, bool]] | None:
     out = {}
     for n, r in sorted(ratios.items()):
         error = stdev(r) / math.sqrt(len(r))
-        out[WEEKDAYS[n]] = (mean(r) - 1, abs(mean(r) - 1) > 3 * error)
+        out[WEEKDAYS[n]] = (mean(r) - 1, abs(mean(r) - 1) > SURE * error)
     return out
 
 
@@ -225,9 +226,9 @@ def confidence(s: Series, book: Book, ratios: dict[str, float]) -> str:
     if not s.visible():
         return "not enough"
     grades = {w.confidence for w in book.wallets if w.company == s.company}
-    if "low" in grades and not grades & {"high", "medium"}:
-        return "low"
     r = list(ratios.values())
+    if "low" in grades and len(r) < 3:
+        return "low"  # some wallets were worked out, not published, and nothing outside backs the total
     if len(r) >= 6 and stdev(r) / mean(r) <= 0.2 and "high" in grades:
         return "high"
     return "medium" if len(r) < 3 or stdev(r) / mean(r) <= 0.35 else "low"

@@ -42,10 +42,13 @@ def write(all_series: dict[str, a.Series], book: Book, end: str,
         lines.append(f"| {c} | {spread(a.total(days, 'deposits'), money)} | {money(a.total(days, 'withdrawals').value)} "
                      f"| {money(a.net(days).value)} | {percent(part[c].value)} | {spread(a.growth(s, end), percent)} "
                      f"| {sure[c]} |")
-    dark = [c for c in all_series if c not in seen]
-    if dark:
-        lines += ["", f"**Not enough to measure:** {', '.join(dark)}. Their labelled wallets are too quiet to be "
+    quiet = [c for c in all_series if sure[c] == "not enough"]
+    gaps = [c for c in all_series if c not in seen and c not in quiet]
+    if quiet:
+        lines += ["", f"**Not enough to measure:** {', '.join(quiet)}. Their labelled wallets are too quiet to be "
                       "where customers pay, so no figure is given."]
+    if gaps:
+        lines += ["", f"**Too many days missing:** {', '.join(gaps)}. Some days could not be read, so no figure is given."]
     lines += ["", "## Deposits by month", "", "| Month | " + " | ".join(seen) + " |", "|---|" + "---|" * len(seen)]
     by_month = {c: a.months(all_series[c]) for c in seen}
     for m in sorted({m for v in by_month.values() for m in v}):

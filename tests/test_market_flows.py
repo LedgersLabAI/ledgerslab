@@ -137,6 +137,25 @@ def test_growth_is_not_given_across_a_wallet_move():
     assert analysis.growth(s) is None
 
 
+@pytest.mark.parametrize("slow", [1, 2])
+def test_a_wallet_move_that_starts_slowly_is_still_found(slow):
+    s = run(made("Acorn", [1000] * 120, count=[2] * 80 + [5] * slow + [100] * (40 - slow)))["Acorn"]
+    assert s.breaks() == [(str(START + timedelta(80 + slow)), "gained")] and analysis.growth(s) is None
+
+
+def test_missing_days_are_not_called_quiet_wallets():
+    s = run(made("Acorn", [1000] * 60 + [None] * 6 + [1000] * 14), made("Birch", [1000] * 80))
+    text = report.write(s, BOOK, s["Birch"].last)
+    assert "Too many days missing:** Acorn" in text and "Not enough to measure" not in text
+
+
+def test_a_worked_out_label_needs_outside_support():
+    book = labels.Book([wallet(), wallet(address=A2, confidence="low")])
+    s = run(made("Acorn", [1000] * 365))["Acorn"]
+    assert analysis.confidence(s, book, {}) == "low"
+    assert analysis.confidence(s, book, {"a": .3, "b": .3, "c": .3}) == "medium"
+
+
 def test_a_company_that_really_halves_is_reported():
     s = run(made("Acorn", [1000] * 60 + [500] * 30, count=[100] * 60 + [50] * 30))["Acorn"]
     assert s.breaks() == [] and analysis.growth(s).value == pytest.approx(-0.5)
@@ -174,6 +193,16 @@ def test_weekly_pattern_finds_a_real_one_and_no_other():
     assert found["Sunday"][1] and found["Sunday"][0] > .25
     assert not any(real for _, real in analysis.weekly_pattern(run(made("Acorn", noisy))["Acorn"]).values())
     assert analysis.weekly_pattern(run(made("Acorn", noisy[:30]))["Acorn"]) is None
+
+
+def test_weekly_pattern_rarely_finds_one_in_pure_chance():
+    import random
+    false = 0
+    for seed in range(100):
+        rng = random.Random(seed)
+        flat = run(made("Acorn", [1000 * rng.lognormvariate(0, .3) for _ in range(140)]))["Acorn"]
+        false += sum(real for _, real in analysis.weekly_pattern(flat).values())
+    assert false <= 7  # of 700 weekdays
 
 
 def test_alerts_fire_on_shifts_and_stay_silent_on_calm_days():
