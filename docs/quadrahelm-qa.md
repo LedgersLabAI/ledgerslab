@@ -56,6 +56,19 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - **Several at once:** up to four pull requests are worked on at the same time, as many as are waiting (`LANES` in `runtime/qa.py`). Each has its own reviewer, fixer, checkout and signed record. They share one weekly budget, one remaining credit (requests under way count against it) and the stop switches; a stop starts nothing more. A repository's limit for one pass (`LEDGERSLAB_QA_REPO_USD`) holds the full per-pull-request limit for each one being worked on, then counts what it really spent, so cheap reviews leave room for more.
 13. **Comment size.** Comments always fit GitHub's limit, and always keep their signed record.
 
+## A team for a large change (off until `LEDGERSLAB_QA_TEAM=on`)
+
+One model reading a whole large change is slow, and its reply is often cut off or empty. With the team on, a change whose diff is longer than 30,000 characters is split between reviewers who work at the same time (`runtime/qa_team.py`). A smaller change keeps one reviewer.
+
+- **Nothing is left unread.** Every line of the diff is in exactly one part, at most 8 parts. A file is cut only between hunks, and stays next to its test where it fits. One more reviewer checks how the parts fit together, from an outline: every changed file, and the changed lines that define, export or import something.
+- **One result, by fixed rules.** It passes only if every part and the check across them pass. One blocking finding is enough for `qa:changes`. An acceptance criterion needs one reviewer who confirms it and none who denies it; so does closing an earlier finding.
+- **Independence.** No author or fixer reviews any part. At most three vendors take part, so one stays free to fix; only if a part could not be read otherwise does another join. Every vendor of the team is on the signed record (`qa_vendors`), and none of them may fix the change.
+- **Failures.** Only the failed part goes to another vendor. Until a vendor has answered once it gets one part at a time, so one that is down costs one request. One outage puts it behind the others, a second ends its part in this review.
+- **An incomplete review gives no verdict.** The parts that were read are signed (`part` records) for that exact head and content, and a later pass goes on from them. If no vendor can read a part, a person decides.
+- **Limits.** All parts share the pull request's one limit. What each request in flight could cost is held before it is sent, so together they can't pass it, and an unknown charge still counts at its worst case.
+
+What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. Tested with fake models only; it has not yet reviewed a real pull request.
+
 ## Learning memory
 
 QA uses the signed collective memory (`runtime/memory.py`):
