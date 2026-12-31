@@ -128,6 +128,12 @@ def test_step_limit(tmp_path):
     assert "steps" in r["reply"] and len(model.prompts) == 5
 
 
+def test_a_model_that_is_not_registered_says_what_puts_it_right(tmp_path):
+    j, _, _ = brainy(tmp_path, BudgetRefused("model ajllm/standard is not registered"))
+    r = respond(j, "what needs me?")
+    assert "needs to register ajllm/standard in Admin and enable it" in r["reply"] and r["assistant_refused"] is True
+
+
 def test_spend_controls_fall_back_to_built_in_commands(tmp_path):
     j, _, _ = brainy(tmp_path, BudgetRefused("paid calls are off"))
     r = respond(j, "what needs me?")
@@ -635,3 +641,16 @@ def test_notes_are_kept_ninety_days_and_never_break_an_answer(tmp_path, monkeypa
     assert [r[0] for r in j.events.db.execute("SELECT name FROM jarvis_abilities")] == ["new-thing"]
     monkeypatch.setattr(j.events, "note_ability", lambda *a: 1 / 0)
     assert respond(j, "play a song")["reply"] == "No."
+
+
+@pytest.mark.parametrize("name", ["Vidya", "Chutia", "विद्या", "محمد", "O'Brien", "Anne-Marie", "Nguyễn Văn"])
+def test_any_name_can_be_used_and_corrected(name):
+    from runtime.jarvis_brain import changes
+    assert changes([{"act": "name", "to": name}, {"act": "sound", "to": "Vid-yah"}]) == [
+        {"do": "name", "to": name}, {"do": "sound", "to": "Vid-yah"}]
+
+
+@pytest.mark.parametrize("name", ["<b>", "a" * 31, "", "7up", "Al; drop", "-Al"])
+def test_what_is_not_a_name_is_refused(name):
+    from runtime.jarvis_brain import changes
+    assert changes([{"act": "name", "to": name}, {"act": "sound", "to": name}]) == []

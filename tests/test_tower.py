@@ -2,6 +2,8 @@
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from pathlib import Path
+import re
 import json
 import threading
 
@@ -229,3 +231,14 @@ def test_grok_is_shown_with_its_mark_not_a_letter():
     assert mark.lstrip().startswith("<svg") and "<script" not in mark.lower() and "http" not in mark.replace(
         "http://www.w3.org/2000/svg", "")
     assert "grok.svg" in (assets / "logos" / "README.md").read_text()
+
+
+def test_every_page_shows_quadrahelms_logo_from_one_place():
+    """The word or the short "Q.", styled only by brand.css; the Ledgers Lab blocks alone never stand for Quadrahelm."""
+    assets = Path(__file__).resolve().parents[1] / "runtime" / "tower_assets"
+    for page in ("admin.html", "index.html", "jarvis.html", "login.html", "team.html"):
+        text = (assets / page).read_text()
+        assert '<link rel="stylesheet" href="/brand.css">' in text, page
+        assert "qh-block" not in text and "brand-mark" not in text, page
+        for logo in re.findall(r'class="[^"]*qh-(?:name|word|short)[^"]*"[^>]*>(.{0,40})', text):
+            assert re.match(r'Q(?:uadrahelm)?<i class="qh-dot"', logo), (page, logo)

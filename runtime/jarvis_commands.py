@@ -165,6 +165,8 @@ def overview(state, project=None):
     if project and (p is None or p["status"] in ("not authorised", "unavailable")):
         return (f"I can't see {project} at the moment: its source is "
                 f"{p['status'] if p else 'not configured'}, so I won't guess.")
+    if never_read(state):
+        return UNREAD
     lines = []
     if working:
         lines.append("Right now " + "; ".join(
@@ -269,8 +271,19 @@ def datetime_ts(value):
         return None
 
 
+UNREAD = ("I can't read GitHub just now, so I don't know what's open, running or waiting on you. "
+          "Settings shows which source has the problem.")
+
+
+def never_read(state) -> bool:
+    """No project's issues and pull requests have been read yet, so an empty list means unknown, not none."""
+    return not any(p.get("fetched_at") for p in state["projects"])
+
+
 def briefing(state, name=None):
     now = state["now"]
+    if never_read(state):
+        return UNREAD
     hour = datetime.fromtimestamp(now, timezone.utc).hour
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
     parts = [f"{greeting}{', ' + name if name else ''}. Here is the verified picture."]
@@ -318,6 +331,13 @@ def performance(state):
     return "Observed so far — " + "; ".join(out) + ". Samples are small; treat these as indications, not conclusions."
 
 
+SCREENS_FOR = (                       # what the page shows when no model can answer in words
+    (r"\b(spend|spent|spending|cost|costs|money|budget)\b", "ledger", "Spend"),
+    (r"\b(ready to merge|to merge)\b", "merge", "Ready to merge"),
+    (r"\b(did you do|have you done|you changed)\b", "log", "everything I did"),
+    (r"\b(qa|reviews?)\b", "qa", "QA reviews"),
+    (r"\b(learnt|learned|lessons?)\b", "learning", "Learning"),
+)
 HELP = ("I can tell you what the workforce is doing, explain a task or agent, show what was completed, "
         "brief you, compare agents, and show the dependency, collaboration or execution views. "
         "I can create a task, pause or resume a task, change its priority, and engage the emergency stop, "
@@ -402,6 +422,13 @@ def needing_you(state) -> list:
     before anything is cut or selected."""
     return [t for t in state.get("attention") or []
             if (t.get("attention") or {}).get("level") != "info"]
+
+
+def stuck_tasks(state) -> list:
+    """The open tasks that are blocked, rejected, stalled or failed: the same
+    rule as the Blocked count on the screens."""
+    return [t for t in state["tasks"] if t["status"] not in ("merged", "closed")
+            and (t["status"] == "blocked" or t["phase"]["state"] in ("rejected", "stalled", "failed"))]
 
 
 class EmptyAnswer(Exception):
@@ -631,6 +658,14 @@ def _failed(jarvis, exc) -> str:
     return assistant_failure(exc, _adapter(assistant))
 
 
+def held(exc) -> str:
+    """Why the spend controls refused the model, and for an unregistered one, what puts it right."""
+    missing = re.fullmatch(r"model (\S+) is not registered", str(exc))
+    if missing:
+        return f"My language model isn't switched on yet: an administrator needs to register {missing[1][:120]} in Admin and enable it"
+    return f"My language model is held by the spend controls ({str(exc)[:120]})"
+
+
 def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, attachment=None,
             _brain=True):
     context = context or {}
@@ -654,7 +689,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                                                    attachment)
             out["assistant"] = True
         except BudgetRefused as exc:
-            out["reply"] = f"My language model is held by the spend controls ({str(exc)[:120]})."
+            out["reply"] = held(exc) + "."
             out["assistant_refused"] = True
         except Exception as exc:
             # No built-in fallback here: a file is only ever read by the model,
@@ -702,8 +737,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["answered_by"] = who() if who else None
             return out
         except BudgetRefused as exc:
-            note = (f"My language model is held by the spend controls ({str(exc)[:120]}), "
-                    "so I'm on built-in commands only. ")
+            note = held(exc) + ", so I'm on built-in commands only. "
             res = respond(jarvis, text, context, can_write, name, owner, _brain=False)
             res["reply"] = note + res.get("reply", "")
             res["assistant_refused"] = True
@@ -742,7 +776,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if re.search(r"\b(emergency stop|stop all (development|work|agents)|kill switch|halt everything)\b", low):
+    if re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out
@@ -779,6 +813,13 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     if m or m2:
         investigation = bool(m2) or (m and m[1].lower() in ("investigation", "research mission", "mission"))
         what = (m[2] if m else m2[1]).strip().rstrip(".")
+        # "... with a limit of $2": the most it may spend, written as the task's own Budget line.
+        cap = re.search(r"[\s,;]+(?:with\s+)?(?:an?\s+)?(?:spending\s+)?(?:limit|budget)(?:\s+of)?\s+\$([0-9]{1,4}(?:\.[0-9]{1,2})?)$",
+                        what, re.I)
+        what = what[:cap.start()].rstrip() if cap else what
+        if cap and not 0 < float(cap[1]) <= 1000:
+            out["reply"] = "A task's limit can be from $0.01 to $1000. How much may it spend?"
+            return out
         existing = re.fullmatch(r"(?:please\s+)?(?:start|run|open|kick off)\s+(?:the\s+)?(?:task|issue)\s+"
                                 r"#?([1-9][0-9]{0,6})(?:\s+(?:with|at|for|on|now)\b.*)?[.!?]?", text.strip(),
                                 re.I)
@@ -810,12 +851,14 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                    "competing explanations and a recommendation.\n- Unverified claims are marked as such.\n"
                    if investigation else
                    "- The change is limited to what is described above.\n- Tests pass.\n")
+                + (f"\nBudget: ${cap[1]}\n" if cap else "")
                 + "\n_Created through Quadrahelm by the administrator._")
         labels = ["agent-task", "ready"] + (["documentation"] if investigation else [])
         note = (" Two agents" if re.search(r"\b(two|2)\b", low) else "")
         summary = (f"I'll open an issue on {repo} titled “{title}”, labelled {', '.join(labels)}, so the "
                    "autonomous queue assigns a builder, an independent challenger and a verifier from "
-                   "three different vendors.")
+                   "three different vendors."
+                   + (f" It may spend at most ${cap[1]}." if cap else ""))
         if note:
             summary += " Every task already gets two independent reviewers besides its builder."
         return propose({"kind": "create_task", "project": project, "title": title, "body": body,
@@ -1029,16 +1072,26 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         if sig and sig[0]["task"]:
             ui("select", id=sig[0]["task"])
         return out
-    if re.search(r"\b(attention|needs me|need me|waiting on me|blocked|stuck|problems?)\b", low):
+    if re.search(r"\b(blocked|stuck)\b", low):
+        project = _project(text, context, state)
+        stuck = [t for t in stuck_tasks(state) if not project or t["project"] == project]
+        out["reply"] = (UNREAD if never_read(state) else "Nothing is blocked." if not stuck else
+                        ("1 task is blocked: " if len(stuck) == 1 else f"{len(stuck)} tasks are blocked: ")
+                        + "; ".join(f"#{t['number']}, {t['title']}" for t in stuck[:4])
+                        + (f"; and {len(stuck) - 4} more" if len(stuck) > 4 else "") + ".")
+        if stuck:
+            ui("select", id=stuck[0]["id"])
+        return out
+    if re.search(r"\b(attention|needs me|need me|waiting on me|problems?)\b", low):
         att = needing_you(state)
-        out["reply"] = ("Nothing needs you right now." if not att else
+        out["reply"] = (UNREAD if never_read(state) else "Nothing needs you right now." if not att else
                         "Needing attention: " + "; ".join(f"#{t['number']}: {t['attention']['reason']}" for t in att[:5]) + ".")
         if att:
             ui("select", id=att[0]["id"])
         return out
     if re.search(r"\b(who|which agents?)\b.*\b(working|active|busy)\b|\bagents?\b.*\b(doing|working)\b", low):
         busy = [a for a in state["agents"] if a["availability"] == "working"]
-        out["reply"] = ("No agent is mid-stage right now." if not busy else "; ".join(
+        out["reply"] = (UNREAD if never_read(state) else "No agent is mid-stage right now." if not busy else "; ".join(
             f"{a['name']} is {FUNCTION_TEXT.get(a['function'], a['function'])} #{a['current']['number']}" for a in busy) + ".")
         return out
     if re.search(r"\b(what'?s|what is|how'?s|status|happening|going on|update)\b", low):
@@ -1056,8 +1109,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["assistant"] = True
             return out
         except BudgetRefused as exc:
-            out["reply"] = (f"My language model is held by the spend controls ({str(exc)[:120]}), "
-                            "so I can only answer built-in commands. " + HELP)
+            out["reply"] = held(exc) + ", so I can only answer built-in commands. " + HELP
             out["assistant_refused"] = True
             return out
         except Exception as exc:
@@ -1065,6 +1117,16 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = (f"My language model did not answer ({_failed(jarvis, exc)}), "
                             "so I can only answer built-in commands. " + HELP)
             out["assistant_failed"] = True
+            return out
+    # No model is connected: open the screen that answers it, rather than stop at "I didn't understand".
+    if re.search(r"\b(who|what) are you\b|\bintroduce yourself\b", low):
+        out["reply"] = ("I'm Quadrahelm: a recursive self-learning, elastic, autonomous, multi-agent orchestration "
+                        "layer. No AI model is connected here, so for now I follow built-in orders.")
+        return out
+    for words, section, name in SCREENS_FOR:
+        if re.search(words, low):
+            ui("section", section=section)
+            out["reply"] = f"Here's {name}. No AI model is connected here, so I can't put it into words."
             return out
     out["reply"] = ("I didn't recognise an instruction I can carry out. " + HELP)
     return out

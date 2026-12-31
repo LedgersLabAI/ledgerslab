@@ -1311,7 +1311,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                 failures = [*handoff.failures, {"stage": READY, "vendor": peer.vendor,
                                                 "reason": reason}]
                 blocked = impossible(failures)
-                if blocked or gave_up(reason) and all_gave_up(failures):
+                # A signed build since a give-up shows the task can be built, so that one no longer counts.
+                if blocked or gave_up(reason) and all_gave_up(failures[handoff.failures_built:]):
                     runner.learn_failure(task, failures, "impossible")
                     raise AppAuthError("impossible as written: builders from two vendors "
                                        + (f"were blocked by protected test {blocked}" if blocked

@@ -22,10 +22,17 @@
   }
   // Is this its own voice, picked up by the microphone? Most of the words are ones it has just said.
   function echo(text, spoken) {
+    // "Call me AJ" is mostly made of the words in "I'll call you AJ", but it is never Quadrahelm that says it.
+    if (["rename", "sound"].includes((about(text) || {}).do)) return false;
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
+  // The briefing's last question ("Shall we start with that?") takes only a plain yes or no, the whole of what
+  // you said. Anything more, such as "please stop everything", is a request of its own: "".
+  const YES = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|absolutely|definitely|of course|go ahead|go on|go for it|do it|do that|do so|let us|let'?s|open it|open that|show me|start with (?:it|that|the first(?: one)?)|start there|the first one|unblock it|unblock that|first|now|then|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const NO = /^(?:(?:no|nope|nah|not now|not yet|not today|later|maybe later|cancel|cancel that|stop|never ?mind|leave it|skip it|ok|okay|please|for now|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const reply = (text) => { const t = plain(text).trim(); return NO.test(t) && !/^(?:(?:ok|okay|please|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t) ? "no" : YES.test(t) ? "yes" : ""; };
   const refuses = (text) => /^(?:no|cancel|stop|abort|never ?mind)\b/.test(plain(text));
 
   // What you say about yourself: what to call you, and what it knows about you. `asked` is true straight after
@@ -33,11 +40,19 @@
   const NOT_A_NAME = /^(?:when|if|back|later|once|after|before|a|an|the|to|in|on|at|as|by|and|or|for|again|tomorrow|tonight|today|what|whatever|anything|something|that|this|it|me|you|yes|yeah|no|not|nothing|crazy|whenever|only|please|okay|ok|sure|working|going|here|still|just|so|very|really|sorry|now|show|open|stop|close|why|how|who|where|don't|do|wait|hello|hi|hey|thanks|brief|same|name|my|another|different|new|with|from|about|is|are|fine|good|great|never|forget|cancel|bye|quiet|give|tell|go|take|run|start|which|can|could|would|will|did|does)$/i;
   function nameIn(text) {
     let x = String(text || "").replace(/\u2019/g, "'").replace(/^[\s,.:"']+|[\s,.!?:;"']+$/g, "").replace(/^(?:the name\s+)?(?:is\s+)?(?:actually|just|simply|like)?\s*/i, "");
+    // Spelt out: "V I D Y A" and "V-I-D-Y-A" are Vidya, while "M J" stays MJ.
+    const spelt = x.match(/^((?:\p{L}[\s.,-]+){3,}\p{L})(?=\.?(?:[\s,!?]|$))/iu); if (spelt) { const w = spelt[1].replace(/[\s.,-]/g, "").toLowerCase(); return w[0].toUpperCase() + w.slice(1); }
     const initials = x.match(/^((?:[a-z][\s.]+){1,3}[a-z])(?=\.?(?:[\s,!?]|$))/i); if (initials) return initials[1].replace(/[\s.]/g, "").toUpperCase();    // "M. J." and "M J"
     x = x.split(/[,.!?;](?=\s)|\s+(?:please|instead|now|from now on|from here on|not|thanks|thank you|is (?:good|fine|great|better)|and|but|because|when|if|rather than|or)\b/i)[0].trim();
     const words = x.split(/\s+/);
-    if (!/^\p{L}[\p{L}'. -]{0,29}$/u.test(x) || words.length > 3 || NOT_A_NAME.test(words[0].replace(/'.+/, ""))) return "";
+    if (!/^\p{L}[\p{L}\p{M}'. -]{0,29}$/u.test(x) || words.length > 3 || NOT_A_NAME.test(words[0].replace(/'.+/, ""))) return "";
     return words.map((w) => w.replace(/^\p{L}/u, (c) => c.toUpperCase())).join(" ");
+  }
+  // The text to say aloud: the name as it sounds, wherever it stands as a word of its own.
+  function sounded(text, name, as) {
+    if (!name || !as) return text;
+    const safe = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return String(text).replace(new RegExp(`(?<![\\p{L}\\p{M}])${safe}(?![\\p{L}\\p{M}])`, "gu"), () => as);
   }
   function about(text, asked) {
     const raw = String(text || "").replace(/\u2019/g, "'").trim(), t = plain(raw), mine = "(?:my|me my) (?:nick ?|first )?name";
@@ -46,9 +61,19 @@
       if (/(?:don'?t|do not|stop|never|not to|(?:what|who|how) (?:do|does|did|will|would|should|can|could|are|is)\b[^,.?!]*)\s*$/i.test(raw.slice(0, m.index))) continue;
       const name = nameIn(raw.slice(m.index + m[0].length)); if (name) return {do: "rename", name};
     }
+    // How to say it: "it's pronounced Vid-yah", "say my name like Vid yah". And how to spell it: "it's spelt V I D Y A".
+    const how = raw.match(/\b(?:(?:it'?s|it is|that'?s|my name(?:'s| is)?|name is) (?:actually |really )?pronounced|(?:you )?(?:pronounce|say) (?:it|that|my name)(?= (?:as|like)))\s+(?:as |like )?(.+)$/i);
+    if (how) { const name = nameIn(how[1]); if (name) return {do: "sound", name}; }
+    const spell = raw.match(/\b(?:spelt|spelled|spell it|spelling is)\s+(?:as |like )?(.+)$/i);
+    if (spell) { const name = nameIn(spell[1]); if (name && /^(?:\p{L}[\s.,-]+){2,}\p{L}\b/u.test(spell[1].trim())) return {do: "rename", name}; }
     if (new RegExp("\\b(?:what|what's|whats|say|tell|remember|know|recall|got|forgotten|forgot|pronounce) .*?" + mine + "\\b|^(?:and )?" + mine + "$").test(t) || new RegExp("^(?:so )?(?:what is|what's|whats) (?:it )?" + mine).test(t)
       || /\bwho am i\b|\bwho i am\b|\b(?:what|who) (?:do|did|will|would|should|are|can) you (?:\w+ ){0,2}(?:call|calling|think i am)\b.*|\bwhat am i called\b|\bdo you (?:know|remember) me\b/.test(t)) return {do: "who"};
     if (/\b(?:change|update|edit|set|fix) my (?:nick ?|first )?name\b|\bcall me something else\b|\bdon'?t call me\b|\bstop calling me\b|\bwrong name\b|\bnot my name\b/.test(t)) return {do: "ask"};
+    const keep = raw.trim().match(/^(?:(?:please|quadrahelm|ok|okay|and|also|can you|could you)[\s,]+)*(remember|forget)(?: about)?(?: that)?[\s,:]+(.{3,140}?)[.!?\s]*$/i);
+    if (keep && !/^(?:to|when|how|what|who|why|where|it|this|me|my name|your|the last|undo)\b(?! me$)/i.test(keep[2])) {
+      const all = keep[1].toLowerCase() === "forget" && /^(?:everything|all)\b/i.test(keep[2]);
+      return {do: keep[1].toLowerCase(), what: all ? "everything" : keep[2].trim()};
+    }
     if (/\bwhat (?:do|have|did|can) you (?:\w+ )?(?:know|remember|remembered|learned|learnt|learn|stored?|kept|keep|got|saved?) (?:about|on|of) me\b|\bwhat(?:'s| is) in (?:my|your) memory\b|\btell me about (?:me|myself)\b|\b(?:my|your) memory (?:of|about) me\b/.test(t)) return {do: "know"};
     if (asked) { const name = nameIn(raw.replace(/^(?:(?:no|yes|yeah|well|um+|er+|hey|actually|please|just|oh|ok|okay)[\s,.]+)*(?:it's|it is|i'm|i am|use|make it|say|try)?\s*/i, "")); if (name) return {do: "rename", name}; }
     return null;
@@ -95,6 +120,37 @@
     if (!found && /\b(?:switch|change|swap)\b(?: \w+){0,3} (?:models?|llm|ai)\b/.test(t)) return {id: "ask"};
     return null;
   }
-  const api = {maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, Gate};
+  // Clear words for moving about, from any screen: {do, to, say} or null. Only a plain "open the ledger" counts.
+  // "Show me why 34 is blocked" and anything longer goes to the conversation.
+  const ALSO = {ledger: "ledger|spending|spend|costs?|money", tasks: "work|tasks?|all work", qa: "qa|q a|qa reviews?|reviews?|quality", prs: "prs?|p rs?|pull requests?", replay: "history|replay", agents: "agents?|team|workforce", controls: "safety|controls?|stop switches", projects: "projects?|repositories|repos",
+    "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help page",
+    merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
+  function place(text, screens) {
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|for me|again|thanks|thank you)$/g, "");
+    if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
+    if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
+    if (/^(?:close(?: (?:it|this|that))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
+    if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
+    const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
+    const named = m[2].replace(/^(?:the|my|our) /, ""), to = Object.keys(screens).find((k) => plain(screens[k]) === named || k === named || (ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(named)));
+    if (!to) return null;
+    return m[1] === "focus on" ? {do: "focus", to, say: `Just ${screens[to]}. Say “show me everything” to come back.`} : {do: "place", to, say: `Here's ${screens[to]}.`};
+  }
+  // Orders that must work whether or not a model answers: {do: quiet | bye | music | here | tour | who | record, ...} or null.
+  function basic(text) {
+    if (/\b(?:log|sign) ?out$/.test(plain(text))) return {do: "leave"};
+    const what = order(text); if (what) return {do: what === "off" ? "bye" : "quiet"};
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|can i|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|again|thanks|thank you)$/g, "");
+    // The music, by any of its usual orders. "No intro music" leaves it out from now on.
+    const tune = "(?:(?:the|that|this|your|any) )?(intro |entrance |background )?(?:music|song|tune)";
+    const off = t.match(new RegExp(`^(?:(?:switch|turn|shut) ${tune} off|(?:switch|turn|shut) off ${tune}|(?:stop|mute|kill|cut|end|silence|quiet|lose)(?: playing)? ${tune}|(?:no|no more|without) ${tune}|${tune} off)$`));
+    if (off) return {do: "music", intro: off.slice(1).some((x) => x === "intro " || x === "entrance ")};
+    if (/^(?:(?:wake up|are you there|come back|hello|hi|hey)(?: (?:quadrahelm|jarvis))?)$/.test(t)) return {do: "here"};
+    if (/^(?:(?:take|start|show|give|replay|play|do|open|begin)(?: me)? (?:the |a )?(?:first visit )?tour|show me (?:a)?round|tour)$/.test(t)) return {do: "tour"};
+    if (/^(?:(?:which|what) (?:ai |language )?model (?:are you (?:using|on|running)|is (?:this|that|answering|it)|do you use)|(?:who|what) is answering(?: me)?)$/.test(t)) return {do: "who"};
+    const m = t.match(/^(?:open|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(task|issue|pr|pull request|p r)(?: number)? (\d{1,6})$/);
+    return m ? {do: "record", kind: /^(?:task|issue)$/.test(m[1]) ? "task" : "pr", number: Number(m[2])} : null;
+  }
+  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, reply, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

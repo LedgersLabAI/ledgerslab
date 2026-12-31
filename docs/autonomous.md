@@ -337,7 +337,8 @@ task's journal on the issue:
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task
   (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
-  pauses for a person as `impossible` instead of paying a third. Before a
+  pauses for a person as `impossible` instead of paying a third. A give-up
+  before the last signed build no longer counts: the task was buildable. Before a
   failover, 30% of the task budget must still be unspent and spendable this
   week. Before any signed build, the new builder starts from the same empty
   head. After one (a revision round), it starts afresh from `staging`, as a

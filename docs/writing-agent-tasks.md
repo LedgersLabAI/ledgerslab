@@ -72,7 +72,8 @@ impossible criterion if the right change breaks a test the agent cannot edit.
 The scout reads each issue before the first build, at no cost, and pauses one
 that asks to change a protected file. It also pauses one that says its own work
 is protected or held, for example "No dispatch from this issue while held". Take
-that wording out once the task is ready for the agents.
+that wording out once the task is ready for the agents: quoting it, or saying it no
+longer applies, pauses the task too.
 
 ## Keep it small
 
