@@ -1627,9 +1627,9 @@ def _call_failed(ctx, n, head, provider, exc, worst, spend, signoff=False) -> No
     if not getattr(exc, "possibly_billed", False):
         return
     # The request was sent, so it may have been billed: it counts at its worst case, in
-    # its own signed record (QA on #227, B3). A charge the service reported, or a refusal
-    # checked on the key, is measured: it is signed and said as such; only an unknown
-    # one counts at its worst case (QA on #247, R2-F6).
+    # its own signed record (QA on #227, B3). A charge the service reported, or one its own
+    # record of this call proves, is measured: it is signed and said as such; only an
+    # unknown one counts at its worst case (QA on #247, R2-F6).
     ctx.no_answer(provider.vendor)
     billed = reported_charge(exc)
     spend.add(billed, worst)
@@ -1861,11 +1861,13 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), True, [],
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
+        _learn_missing_reviews(ctx, pr, signoff=True)
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
         _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
+        _learn_missing_reviews(ctx, pr, signoff=True)
         return _stop(ctx, n, head, "sign-off by a person", "no third vendor that neither wrote, reviewed "
                      "nor fixed this change could sign off. The independent review passed; a person gives "
                      "the final sign-off.", "no third vendor", spend.note({}, remainder=True))
@@ -1915,7 +1917,7 @@ def fixer_left(ctx: Context, pr: dict) -> bool:
         return True
     tried = [f for f in history if f.get("kind") == "fix" and f.get("from_head") == head]
     failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
-    if ctx.qa_fixes and done[-1].get("authors_known") is False:
+    if ctx.qa_fixes and done[-1].get("authors_known") is not True:
         return False                    # any fixer might be the author: a person decides
     return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.qa_fixes)) is not None
 
@@ -1928,7 +1930,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     # The fixer never judged this pull request. With qa_fixes it is never an author
     # either, and the next round goes to a vendor that neither wrote nor fixed it.
     # Otherwise the author is preferred.
-    if ctx.qa_fixes and last.get("authors_known") is False:
+    if ctx.qa_fixes and last.get("authors_known") is not True:
         # Who wrote the change is not known, so any fixer could be its
         # author: never fixed automatically.
         return _stop(ctx, n, head, "a person decides", "who wrote this change is not known, so QA cannot "
@@ -2240,24 +2242,26 @@ def _learn_failed_fixes(ctx: Context, pr: dict) -> None:
     ctx.events.append({"pr": pr["number"], "lesson": "recorded" if ok else "not recorded"})
 
 
-def _learn_missing_reviews(ctx: Context, pr: dict) -> None:
-    """A version left with no review after two or more calls becomes one candidate lesson."""
+def _learn_missing_reviews(ctx: Context, pr: dict, signoff: bool = False) -> None:
+    """A version left with no review, or no sign-off, after two or more calls for it
+    becomes one candidate lesson."""
     n, head = pr["number"], pr["head"]["sha"]
     if ctx.memory is None:
         return
     try:
         here = [r for r in records(ctx.gh, n, ctx.login, ctx.secret) if r.get("head") == head]
-        if any(r.get("kind") in ("review", "signoff") for r in here):
+        if any(r.get("kind") in (("signoff",) if signoff else ("review", "signoff")) for r in here):
             return
         live = ctx.gh.get(f"{ctx.gh.base}/pulls/{n}") or {}       # the list has no line counts
         lines = [live.get("additions"), live.get("deletions")]
         size = sum(lines) if all(type(x) is int for x in lines) else None
         groups: dict = {}       # a team's calls each read one part: misses on different parts are no pattern
         for r in here:
-            if r.get("kind") == "attempt":
+            if r.get("kind") == "attempt" and bool(r.get("signoff")) is signoff:
                 groups.setdefault(str(r.get("part")), []).append(r)
         part, worst = max(groups.items(), key=lambda g: len(g[1]), default=("None", []))
-        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None)
+        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None,
+                                             signoff=signoff)
         if lesson is None:
             return
         ok = ctx.memory.record(lesson)
@@ -2404,10 +2408,10 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
         return [{"status": "stopped"}]
     qa_progress.update("Reading open pull requests")
     private_route(ctx)
-    prs = ([ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else
-           _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2))
+    waiting = _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2)
+    prs = [ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else waiting
     prs = [pr for pr in prs if pr.get("state") == "open" and (pr.get("base") or {}).get("ref") == base]
-    ctx.missed.update(misses(_histories(ctx, prs), ctx.clock()))
+    ctx.missed.update(misses(_histories(ctx, waiting), ctx.clock()))   # every open one, also for ``only``
     halted = threading.Event()
 
     def one(pr: dict) -> dict | None:
