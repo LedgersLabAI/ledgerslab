@@ -57,7 +57,7 @@ The last column is our judgement. None of these companies has confirmed that it 
 | TW-12 | the [wallet screener](wallet-screening.md) doesn't say clear |
 | TW-13 | it would take the hot wallets past their hourly limit |
 
-An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn't an approval. The hold request carries a neutral reason, so that staff can't tip off a customer. If a case looks like laundering, the host passes it to the money laundering reporting officer's agent.
+An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn't an approval. The hold request carries a neutral reason, so that staff can't tip off a customer. When a check says `escalate`, the host passes the reasons to the money laundering reporting officer's agent (`Desk.raise_suspicion`) and to nobody else. Ordinary staff see only the hold.
 
 **The alarms.** The host supplies `send(alert)`, which returns `True` once its alarms accept the alert. Anything else means that the alert is kept and offered again.
 
