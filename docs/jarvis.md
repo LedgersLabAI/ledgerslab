@@ -159,6 +159,38 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **Send** (or Enter) sends what you typed. **Open** shows the whole conversation.
 - Any failure (blocked microphone permission, no microphone, speech service unreachable, nothing heard, the server not answering) is shown in the conversation.
 
+### The talking intro
+
+Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
+`stage.css`): a ball of light that moves with the voice, with live panels floating
+round it. Two claps or a tap wake it. It greets you, says
+what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
+multi-agent orchestration layer), reads a briefing and waits for a question.
+
+- **The greeting** goes by the clock of the device you are on and by how much you have
+  used Quadrahelm: good morning, afternoon or evening, an early start before 7:00, and
+  “Late night again?” from 22:00 to 5:00. “Again” needs an earlier late night in the last
+  seven days, and hours are mentioned from four hours in a day. The browser notes which
+  ten-minute slots you clicked or typed in, keeps seven days of them, never sends them,
+  and clears them when the intro is switched off. Another browser starts afresh, and the
+  agents’ work never counts as yours. The name comes from `JARVIS_OPERATOR_NAME`.
+- **The figures** are the ones this page already holds: AI spending, QA results,
+  agents, open tasks, merges in seven days, and what needs you. A figure that wasn’t
+  read is called unknown. If QA’s results couldn’t all be read, QA is left out.
+- **Microphone:** the browser is asked only when you press “Let me hear your claps”.
+  If it is already allowed, claps work at once. Listening for claps happens in the
+  browser: no sound is kept or sent, and it stops when the intro wakes.
+- **Decisions** are never taken on the intro. A proposal closes it, and the usual
+  panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
+  closes it.
+- **Voice** uses ElevenLabs credits (about 350 characters for the opening and the
+  briefing, plus the answers to your questions; a repeated phrase comes from the cache) and counts towards the daily limit.
+- **Music** (`stage-music.js`) is an original piece made in the browser from notes in the
+  code, so there is no recording and nothing licensed.
+- **Settings** has switches for the intro and its music, and “Play the intro now”.
+  It does not open by itself when the device asks for reduced motion, and it does
+  not open at all without WebGL.
+
 ### Voice details
 
 
@@ -245,7 +277,7 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 | `LEDGERSLAB_TOWER_TOKEN` | secret | Fine-grained token, **read** access to Issues, Pull requests, Checks and **Actions** on the configured repositories. Without it Quadrahelm falls back to anonymous reads of public repositories, which GitHub rate-limits per IP |
 | `LEDGERSLAB_JARVIS_TOKEN` | secret | Fine-grained token, Issues **read and write** on Ledger’s Lab only. Enables task creation and labels. Falls back to `LEDGERSLAB_CONTROL_PUBLISH_TOKEN` |
 | `ELEVENLABS_API_KEY` | secret | ElevenLabs key restricted to Text to Speech and Speech to Text |
-| `JARVIS_VOICE_ID`, `JARVIS_VOICE_TTS_MODEL`, `JARVIS_VOICE_STT_MODEL`, `JARVIS_VOICE_DAILY_LIMIT` | setting | Optional; default voice is George, a British voice |
+| `JARVIS_VOICE_ID`, `JARVIS_VOICE_TTS_MODEL`, `JARVIS_VOICE_STT_MODEL`, `JARVIS_VOICE_DAILY_LIMIT` | setting | Optional; default voice is Daniel, a steady, formal British voice |
 | `LEDGERSLAB_PILOT_HANDOVER_KEY` | secret | Optional for reading: journal signatures are then verified and shown as such. **Required**, with `LEDGERSLAB_PILOT_BOT_LOGIN`, for the dashboard's clear-`needs-human` button, which checks the signed journal before clearing |
 | `LEDGERSLAB_PILOT_BOT_LOGIN`, `LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS` | setting | Collective memory. With the handover key, Quadrahelm shows signed lessons from issues labelled `ll-memory`; a lesson counts as validated only after a 👍 from a trusted id. Without them the Memory page says what is missing |
 | `AJ_LLM_LAYER_URL`, `AJ_LLM_LAYER_KEY` | setting, secret | Optional, and preferred. Quadrahelm's brain runs on AJ's own LLM Layer ([AJ-LLM-Layer](https://github.com/AJ78607860/AJ-LLM-Layer), `POST /v1/complete`): the Layer holds the provider keys and picks the model. The key is this app's own Layer key, from the Layer's `AJ_LLM_GATEWAY_KEYS` (for example `quadrahelm:<key>`). Three buttons above the chat box say who may answer, and the page shows what each means. **Every model** is where everyone starts, by the administrator's decision: any company the Layer has a key for, including ones that keep or train on what they receive. **Open source** asks for open source models only, which such a company may still run; a Layer without that choice refuses the call and nothing else answers instead. **Private** keeps to companies approved for personal data whose terms rule out training. A chat call holds the message, any attached file, task titles from every connected project and anything looked up on GitHub, so choose Private first for anything the others mustn't see. The choice is remembered in that browser. A message sent before the buttons have loaded uses the remembered choice, or Private if there is none. Typed and spoken messages both follow it. It covers chat only: any other use of the chat’s model stays Private, and private source code in builds and reviews is not affected. When the administrator confirms an action the model proposed and it is done, the Layer is told that answer was right; when the model writes a command that doesn't exist, it is told the answer was wrong. Nothing else is graded, and only the call's id and the grade are sent. The same spend controls apply: a reservation assumes six billed attempts on the Layer’s dearest model, the most its router can bill for one request, and the cost the Layer reports is recorded (an implausible one, such as $0 for a call that used tokens, is replaced by the tokens priced at that ceiling). The key is never sent on after a redirect. If the control registry refuses unlisted models, register `ajllm/standard`. A malformed address switches the brain off rather than falling back to OpenRouter |

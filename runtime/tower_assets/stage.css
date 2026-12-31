@@ -1,0 +1,34 @@
+/* The talking intro (stage.js). It is always dark, whatever the page's theme. */
+.stage { position: fixed; inset: 0; z-index: 200; overflow: hidden; color: #EAF4FF; font-family: "Space Grotesk", Inter, sans-serif;
+  background: radial-gradient(120% 90% at 50% 40%, #060D22 0%, #03060F 70%); }
+.stage-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+.stage-panel { position: absolute; left: 50%; top: 50%; width: 380px; opacity: 0; will-change: transform, opacity; font-family: Inter, sans-serif; }
+.stage-panel > * { margin: 0; background: #0D1232EE; -webkit-backdrop-filter: none; backdrop-filter: none; border: 1.5px solid #3E9BFF99; box-shadow: 0 0 22px #1C7DFF55; }
+.stage-panel .feed-row { flex-wrap: wrap; row-gap: 4px; }          /* a panel is as narrow as a phone, however wide the screen */
+.stage-panel .feed-row .t { flex-basis: 100%; }
+.stage-panel .feed-row .spacer { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-panel.front > * { border-color: #4DB2FF; box-shadow: 0 0 34px #1C8DFF88; }
+.stage-title { position: absolute; z-index: 60; left: 0; right: 0; bottom: 21vh; text-align: center; font-weight: 700; font-size: min(12vw, 9vh); line-height: 1; white-space: nowrap; opacity: 0; transition: opacity .5s; pointer-events: none; }
+.stage-title.on { opacity: 1; }
+.stage-title span { opacity: .07; }
+.stage-title.on span { animation: stage-letter .9s ease-out both; }
+@keyframes stage-letter { 0% { opacity: .07; } 25% { opacity: 1; text-shadow: 0 0 44px #3CBEFF; } 100% { opacity: 1; text-shadow: 0 0 14px #3CBEFF99; } }
+.stage-cap { position: absolute; z-index: 60; left: 0; right: 0; bottom: 0; box-sizing: border-box; max-height: 34vh; overflow: auto; padding: 5vh max(6vw, calc(50% - 480px)) max(5vh, env(safe-area-inset-bottom)); text-align: center;
+  font-weight: 600; font-size: clamp(20px, 3.3vh, 34px); line-height: 1.25; text-shadow: 0 0 14px #03060F, 0 0 5px #03060F; background: linear-gradient(transparent, #03060FE0 45%); opacity: 0; transition: opacity .3s; pointer-events: none; }
+.stage-cap.on { opacity: 1; }
+.stage-who { font-size: 14px; color: #25E0E8; margin-bottom: 4px; }
+.stage-cap.you .stage-who { color: #C9A8FF; }
+.stage-words span { display: inline-block; animation: stage-word .3s ease-out both; }
+@keyframes stage-word { from { opacity: 0; } to { opacity: 1; } }
+.stage-foot { position: absolute; z-index: 61; left: 0; right: 0; bottom: max(9vh, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: 14px; transition: opacity .3s; }
+.stage-foot.away { opacity: 0; visibility: hidden; }
+.stage.ready .stage-foot { bottom: max(24px, env(safe-area-inset-bottom)); }
+.stage.ready .stage-cap { padding-bottom: 96px; }
+.stage-wake { background: none; border: 0; color: inherit; font: 600 clamp(22px, 3.6vh, 36px) "Space Grotesk", sans-serif; padding: 14px 20px; cursor: pointer; }
+.stage-talk { min-height: 44px; padding: 10px 24px; font-size: 16px; }
+.stage-mic, .stage-skip { min-height: 44px; }
+.stage-skip { position: absolute; z-index: 62; right: 16px; top: max(16px, env(safe-area-inset-top)); }
+@media (max-aspect-ratio: 85/100) { .stage-title { bottom: 33vh; } }
+.stage:focus { outline: none; }
+.stage :focus-visible { outline: 2px solid #8FD8EA; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .stage *, .stage-title.on span { animation: none !important; transition: none !important; } .stage-title.on span { opacity: 1; } }

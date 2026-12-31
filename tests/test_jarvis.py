@@ -264,7 +264,7 @@ def test_voice_keeps_key_server_side():
 
     voice = Voice(transport, env={"ELEVENLABS_API_KEY": "secret-key"})
     assert voice.speak("Hello") == b"MP3" and sent["headers"]["xi-api-key"] == "secret-key"
-    assert "JBFqnCBsd6RMkjVDRZzb" in sent["url"]
+    assert "onwK4e9ZLuTAKqWW03F9" in sent["url"]
     assert voice.transcribe("audio/webm", b"x" * 2000) == "what is this"
     assert b'name="file"; filename="command.webm"' in sent["body"]
 
