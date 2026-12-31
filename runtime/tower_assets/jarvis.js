@@ -590,6 +590,9 @@
   PAGES.dashboard = {title() { const hr = new Date().getHours(), name = myName(); return (hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening") + (name ? ", " + name : ""); }};
   // What each small panel round the globe says. A figure that couldn't be read is "Unknown", never a zero.
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
+  // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
+  const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
+  const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
     const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
     const pulls = prs().filter((p) => p.state === "open"), merged = prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400);
@@ -599,18 +602,19 @@
     const days = Array.from({length: 7}, (_, i) => merged.filter((p) => { const ago = Math.floor((nowS() - isoTs(p.merged)) / 86400); return ago === 6 - i; }).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
     const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised");
+    const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
-      {page: "needs-you", name: "Needs you", big: String(att.length), small: att.length ? "waiting for your answer" : "nothing waiting", rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
-      {page: "agents", name: "Agents", big: String(team.length), small: on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working", busy: on.length > 0, loud: 1,
+      {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
+      {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
-      {page: "tasks", name: "Work", big: String(open.length), small: `open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`, rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
+      {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
       {page: "qa", name: "QA reviews", big: reads.length ? String(checks.length) : "Unknown", small: !reads.length ? "not read yet" : person.length ? `${person.length} for you to decide` : now.length ? `${now.length} being checked` : fix.length ? `${fix.length} need changes` : checks.length ? "none being checked" : "nothing to check", rows: [...person, ...now, ...fix].slice(0, 3).map((p) => ({text: `${p.number} ${(QA_STATE[p.state] || [p.state])[0].toLowerCase()}`})), loud: person.length ? 2 : 1},
-      {page: "prs", name: "Pull requests", big: String(pulls.length), small: "open now", rows: pulls.slice(0, 4).map(row), loud: 1},
-      {page: "replay", name: "History", big: String(merged.length), small: "merged in 7 days", bars: days.map((n) => n / most), loud: 0},
+      {page: "prs", name: "Pull requests", big: count(pulls.length), small: about("open now"), rows: pulls.slice(0, 4).map(row), loud: 1},
+      {page: "replay", name: "History", big: count(merged.length), small: about("merged in 7 days"), bars: unread ? null : days.map((n) => n / most), loud: 0},
       {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
-      {page: "projects", name: "Projects", big: String(linked.length), small: "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
-      {page: "deploy", name: "Deploy", big: on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
-      {page: "behind", name: "Behind the scenes", big: String(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: "jobs running now", loud: 0},
+      {page: "projects", name: "Projects", big: String(linked.length), small: unread && linked.length ? "can’t be read" : "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
+      {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
+      {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
       {page: "controls", name: "Safety", big: !sw ? "Unknown" : sw.master_stop ? "Stopped" : sw.llm_stop ? "AI is off" : "Running", small: !sw ? "controls not read" : sw.master_stop ? "all agents stopped" : sw.llm_stop ? "no model may answer" : "nothing stopped", loud: sw && (sw.master_stop || sw.llm_stop) ? 3 : 0},
     ];
@@ -620,8 +624,10 @@
     const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
-    if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
+    if (!stateError && nothingRead()) Home.health("bad", "GitHub can’t be read");
+    else if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
     else if (stopped) Home.health("bad", list.find((m) => m.loud === 3).big === "Stopped" ? "All agents are stopped" : "AI requests are off");
+    else if (unreadProjects().length) Home.health("warn", `${unreadProjects()[0].name} can’t be read`);
     else Home.health(n ? "warn" : "ok", n ? plural(n, "thing") + (n === 1 ? " needs you" : " need you") : "All is well");
   }
   // The panels' slower figures, read when the page opens and every few minutes after.
@@ -631,7 +637,7 @@
     if (current && current.update && !live) current.update();
     renderHome();
   }
-  $("health").addEventListener("click", () => go(stateError || (state && state.stale) ? link("settings") : link("needs-you")));
+  $("health").addEventListener("click", () => go(stateError || (state && (state.stale || unreadProjects().length)) ? link("settings") : link("needs-you")));
   $("leave").addEventListener("click", () => Home.focus(null));
 
   // ---- All screens, and the few things that apply to every one of them
@@ -2908,7 +2914,7 @@
     sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
     remember(d) { const back = fact(d.to, true); return typeof back === "string" ? back : (d.back = back, ""); },
     forget(d) { const back = fact(d.to, false); return typeof back === "string" ? back : (d.back = back, ""); },
-    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; },
+    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; if (d.name === "introMusic" && !d.on) stageMusic("end"); },
   };
   // One fact about you, kept or dropped at once and saved to your sign-in; says so if that didn't work. Returns how to take it back.
   function fact(text, on) {
@@ -2941,6 +2947,7 @@
     const words = text.trim().split(/\s+/).length; if (words > 12) return null;
     if (/^(?:please |can you |could you |ok(?:ay)? |no |quadrahelm )*(?:undo|undo (?:that|it|the last (?:one|change))|(?:change|put|turn) (?:it|that) back)(?: please)?[.!?]*$/i.test(text.replace(/,/g, ""))) return {do: "undo", say: "Done, I've put it back."};
     const b = Talk.basic(text);
+    if (b && b.do === "music") return b.intro ? {do: "switch", name: "introMusic", on: false, say: "Done. No music, in the intro either."} : {...b, say: "Done. The music's off."};
     if (b && b.do === "quiet") return {say: "Okay."};
     if (b && b.do === "bye") return {say: "Bye for now. Talk or type whenever you need me."};
     if (b && b.do === "leave") return {do: "place", to: "more", say: "Press your name here, then Sign out."};
@@ -2961,6 +2968,7 @@
   }
   // Moving about: a screen by name, the next one, home, or one panel on its own.
   function move(d) {
+    if (d.do === "music") { const on = !!music; stageMusic("end"); return on ? "" : "There's no music playing. To leave it out of the intro too, say “no intro music”."; }
     if (d.do === "place") go(link(d.to));
     else if (d.do === "go") go(d.to);
     else if (d.do === "turn") turn(d.by);
@@ -3536,7 +3544,7 @@
     const pulls = qaBoard && qaBoard.projects.length && qaBoard.projects.every((v) => v.status === "connected" && v.complete !== false && !v.waiting && !v.unread) ? qaBoard.projects.flatMap((v) => v.pulls) : null;
     const att = tasks().filter(needsYou), grave = (t) => t.attention.level === "critical", since = lastHere(), merged = prs().filter((p) => p.state === "merged").sort((x, y) => (isoTs(y.merged) || 0) - (isoTs(x.merged) || 0));
     const fresh = since && merged.filter((p) => (isoTs(p.merged) || 0) >= since);
-    return {spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
+    return {unread: nothingRead(), spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
       critical: att.filter(grave).length, urgent: att.sort((x, y) => grave(y) - grave(x)).map((t) => t.title), stuck: tasks().filter(TASK_FILTERS.blocked[1]).map((t) => t.title),
       running: tasks().filter(TASK_FILTERS["in-flight"][1]).map((t) => t.title), away: fresh ? {merged: fresh.length, latest: (fresh[0] || {}).title} : null,
       qa: pulls ? {open: pulls.length, passed: pulls.filter(QA_FILTERS.passed[1]).length, changes: pulls.filter(QA_FILTERS.changes[1]).length} : null,
@@ -3565,9 +3573,9 @@
       {id: "spend", node: panel("AI spending", {more: ["Spend", link("ledger")]}, h("div", {class: "stat-row"}, stat("This week", f.spent || "unknown"), stat("Weekly budget", !f.spent ? "unknown" : f.budget || "not set"), stat("Merged in 7 days", String(f.merged))),
         led && led.status === "connected" ? null : h("p", {class: "muted", text: "This host hasn't received the ledger, so no figure is shown rather than a zero."}))},
       {id: "activity", node: panel("Live activity", {more: ["History and replay", link("replay")], cls: "live"}, h("div", {}, done.length ? done.map(feedRow) : h("p", {class: "muted", text: "No events recorded yet."})))},
-      {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, stat("Open", String(f.open)), stat("Blocked", String(f.blocked)), stat("Need you", String(f.needs))),
-        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), "No task is open."))},
-      {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), "Nothing needs you right now."))},
+      {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, ...[["Open", f.open], ["Blocked", f.blocked], ["Need you", f.needs]].map(([k, n]) => stat(k, f.unread ? "unknown" : String(n)))),
+        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "No task is open."))},
+      {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "Nothing needs you right now."))},
       f.blocked && {id: "blocked", node: panel("Blocked", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS.blocked[1]).slice(0, 4).map((t) => row(t, "Blocked")), ""))},
       f.running.length && {id: "running", node: panel("Running now", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS["in-flight"][1]).slice(0, 4).map((t) => row(t, "Running")), ""))},
       f.qa && {id: "qa", node: panel("QA reviews", {more: ["All reviews", link("qa")]}, h("div", {class: "stat-row"}, stat("Open", String(f.qa.open)), stat("Passed", String(f.qa.passed)), stat("Changes needed", String(f.qa.changes))))},
@@ -3616,6 +3624,8 @@
     }
     if (cue === "last") { if (music && music.on) { clearInterval(music.duck); music.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 1.8); } return; }
     if (!prefs.introMusic || !audioCtx || !window.Worker) return;
+    // Where sound is already allowed the intro starts by itself, so "rise" comes before "make": the music it began is the one.
+    if (cue === "make" && music) return;
     const play = (m, from) => {
       const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? m.build : 0; src.loopEnd = from ? m.clip.duration : m.build * 2 / 3;
       src.connect(m.gain); if (m.src) m.src.stop(); m.src = src; src.start(0, from);

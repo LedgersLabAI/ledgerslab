@@ -1446,3 +1446,14 @@ def test_the_spend_meter_never_shows_an_unknown_cost_as_zero():
                          capture_output=True, text=True, check=True).stdout
     assert _json.loads(out) == ["cost unknown: 1 answer with no cost reported and 1 failed call", "$0.012",
                                 "$0.012 known, plus 2 failed calls", "cost unknown: 1 failed call"]
+
+
+def test_when_github_was_never_read_no_answer_says_nothing_is_waiting(tmp_path):
+    j, reader = make_jarvis(tmp_path)
+
+    def down(*a, **k):
+        raise OSError("offline")
+    j.tower._get = down
+    j.poll()
+    for asked in ("brief me", "status", "what needs me?", "which agents are working?"):
+        assert respond(j, asked)["reply"].startswith("I can't read GitHub just now"), asked

@@ -205,3 +205,46 @@ def test_single_calls_opens_by_name_and_home_asks_before_acting(page):
     page.wait_for_timeout(500)
     assert [c["reason"] for c in page.confirmed] == ["Testing"]
 
+
+COUNT = """() => { window.playing = new Set(); const P = AudioBufferSourceNode.prototype, start = P.start, stop = P.stop;
+  P.start = function (...a) { if (this.loop) window.playing.add(this); return start.apply(this, a); };
+  P.stop = function (...a) { window.playing.delete(this); return stop.apply(this, a); }; }"""
+
+
+def test_one_piece_of_music_plays_and_every_way_out_stops_it(page):
+    """Where sound is already allowed the stage starts by itself, before its music is asked for."""
+    page.evaluate(COUNT)
+    page.mouse.click(5, 300)                                    # sound is allowed from here on
+    page.evaluate("() => document.getElementById('mic').click()")
+    page.wait_for_timeout(1200)
+    for out in ("escape", "order", "end"):
+        type_in(page, "brief me")
+        page.wait_for_function("() => window.playing.size > 0", timeout=20000)
+        page.wait_for_timeout(1500)
+        assert page.evaluate("() => window.playing.size") == 1, out
+        if out == "escape":
+            page.keyboard.press("Escape")
+        elif out == "order":
+            type_in(page, "Can you switch off the music, please?")
+        else:
+            page.evaluate("() => window.QuadrahelmStage.settle()")
+        page.wait_for_function("() => window.playing.size === 0", timeout=5000)
+        page.evaluate("() => window.QuadrahelmStage.close()")
+        page.wait_for_timeout(1500)
+        assert page.evaluate("() => window.playing.size") == 0, out
+
+
+def test_home_says_unknown_when_github_was_never_read(page):
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        for p in body["projects"]:
+            if p["status"] != "not authorised":
+                p.update(status="unavailable", fetched_at=None)
+        route.fulfill(response=answer, body=json.dumps({**body, "stale": True, "tasks": [], "prs": [], "agents": [], "runs": []}))
+    page.route("**/api/jarvis/state*", state)
+    page.reload()
+    page.wait_for_function("() => document.getElementById('health').textContent.includes('GitHub can’t be read')")
+    figures = dict(page.evaluate("() => [...document.querySelectorAll('#minis .mini')].map((x) => [x.querySelector('h2').textContent, x.querySelector('b').textContent])"))
+    for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Behind the scenes"):
+        assert figures[name] == "Unknown", figures

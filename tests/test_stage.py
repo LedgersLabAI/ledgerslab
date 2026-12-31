@@ -130,6 +130,11 @@ def test_a_figure_that_was_not_read_is_unknown_never_zero():
     assert "AI spending this week is $0.00, with no weekly budget set." in [s["text"] for s in brief(spent="$0.00", budget=None)]
 
 
+def test_when_nothing_was_read_the_briefing_says_so_and_never_all_quiet():
+    said = [s["text"] for s in brief(unread=True, needs=0, blocked=0, open=0, merged=0, running=[], next=None, leader=None, agents=0, working=0, urgent=[], stuck=[], qa=None)]
+    assert said[0].startswith("I can't read GitHub just now") and not any("quiet" in x or "Nothing is waiting" in x for x in said)
+
+
 def test_one_and_none_read_naturally():
     said = " ".join(s["text"] for s in brief(open=1, blocked=1, needs=1, merged=1, agents=1, working=0, leader=None, qa={"open": 0, "passed": 0, "changes": 0}))
     for part in ("1 task is blocked", "1 pull request was merged", "1 thing needs you."):

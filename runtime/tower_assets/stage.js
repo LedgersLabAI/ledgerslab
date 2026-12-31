@@ -89,9 +89,10 @@
     if (f.leader) add(20, f.leader.panel ? [f.leader.panel] : [], `${f.leader.name} leads the board, with ${f.leader.passed} passed.`);
     if (!spent) add(10, ["spend"], "AI spending this week is unknown: this host hasn't received the ledger.");
     const steps = say.sort((a, b) => b.weight - a.weight).slice(0, 6).map(({show, text}) => ({show, text}));
-    if (!f.needs && !f.blocked) steps.unshift({show: f.open ? ["next"] : [], text: f.open ? `Nothing is waiting on you, and nothing is blocked. ${count(f.open, "task is", "tasks are")} open.` : "All quiet. Nothing is waiting on you, and no task is open."});
+    if (f.unread) steps.unshift({show: [], text: "I can't read GitHub just now, so I don't know what's open or what's waiting on you."});
+    else if (!f.needs && !f.blocked) steps.unshift({show: f.open ? ["next"] : [], text: f.open ? `Nothing is waiting on you, and nothing is blocked. ${count(f.open, "task is", "tasks are")} open.` : "All quiet. Nothing is waiting on you, and no task is open."});
     for (const n of f.news || []) steps.push(n);
-    steps.push({show: [], text: f.needs ? (f.needs === 1 ? "Shall we deal with that first?" : "Shall we start with the first one?") : f.blocked ? "Shall we unblock that first?" : f.next ? `Shall we start on ${name(f.next)}?` : "What shall we build today?"});
+    steps.push({show: [], text: f.needs ? (f.needs === 1 ? "Shall we deal with that first?" : "Shall we start with the first one?") : f.blocked ? "Shall we unblock that first?" : f.next ? `Shall we start on ${name(f.next)}?` : f.unread ? "Settings shows which source has the problem." : "What shall we build today?"});
     return steps;
   }
   // A title as it is said aloud: one line, without marks, and cut at a word when it is long.

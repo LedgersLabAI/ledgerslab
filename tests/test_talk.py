@@ -222,6 +222,15 @@ def test_basic_orders_need_no_model():
     assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
 
 
+def test_the_music_stops_by_any_of_its_usual_orders_and_needs_no_model():
+    off = ["Can you switch off the music, please?", "switch the music off", "turn off the music", "stop the music", "Please mute that song", "music off", "no music",
+           "stop playing music", "kill the background music"]
+    assert node(f"console.log(JSON.stringify({json.dumps(off)}.map(T.basic)))") == [{"do": "music", "intro": False}] * len(off)
+    assert node('console.log(JSON.stringify(["no intro music", "turn off the intro music"].map(T.basic)))') == [{"do": "music", "intro": True}] * 2
+    others = ["is the music too loud?", "stop task 34", "turn off the music feature flag on 34", "build a music page"]
+    assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
+
+
 def test_longer_requests_are_left_to_the_conversation():
     said = ["show me why task 34 is blocked", "which model is best for reviews?", "stop everything", "stop task 34",
             "what did the tour say about merging?", "hello, how is 34 doing?", "send Claude to task 34"]

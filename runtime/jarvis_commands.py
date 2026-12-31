@@ -155,6 +155,8 @@ def describe_agent(agent, now):
 
 def overview(state, project=None):
     now = state["now"]
+    if never_read(state):
+        return UNREAD
     tasks = [t for t in state["tasks"] if project is None or t["project"] == project]
     working = [t for t in tasks if t["phase"]["state"] == "working"]
     attention = [t for t in tasks if t.get("attention") and t["attention"]["level"] != "info"]
@@ -269,8 +271,19 @@ def datetime_ts(value):
         return None
 
 
+UNREAD = ("I can't read GitHub just now, so I don't know what's open, running or waiting on you. "
+          "Settings shows which source has the problem.")
+
+
+def never_read(state) -> bool:
+    """No project's issues and pull requests have been read yet, so an empty list means unknown, not none."""
+    return not any(p.get("fetched_at") for p in state["projects"])
+
+
 def briefing(state, name=None):
     now = state["now"]
+    if never_read(state):
+        return UNREAD
     hour = datetime.fromtimestamp(now, timezone.utc).hour
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
     parts = [f"{greeting}{', ' + name if name else ''}. Here is the verified picture."]
@@ -638,6 +651,14 @@ def _failed(jarvis, exc) -> str:
     return assistant_failure(exc, _adapter(assistant))
 
 
+def held(exc) -> str:
+    """Why the spend controls refused the model, and for an unregistered one, what puts it right."""
+    missing = re.fullmatch(r"model (\S+) is not registered", str(exc))
+    if missing:
+        return f"My language model isn't switched on yet: an administrator needs to register {missing[1][:120]} in Admin and enable it"
+    return f"My language model is held by the spend controls ({str(exc)[:120]})"
+
+
 def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, attachment=None,
             _brain=True):
     context = context or {}
@@ -661,7 +682,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                                                    attachment)
             out["assistant"] = True
         except BudgetRefused as exc:
-            out["reply"] = f"My language model is held by the spend controls ({str(exc)[:120]})."
+            out["reply"] = held(exc) + "."
             out["assistant_refused"] = True
         except Exception as exc:
             # No built-in fallback here: a file is only ever read by the model,
@@ -709,8 +730,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["answered_by"] = who() if who else None
             return out
         except BudgetRefused as exc:
-            note = (f"My language model is held by the spend controls ({str(exc)[:120]}), "
-                    "so I'm on built-in commands only. ")
+            note = held(exc) + ", so I'm on built-in commands only. "
             res = respond(jarvis, text, context, can_write, name, owner, _brain=False)
             res["reply"] = note + res.get("reply", "")
             res["assistant_refused"] = True
@@ -1047,14 +1067,14 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
     if re.search(r"\b(attention|needs me|need me|waiting on me|blocked|stuck|problems?)\b", low):
         att = needing_you(state)
-        out["reply"] = ("Nothing needs you right now." if not att else
+        out["reply"] = (UNREAD if never_read(state) else "Nothing needs you right now." if not att else
                         "Needing attention: " + "; ".join(f"#{t['number']}: {t['attention']['reason']}" for t in att[:5]) + ".")
         if att:
             ui("select", id=att[0]["id"])
         return out
     if re.search(r"\b(who|which agents?)\b.*\b(working|active|busy)\b|\bagents?\b.*\b(doing|working)\b", low):
         busy = [a for a in state["agents"] if a["availability"] == "working"]
-        out["reply"] = ("No agent is mid-stage right now." if not busy else "; ".join(
+        out["reply"] = (UNREAD if never_read(state) else "No agent is mid-stage right now." if not busy else "; ".join(
             f"{a['name']} is {FUNCTION_TEXT.get(a['function'], a['function'])} #{a['current']['number']}" for a in busy) + ".")
         return out
     if re.search(r"\b(what'?s|what is|how'?s|status|happening|going on|update)\b", low):
@@ -1072,8 +1092,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["assistant"] = True
             return out
         except BudgetRefused as exc:
-            out["reply"] = (f"My language model is held by the spend controls ({str(exc)[:120]}), "
-                            "so I can only answer built-in commands. " + HELP)
+            out["reply"] = held(exc) + ", so I can only answer built-in commands. " + HELP
             out["assistant_refused"] = True
             return out
         except Exception as exc:

@@ -131,11 +131,15 @@
     if (!to) return null;
     return m[1] === "focus on" ? {do: "focus", to, say: `Just ${screens[to]}. Say “show me everything” to come back.`} : {do: "place", to, say: `Here's ${screens[to]}.`};
   }
-  // Orders that must work whether or not a model answers: {do: quiet | bye | here | tour | who | record, ...} or null.
+  // Orders that must work whether or not a model answers: {do: quiet | bye | music | here | tour | who | record, ...} or null.
   function basic(text) {
     if (/\b(?:log|sign) ?out$/.test(plain(text))) return {do: "leave"};
     const what = order(text); if (what) return {do: what === "off" ? "bye" : "quiet"};
     const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|can i|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|again|thanks|thank you)$/g, "");
+    // The music, by any of its usual orders. "No intro music" leaves it out from now on.
+    const tune = "(?:(?:the|that|this|your|any) )?(intro |entrance |background )?(?:music|song|tune)";
+    const off = t.match(new RegExp(`^(?:(?:switch|turn|shut) ${tune} off|(?:switch|turn|shut) off ${tune}|(?:stop|mute|kill|cut|end|silence|quiet|lose)(?: playing)? ${tune}|(?:no|no more|without) ${tune}|${tune} off)$`));
+    if (off) return {do: "music", intro: off.slice(1).some((x) => x === "intro " || x === "entrance ")};
     if (/^(?:(?:wake up|are you there|come back|hello|hi|hey)(?: (?:quadrahelm|jarvis))?)$/.test(t)) return {do: "here"};
     if (/^(?:(?:take|start|show|give|replay|play|do|open|begin)(?: me)? (?:the |a )?(?:first visit )?tour|show me (?:a)?round|tour)$/.test(t)) return {do: "tour"};
     if (/^(?:(?:which|what) (?:ai |language )?model (?:are you (?:using|on|running)|is (?:this|that|answering|it)|do you use)|(?:who|what) is answering(?: me)?)$/.test(t)) return {do: "who"};
