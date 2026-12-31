@@ -228,3 +228,9 @@ def test_who_fixed_is_read_from_the_signed_record_and_unknown_counts():
         assert qa.fixed_by([fix(**dropped, ok=True)]) == {"x-ai"}
         assert qa.fixed_by([fix(**dropped, pushed=HEAD2)]) == {"x-ai"}
     assert qa.fixed_by([fix()]) == {"x-ai"}                  # an older record that does not say
+
+
+def test_the_stop_names_the_rule_that_applies():
+    from types import SimpleNamespace as NS
+    assert "neither wrote nor judged" in qa._nobody_fixes(NS(qa_fixes=True))
+    assert "other than the reviewer" in qa._nobody_fixes(NS(qa_fixes=False))

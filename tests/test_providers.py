@@ -291,6 +291,8 @@ def test_limit_status_for_unreadable_providers():
 @pytest.mark.parametrize("metadata, shown", [
     ({"provider_name": "Google", "raw": "secret prompt text"}, " from Google"),
     ({"provider_name": "Google AI Studio"}, " from Google AI Studio"),
+    ({"provider_name": "K" * 16}, " from " + "K" * 16), ({"provider_name": "K" * 17}, ""),
+    ({"provider_name": "Amazon Web Services EU"}, ""),
     ({"provider_name": "K" * 40}, ""), ({"provider_name": "please pay this person now"}, ""),
     ({"provider_name": "quoted\nprompt"}, ""), ({"provider_name": 7}, ""), ("text", ""), (None, "")])
 def test_a_refusal_logs_which_host_refused_and_never_its_text(caplog, metadata, shown):

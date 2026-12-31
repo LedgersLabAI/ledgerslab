@@ -1826,6 +1826,12 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     return {"pr": n, "status": "signed off: qa:changes", "vendor": result.vendor}
 
 
+def _nobody_fixes(ctx) -> str:
+    """Why a person decides, naming the rule that applies to this run."""
+    who = "that neither wrote nor judged the change" if ctx.qa_fixes else "other than the reviewer"
+    return f"no fixer from a vendor {who} could fix this head. The checklist above stands."
+
+
 def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = False) -> set:
     """Vendors that may not fix this head: this round's reviewer, every vendor that
     judged this pull request in any round or sign-off, and every vendor that already
@@ -1872,8 +1878,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     prefer = None if ctx.qa_fixes else (authors[0] if authors else None)
     provider = pick(ctx.providers, excluded, prefer=prefer)
     if provider is None:
-        return _stop(ctx, n, head, "a person decides", "no fixer from a vendor other than the reviewer "
-                     "could fix this head. The checklist above stands.", "no fixer")
+        return _stop(ctx, n, head, "a person decides", _nobody_fixes(ctx), "no fixer")
     ctx.check(provider, "build")
     base_record = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "fix", "from_head": head,
                    "fixer_vendor": provider.vendor, "round": rounds + 1, "at": ctx.clock(),
@@ -2192,8 +2197,7 @@ def _advance(ctx: Context, pr: dict) -> dict:
             # Nobody is left to try: record the stop directly (no further step,
             # no paid call), so qa:needs-human and its reason show in this pass.
             return _stop(ctx, pr["number"], pr["head"]["sha"], "a person decides",
-                         "no fixer from a vendor other than the reviewer could fix this head. "
-                         "The checklist above stands.", "no fixer")
+                         _nobody_fixes(ctx), "no fixer")
         more = gave_up and ctx.fix_fallbacks > 0
         more = more or (status in CONTINUE and (status == "reviewed: qa:changes" or res.get("signoff")))
         if not more or extra >= cap:
