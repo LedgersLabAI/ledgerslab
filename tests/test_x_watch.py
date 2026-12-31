@@ -2,14 +2,16 @@
 import ast
 import json
 import pathlib
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from specialists.core.cases import Cases
 from specialists.core.exam import Question, sit
-from specialists.x_watch import __main__ as demo, report
+from specialists.x_watch import __main__ as demo, report, source
 from specialists.x_watch.reader import NEGATIVE as NEG, POSITIVE as POS, UNCLEAR as UNC, Reading, read
 from specialists.x_watch.report import alerts, records, rising, summarise, voices, watch
+from specialists.x_watch.source import LimitReached, Unavailable, X, collect, daily_limit, key_check, search_for
 from specialists.x_watch.store import CONFIRM, DAY, HOUR, KEEP, Post, Store, Topic
 
 NOW = 20_000 * DAY
@@ -315,14 +317,17 @@ def test_voices_keeps_a_persons_latest_view(store):
 
 
 def test_it_can_only_read():
-    """No module here can reach a network, start a program or call a model."""
-    allowed = {"__future__", "collections", "dataclasses", "datetime", "hashlib", "hmac", "json", "math", "random",
-               "re", "secrets", "sqlite3", "statistics", "time", "unicodedata", "core", "reader", "report", "store"}
+    """Only source.py can reach a network, and only by GET. No module starts a program or calls a model."""
+    allowed = {"__future__", "collections", "dataclasses", "datetime", "hashlib", "hmac", "json", "math", "os", "random",
+               "re", "secrets", "sqlite3", "statistics", "time", "unicodedata", "core", "reader", "report", "source", "store"}
     for file in pathlib.Path(report.__file__).parent.glob("*.py"):
+        extra = {"runtime", "urllib"} if file.name == "source.py" else set()
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             names = ([a.name for a in node.names] if isinstance(node, ast.Import)
                      else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            assert {n.split(".")[0] for n in names} <= allowed, file.name
+            assert {n.split(".")[0] for n in names} <= allowed | extra, file.name
+    text = pathlib.Path(source.__file__).read_text(encoding="utf-8")
+    assert not any(f'"{verb}"' in text for verb in ("POST", "PUT", "PATCH", "DELETE")) and text.count("self._send(") == 1
 
 
 def test_the_example_tells_the_planted_story(capsys):
@@ -331,3 +336,125 @@ def test_the_example_tells_the_planted_story(capsys):
     assert "Lucky Comet: " in said and "payout trouble" in said and "posts in one hour" in said
     assert "Harbour Bets: 14 accounts posted copied text" in said
     assert "New launch, according to the company's own account" in said
+
+
+# --- the connection to X, with made-up replies ---
+
+KEY = "made-up-key-123"
+
+
+def stamp(at):
+    return source._stamp(at)
+
+
+class FakeX:
+    """Answers as X's pages describe, and remembers what it was asked."""
+
+    def __init__(self, posts=(), counts=None, status=200, change=lambda path, body: body):
+        self.posts, self.status, self.change, self.asked = posts, status, change, []
+        self.hours = counts or {NOW - h * HOUR: 30 for h in range(1, 168)}
+
+    def __call__(self, method, url, headers, body, timeout):
+        parts = urlsplit(url)
+        assert (method, parts.scheme, parts.netloc, body) == ("GET", "https", "api.x.com", None)
+        assert headers["Authorization"] == f"Bearer {KEY}" and KEY not in url
+        self.asked.append((parts.path, {k: v[0] for k, v in parse_qs(parts.query).items()}))
+        if parts.path == source.COUNTS:
+            rows = [{"start": stamp(h), "end": stamp(h + HOUR), "tweet_count": n} for h, n in sorted(self.hours.items())]
+            rows.append({"start": stamp(NOW), "end": stamp(NOW + 60), "tweet_count": 1})    # part of an hour
+            reply = {"data": rows, "meta": {"total_tweet_count": 1}}
+        else:
+            reply = {"meta": {"result_count": len(self.posts)}, **({"data": list(self.posts)} if self.posts else {})}
+        return self.status, json.dumps(self.change(parts.path, reply)).encode()
+
+
+def raw(n, text="Lucky Comet is great", **more):
+    return {"id": str(n), "text": text, "lang": "en", "created_at": stamp(NOW - 600), "author_id": f"9{n}", **more}
+
+
+def connect(store, fake, requests=100, posts=1000):
+    return X(KEY, daily_limit(store, requests, posts), fake)
+
+
+def test_a_search_is_built_from_names_and_cannot_be_changed_by_one():
+    river = Topic("River", ("River Bets", "@river"), needs=("casino",), without=("fishing",))
+    assert search_for(river) == '("River Bets" OR @river) ("casino") -"fishing" -is:retweet -is:nullcast'
+    for bad in ('x" OR from:someone', "from:someone", "a) OR (b", "back\\slash"):
+        with pytest.raises(ValueError):
+            search_for(Topic("t", (bad,)))
+    with pytest.raises(ValueError):
+        search_for(Topic("t", tuple(f"quite a long name {n}" for n in range(40))))
+
+
+def test_a_pass_reads_counts_and_posts_and_drops_part_hours(clock):
+    own = Topic("Lucky Comet", ("Lucky Comet",), accounts=("92",))
+    store = Store("operator-a", [own], clock=clock)
+    fake = FakeX([raw(1), raw(2, "free spins at Lucky Comet"), raw(3, paid_partnership=True)])
+    assert collect(store, connect(store, fake)) == {}
+    assert NOW not in store.counts("Lucky Comet", 0, NOW + DAY) and len(store.counts("Lucky Comet", 0, NOW)) == 167
+    v = voices(store.seen("Lucky Comet", NOW - HOUR, NOW))
+    assert (len(v.people), v.paid, len(v.official)) == (1, 1, 1)
+    assert [p for p, _ in fake.asked] == [source.COUNTS, source.SEARCH]
+    assert fake.asked[1][1]["max_results"] == "10"
+    # X's reference page calls the same number post_count.
+    renamed = FakeX(change=lambda path, r: {**r, "data": [{"post_count": d.pop("tweet_count"), **d} for d in r["data"]]}
+                    if path == source.COUNTS else r)
+    assert connect(store, renamed).counts(own)[NOW - HOUR] == 30
+
+
+@pytest.mark.parametrize("change", [
+    lambda path, r: [], lambda path, r: {"meta": {}}, lambda path, r: {**r, "errors": [{"title": "x"}]},
+    lambda path, r: {**r, "data": [{"id": 5}]}, lambda path, r: {**r, "data": [{**raw(1), "created_at": "soon"}]},
+    lambda path, r: {**r, "data": None}])
+def test_an_unreadable_reply_is_never_no_posts(store, change):
+    x = connect(store, FakeX([raw(1)], change=change))
+    for ask in (lambda: x.counts(COMET), lambda: x.posts(COMET, NOW - HOUR, NOW)):
+        with pytest.raises(Unavailable):
+            ask()
+
+
+def test_a_refusal_or_failure_leaves_a_gap_and_never_shows_the_key(store):
+    def broken(method, url, headers, body, timeout):
+        raise OSError(f"failed {url} {headers}")
+    for send, said in ((FakeX(status=401), "refused the key"), (FakeX(status=302), "status 302"), (broken, "OSError")):
+        failed = collect(store, connect(store, send))
+        assert said in failed["Lucky Comet"] and KEY not in str(failed) and "Lucky Comet" not in failed["Lucky Comet"]
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).mentions is None
+
+
+def test_the_daily_limit_is_checked_first_counts_failures_and_resets(store, clock):
+    fake = FakeX(status=500)
+    x = connect(store, fake, requests=3, posts=20)
+    for _ in range(2):
+        with pytest.raises(Unavailable):
+            x.posts(COMET, NOW - HOUR, NOW)
+    with pytest.raises(LimitReached):
+        x.posts(COMET, NOW - HOUR, NOW)         # 20 posts already asked for
+    with pytest.raises(Unavailable, match="500"):
+        x.counts(COMET)
+    with pytest.raises(LimitReached):
+        x.counts(COMET)
+    assert len(fake.asked) == 3
+    clock.now += DAY
+    fake.status = 200
+    assert x.counts(COMET)
+
+
+def test_nothing_is_sent_unless_a_person_switched_it_on(store):
+    with pytest.raises(Unavailable, match="off"):
+        X(KEY, daily_limit(store, 5, 50)).counts(COMET)
+    fake = FakeX()
+    for env in ({}, {"X_WATCH_KEY": KEY}, {"X_WATCH_LIVE": "on"}):
+        with pytest.raises(RuntimeError):
+            key_check(env, fake)
+    assert fake.asked == []
+    with pytest.raises(ValueError):
+        X("two words", lambda r, p: None)
+
+
+def test_the_key_check_asks_twice_and_prints_no_values(monkeypatch):
+    env = {"X_WATCH_KEY": KEY, "X_WATCH_LIVE": "on"}
+    fake = FakeX([raw(1, "a secret text")])
+    said = " ".join(key_check(env, fake))
+    assert "accepted the key" in said and len(fake.asked) == 2 and "secret" not in said and KEY not in said
+    assert "refused the key" in key_check(env, FakeX(status=401))[0]

@@ -1,10 +1,15 @@
-"""Prints an example summary and its alerts from made-up posts: python -m specialists.x_watch"""
+"""python -m specialists.x_watch: an example from made-up posts, free and offline.
+
+With X_WATCH_KEY_CHECK=on it tests the key instead, with two small requests to X.
+"""
 from __future__ import annotations
 
+import os
 import random
 
 from ..core.cases import Cases
 from .report import rising, summarise, text, watch
+from .source import key_check
 from .store import DAY, HOUR, Post, Store, Topic
 
 COMET, HARBOUR = "Lucky Comet", "Harbour Bets"
@@ -60,4 +65,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if os.environ.get("X_WATCH_KEY_CHECK") == "on":
+        print("\n".join(key_check(dict(os.environ))))
+    else:
+        main()

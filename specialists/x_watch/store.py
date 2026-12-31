@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS posts (
   copy TEXT NOT NULL, official INTEGER NOT NULL, reading TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (id, topic));
 CREATE TABLE IF NOT EXISTS counts (topic TEXT, hour INTEGER, posts INTEGER NOT NULL, PRIMARY KEY (topic, hour));
 CREATE TABLE IF NOT EXISTS word_days (day INTEGER, word TEXT, voices INTEGER NOT NULL, PRIMARY KEY (day, word));
+CREATE TABLE IF NOT EXISTS spent (day INTEGER PRIMARY KEY, requests INTEGER NOT NULL, posts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS alerted (topic TEXT, kind TEXT, at REAL NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (topic, kind));
 """
 
@@ -42,6 +43,7 @@ class Topic:
     company: bool = True
     needs: tuple[str, ...] = ()         # for a name that is also a common word: one of these must be there too
     without: tuple[str, ...] = ()       # and none of these
+    accounts: tuple[str, ...] = ()      # X's numbers for the company's own accounts, never a person's
 
     def __post_init__(self):
         if not self.id.strip() or not self.names or not all(
@@ -181,6 +183,13 @@ class Store:
                                              (before, before - days)):
             found.setdefault(day, {})[word] = n
         return list(found.values())
+
+    def spend(self, day: int, requests: int, posts: int, most_requests: int, most_posts: int) -> bool:
+        """Add to the day's use, unless that would pass either limit. One step, so two runs can't both fit."""
+        self._db.execute("INSERT OR IGNORE INTO spent VALUES (?, 0, 0)", (day,))
+        return self._db.execute(
+            "UPDATE spent SET requests = requests + ?, posts = posts + ? WHERE day = ? AND requests + ? <= ? AND posts + ? <= ?",
+            (requests, posts, day, requests, most_requests, posts, most_posts)).rowcount == 1
 
     def last_alert(self, topic: str, kind: str) -> tuple[float, int] | None:
         return self._db.execute("SELECT at, size FROM alerted WHERE topic = ? AND kind = ?", (topic, kind)).fetchone()

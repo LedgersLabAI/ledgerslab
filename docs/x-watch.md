@@ -1,6 +1,6 @@
 # X analytics agent
 
-*Tells a company what is being said on X about itself, its rivals and its market. Status: works on made-up posts only. It isn't connected to X, calls no AI model and has no screen.*
+*Tells a company what is being said on X about itself, its rivals and its market. Status: works on made-up posts. The connection to X is built and tested on made-up replies, but has never been used. It calls no AI model and has no screen.*
 
 Try it: `python -m specialists.x_watch` prints an example.
 
@@ -33,7 +33,7 @@ An alert says that it isn't confirmed. The same one is repeated within a day onl
 - Confidence is never "high" until the reader has been checked against real posts that people have marked.
 - **The fixed rules miss a lot.** On 30 made-up posts that they had never seen, they read 11 correctly, called 19 unclear and got none wrong. The same author wrote the posts and the rules, so real posts may do worse. The mood therefore leans on people who use common phrases, and its range doesn't cover that bias. `Store(reader=...)` takes a better reader, such as an approved AI model, without other changes.
 - It reads English, Spanish, Portuguese, German and Turkish. Other languages are unclear.
-- The posts read are a sample. The connection should spread them over the day.
+- The posts read are a sample: the newest few from each hour, so busy hours count for less than they should. Reposts are left out.
 
 ## People and privacy
 
@@ -54,9 +54,34 @@ Checked on 31 December 2026 against X's [pricing](https://docs.x.com/x-api/getti
 | Self-serve plans are for prototypes and few users; more needs Enterprise | Ask X before selling it |
 | No "gathering intelligence" without written approval | Ask X before following competitors |
 
+## The connection
+
+`source.py` makes two kinds of request, both read-only, to `api.x.com`:
+
+| Request | What for |
+| --- | --- |
+| `GET /2/tweets/counts/recent` | Posts in each full hour of the last week |
+| `GET /2/tweets/search/recent` | From 10 to 100 of the newest posts in a stretch of time, 10 by default |
+
+- `collect()` is meant to run every hour. For each topic it makes one request of each kind.
+- `daily_limit()` caps the requests and posts of each day. It counts them before asking, and a failed request still counts, because X may charge for it.
+- A reply it can't read, or that X marks as incomplete, is an error and never "no posts". The gap shows as unknown.
+- **Not confirmed:** the reply's field names. X's reference page and its examples differ (`post_count` and `tweet_count`, `post.fields` and `tweet.fields`). The code reads both names for counts, and asks with `tweet.fields`. The key check will settle it.
+- X's Enterprise plan uses the same version of the API, says [its introduction](https://docs.x.com/enterprise-api/introduction.md). It doesn't name these two requests, so check them against the contract.
+
+## The key
+
+It is read from the host's secret settings. A person enters it there. It never goes in chat, an issue or this repository.
+
+| Setting | Meaning |
+| --- | --- |
+| `X_WATCH_KEY` | X's read-only app key, which X calls a bearer token |
+| `X_WATCH_LIVE=on` | Allows real requests |
+| `X_WATCH_KEY_CHECK=on` | Makes `python -m specialists.x_watch` test the key with two requests, for up to 10 posts from or about X's own developer account. It prints no values. |
+
 ## Before it goes live
 
-1. X's written answer on competitors' brands, and on using another company's AI model to read posts.
-2. A private service that holds the key. It never goes in this repository.
-3. The connection: reads only, with a daily spending limit.
+1. X's written answer, or the contract's own words, on competitors' brands, and on using another company's AI model to read posts.
+2. A private place for the key, then the key check.
+3. A private service with a disk that runs `collect()` and `watch()` every hour, and somewhere to send the alerts.
 4. A check against real posts that people have marked.
