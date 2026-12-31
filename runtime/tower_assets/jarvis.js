@@ -3225,10 +3225,9 @@
   }
   function openStage() {
     if (!window.QuadrahelmStage || !state) return false;
-    api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; });
-    loadControl().catch(() => {});
+    const read = Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; }), loadControl()]);
     document.documentElement.dataset.theme = "dark";
-    const opened = window.QuadrahelmStage.open({greeting: stageGreeting, still: reduced(), panels: stagePanels, figures: stageFigures,
+    const opened = window.QuadrahelmStage.open({greeting: stageGreeting, ready: () => read, still: reduced(), panels: stagePanels, figures: stageFigures,
       speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } return speak(text, true, started); },
       unlock: () => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } },
       voice: stageVoice, listen: askByVoice, music: stageMusic,

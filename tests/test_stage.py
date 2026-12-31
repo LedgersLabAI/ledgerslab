@@ -139,6 +139,12 @@ def test_it_opens_once_a_session_for_the_administrator_and_can_be_switched_off()
     assert 'pref("intro"' in APP
 
 
+def test_claps_start_the_sound_and_the_briefing_waits_for_its_figures():
+    wake = re.search(r"async function wake\(\) \{(.*?)\n    \}", JS, re.S).group(1)
+    assert wake.index("app.unlock()") < wake.index('app.music("rise")')
+    assert wake.index("Promise.race([app.ready(), wait(4000)])") < wake.index("spread()") < wake.index("app.figures()")
+
+
 def test_every_letter_of_the_title_has_its_moment():
     title = re.search(r'TITLE = "([^"]+)"', JS).group(1)
     cues = json.loads(re.search(r"CUES = (\[[^\]]+\])", JS).group(1))

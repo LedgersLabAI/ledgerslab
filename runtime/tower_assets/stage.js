@@ -204,7 +204,7 @@
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function button(cls, text, fn) { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
 
-  // app: {greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise,
+  // app: {greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise, ready() -> promise that the figures were read,
   //       unlock() -> starts sound inside a tap, voice() -> {who: "you"|"it"|null, bands: [low, mid, high]}, listen(), quiet(), closed(),
   //       music("rise" | "open" | "end")}
   function open(app) {
@@ -265,13 +265,15 @@
     }
     async function wake() {
       if (S.awake != null || S.gone) return;
-      S.awake = performance.now(); burstAt = S.awake; app.music("rise"); if (S.ears) S.ears();
+      S.awake = performance.now(); burstAt = S.awake; app.unlock(); app.music("rise");   // claps wake it too, with no tap to start the sound
+      if (S.ears) S.ears();
       foot.classList.add("away"); wakeBtn.disabled = true;
       await wait(still ? 0 : 1500); if (S.gone) return;
       await line(app.greeting() + " Welcome home."); if (S.gone) return;
       root.classList.add("naming");
       await line(INTRO, () => title.classList.add("on")); if (S.gone) return;
       root.classList.remove("naming"); title.classList.remove("on");
+      await Promise.race([app.ready(), wait(4000)]); if (S.gone) return;      // the figures, unless they are slow to arrive
       spread(); await wait(still ? 200 : 2200);
       for (const step of brief(app.figures())) {
         if (S.gone) return;

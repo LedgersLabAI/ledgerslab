@@ -183,8 +183,8 @@ multi-agent orchestration layer), reads a briefing and waits for a question.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
   closes it.
-- **Voice** uses ElevenLabs credits (about 350 characters each time; a repeated
-  phrase comes from the cache) and counts towards the daily limit.
+- **Voice** uses ElevenLabs credits (about 350 characters for the opening and the
+  briefing, plus the answers to your questions; a repeated phrase comes from the cache) and counts towards the daily limit.
 - **Music** (`stage-music.js`) is an original piece made in the browser from notes in the
   code, so there is no recording and nothing licensed.
 - **Settings** has switches for the intro and its music, and “Play the intro now”.
