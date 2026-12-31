@@ -1010,18 +1010,13 @@ a.gh:hover { color: #7B93FF; text-decoration-color: currentColor; }
 a[href^="https://github.com/"]::before { content: ""; display: inline-block; width: .95em; height: .95em; margin-right: .3em; vertical-align: -.12em; flex: none;
   background: currentColor; -webkit-mask: url(/github-mark.svg) center / contain no-repeat; mask: url(/github-mark.svg) center / contain no-repeat; }
 
-/* Quadrahelm's mark is the Ledgers Lab blocks from the sign-in, bigger, no border or bubble (AJ, 20 Dec). */
-.qh-block { display: block; flex: none; color: var(--ink); overflow: visible; }
-.qh-block .ll-core { transform-box: fill-box; transform-origin: center; fill: #7B93FF; filter: drop-shadow(0 0 1.5px #7B93FF) drop-shadow(0 0 5px #7B93FF); animation: ll-heartbeat 2.4s ease-in-out infinite; }
-.dock-head .orb-btn { width: 52px; height: 52px; border-radius: 0; background: none; box-shadow: none; display: grid; place-items: center; }
+/* Quadrahelm's short logo, "Q.", on the talk button and at the head of the talk panel (AJ, 31 Dec). */
+.dock-head .orb-btn { width: 52px; height: 52px; border-radius: 0; background: none; box-shadow: none; display: grid; place-items: center; color: var(--ink); font-size: 34px; line-height: 1; }
 .dock-head .orb-btn:hover { transform: scale(1.05); box-shadow: none; }
-.dock-head .orb-btn .qh-block { width: 48px; height: 48px; }
-.dock-head .orb-btn #orb, .dock-head .orb-btn .qh-core { display: none; }
-.dock-head .orb-btn[aria-pressed="true"] .ll-core { animation-duration: .9s; filter: drop-shadow(0 0 3px #A9B9FF) drop-shadow(0 0 10px #7B93FF); }
-.panel-open { gap: 12px; padding: 8px 18px 8px 12px; }
-.panel-open .po-orb { display: none; }
-.panel-open .po-block { width: 34px; height: 34px; }
-@media (prefers-reduced-motion: reduce) { .qh-block .ll-core { animation: none; } }
+.dock-head .orb-btn #orb { display: none; }
+.dock-head .orb-btn[aria-pressed="true"] .qh-dot { outline: 3px solid color-mix(in srgb, #7B93FF 45%, transparent); }
+.panel-open { gap: 12px; padding: 8px 18px 8px 14px; }
+.panel-open .po-block { font-size: 26px; line-height: 1; }
 
 /* The profile at the bottom left opens a menu with Sign out (AJ, 20 Dec). */
 .nav-who { position: relative; }
