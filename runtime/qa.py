@@ -1622,9 +1622,9 @@ def _call_failed(ctx, n, head, provider, exc, worst, spend, signoff=False) -> No
     if not getattr(exc, "possibly_billed", False):
         return
     # The request was sent, so it may have been billed: it counts at its worst case, in
-    # its own signed record (QA on #227, B3). A charge the service reported, or a refusal
-    # checked on the key, is measured: it is signed and said as such; only an unknown
-    # one counts at its worst case (QA on #247, R2-F6).
+    # its own signed record (QA on #227, B3). A charge the service reported, or one its own
+    # record of this call proves, is measured: it is signed and said as such; only an
+    # unknown one counts at its worst case (QA on #247, R2-F6).
     ctx.no_answer(provider.vendor)
     billed = reported_charge(exc)
     spend.add(billed, worst)
@@ -1910,7 +1910,7 @@ def fixer_left(ctx: Context, pr: dict) -> bool:
         return True
     tried = [f for f in history if f.get("kind") == "fix" and f.get("from_head") == head]
     failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
-    if ctx.qa_fixes and done[-1].get("authors_known") is False:
+    if ctx.qa_fixes and done[-1].get("authors_known") is not True:
         return False                    # any fixer might be the author: a person decides
     return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.qa_fixes)) is not None
 
@@ -1923,7 +1923,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     # The fixer never judged this pull request. With qa_fixes it is never an author
     # either, and the next round goes to a vendor that neither wrote nor fixed it.
     # Otherwise the author is preferred.
-    if ctx.qa_fixes and last.get("authors_known") is False:
+    if ctx.qa_fixes and last.get("authors_known") is not True:
         # Who wrote the change is not known, so any fixer could be its
         # author: never fixed automatically.
         return _stop(ctx, n, head, "a person decides", "who wrote this change is not known, so QA cannot "
@@ -2396,10 +2396,10 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
     if ctx.stopped and ctx.stopped():
         return [{"status": "stopped"}]
     private_route(ctx)
-    prs = ([ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else
-           _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2))
+    waiting = _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2)
+    prs = [ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else waiting
     prs = [pr for pr in prs if pr.get("state") == "open" and (pr.get("base") or {}).get("ref") == base]
-    ctx.missed.update(misses(_histories(ctx, prs), ctx.clock()))
+    ctx.missed.update(misses(_histories(ctx, waiting), ctx.clock()))   # every open one, also for ``only``
     halted = threading.Event()
 
     def one(pr: dict) -> dict | None:
