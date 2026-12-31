@@ -65,7 +65,7 @@ From QA's records on 57 pull requests, 22 to 31 December 2026. The records were 
 | Review requests | 77 | 70 | 62 |
 | Brought no review | 6 (8%) | 25 (36%) | 43 (69%) |
 
-- **Fixes:** 8 of 86 were pushed, and none of the 48 since 26 December. Most ended with the fixer giving up or running out of steps. Changes already in `staging` give fixers more steps, the code around each finding and quicker tests; no live fix has tested them yet.
+- **Fixes:** 8 of 86 were pushed, and none of the 48 since 26 December. Most ended with the fixer giving up or running out of steps. Since then (31 December, #389) fixers have more steps, the code around each finding and quicker tests; these figures are from before that.
 - **Measured cost:** $14.16 for reviews and $16.46 for fixes. Requests of unknown cost are not in these figures.
 - **Outcome:** of 40 pull requests that got a review, 5 had `qa:pass` as their latest verdict.
 
