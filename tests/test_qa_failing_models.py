@@ -1,6 +1,6 @@
 """What #358 taught (31 Dec 2026): ten review requests over two heads, no review, and
 $2.61 counted where $0.36 was known. A vendor that keeps failing is asked last, and a
-refused request counts what the key shows, not its worst case."""
+refused request counts its worst case unless the service's own record of it says otherwise."""
 import json
 
 import pytest
@@ -82,23 +82,31 @@ def test_a_request_that_was_never_sent_is_not_a_miss():
 
 # ------------------------------------------------- what a refusal costs ---
 
-class Key(OpenRouter):
-    """Refuses every paid call; the key's weekly usage moves by ``rise`` meanwhile."""
+GEN = "gen-1794947361-xGTFZYnUpZTVSMDbfHvy"
+FREE = {"id": GEN, "is_byok": False, "total_cost": 0, "usage": 0, "native_tokens_completion": 0}
 
-    def __init__(self, status=403, rise=0.0, broken=False):
+
+class Key(OpenRouter):
+    """Refuses every paid call. ``record``: the service's record of the refused call, or a list
+    of what each look finds (None: not there). ``usage``: what the key shows, look by look."""
+
+    def __init__(self, status=403, record=None, gen=GEN, usage=()):
         super().__init__()
-        self.status, self.rise, self.broken, self.refused = status, rise, broken, False
+        self.status, self.gen, self.usage, self.looks = status, gen, list(usage), 0
+        self.records = record if isinstance(record, list) else [record] * 9
 
     def __call__(self, method, url, *rest):
         if method == "POST":
-            self.refused = True
-            return self.status, b'{"error": {"code": "blocked"}}'
+            return self.status, json.dumps({"id": self.gen, "error": {"code": "blocked"}}).encode()
+        if "/generation?" in url:
+            assert url.endswith(f"?id={GEN}")
+            self.looks += 1
+            found = self.records.pop(0)
+            return (200, json.dumps({"data": found}).encode()) if found else (404, b"")
         status, body = super().__call__(method, url, *rest)
-        if self.refused and url.endswith("/key"):
-            if self.broken:
-                return 500, b""
+        if url.endswith("/key") and self.usage:
             data = json.loads(body)
-            data["data"]["usage_weekly"] += self.rise
+            data["data"]["usage_weekly"] = self.usage.pop(0) if len(self.usage) > 1 else self.usage[0]
             return status, json.dumps(data).encode()
         return status, body
 
@@ -113,24 +121,90 @@ def refused(monkeypatch, transport):
     return caught.value, ledger, gpt
 
 
-def test_a_refusal_the_key_was_not_charged_for_costs_nothing(monkeypatch):
-    error, ledger, gpt = refused(monkeypatch, Key())
+def in_full(error, ledger, gpt):
+    return getattr(error, "billed_usd", None) is None and ledger.spent() > 0 and gpt.in_flight.held() > 0
+
+
+def test_a_refusal_the_service_records_as_free_costs_nothing(monkeypatch):
+    error, ledger, gpt = refused(monkeypatch, Key(record=FREE))
     assert error.billed_usd == 0 and ledger.spent() == 0 and gpt.in_flight.held() == 0
     assert error.possibly_billed is True                              # it was sent, so it is still recorded
 
 
-def test_a_refusal_counts_what_the_key_shows_and_never_more_than_its_worst_case(monkeypatch):
-    error, ledger, _ = refused(monkeypatch, Key(rise=1e-6))
-    assert error.billed_usd == pytest.approx(1e-6) and ledger.spent() == pytest.approx(1e-6)
-    much, full, _ = refused(monkeypatch, Key(rise=5.0))               # another agent's spending at the same moment
-    assert 0 < much.billed_usd < 5.0 and full.spent() == pytest.approx(much.billed_usd)
+def test_a_charge_posted_late_is_never_taken_for_none(monkeypatch):
+    """The key shows no rise when it is read, and the charge comes afterwards."""
+    late = Key(usage=[1.0, 1.0, 1.0, 1.0, 1.4])
+    assert in_full(*refused(monkeypatch, late)) and late.looks == 2
+    # A record that says $0 while reply tokens are still unknown isn't settled either.
+    for tokens in (None, 12):
+        assert in_full(*refused(monkeypatch, Key(record={**FREE, "native_tokens_completion": tokens})))
 
 
-@pytest.mark.parametrize("transport", [Key(status=502), Key(status=408), Key(broken=True), Key(rise=-0.5)])
+def test_a_record_that_comes_a_little_later_is_used(monkeypatch):
+    slow = Key(record=[None, {**FREE, "total_cost": 0.02, "usage": 0.02, "native_tokens_completion": 9}])
+    error, ledger, _ = refused(monkeypatch, slow)
+    assert error.billed_usd == 0.02 and ledger.spent() == pytest.approx(0.02)
+
+
+def test_other_calls_on_the_key_change_nothing(monkeypatch):
+    """The usage rises with somebody else's spending: this call's own record decides, or the worst case."""
+    error, ledger, _ = refused(monkeypatch, Key(record=FREE, usage=[1.0, 1.0, 6.0]))
+    assert error.billed_usd == 0 and ledger.spent() == 0
+    assert in_full(*refused(monkeypatch, Key(usage=[1.0, 1.0, 6.0])))
+
+
+def test_two_refusals_at_once_each_keep_their_own_cost(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    both, ids = Barrier(2, timeout=10), {"one": "gen-aaaaaa-1", "two": "gen-bbbbbb-2"}
+
+    class Two(OpenRouter):
+        def __call__(self, method, url, headers, body, timeout):
+            if method == "POST":
+                both.wait()                                 # both are under way at the same moment
+                return 403, json.dumps({"id": ids[json.loads(body)["messages"][-1]["content"]], "error": {}}).encode()
+            if "/generation?" in url:
+                return (200, json.dumps({"data": {**FREE, "id": ids["one"]}}).encode()) if ids["one"] in url else (404, b"")
+            return super().__call__(method, url, headers, body, timeout)
+    ledger = budget()
+    gpt = pilot_providers(ENV, ledger, Two(), qa=True)[0]
+    gpt.sleep = lambda s: None
+
+    def ask(text):
+        with pytest.raises(ProviderError) as caught:
+            gpt.complete("s", text)
+        return caught.value.billed_usd
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(ask, ids)) == [0, None]        # one is proven free, the other keeps its worst case
+    assert ledger.spent() > 0 and gpt.in_flight.held() > 0
+
+
+@pytest.mark.parametrize("transport", [
+    Key(status=502, record=FREE), Key(status=408, record=FREE),       # it may still have run
+    Key(), Key(gen=None), Key(gen="gen-x&id=1"),                      # no record, no id, not an id
+    Key(record={**FREE, "id": "gen-somebody-else"}), Key(record={**FREE, "is_byok": True}),
+    Key(record={**FREE, "is_byok": None}), Key(record={**FREE, "total_cost": None}),
+    Key(record={**FREE, "total_cost": -1}), Key(record={**FREE, "usage": True}), Key(record=["not a record"]),
+    Key(status=429, record=FREE)])                                    # sent three times: the record covers one
 def test_anything_less_certain_still_counts_in_full(monkeypatch, transport):
-    """The call may have run, the key can't be read, or a new week began: unknown, never $0."""
-    error, ledger, gpt = refused(monkeypatch, transport)
-    assert getattr(error, "billed_usd", None) is None and ledger.spent() > 0 and gpt.in_flight.held() > 0
+    assert in_full(*refused(monkeypatch, transport))
+
+
+def test_a_cost_the_service_records_is_never_cut_to_our_estimate(monkeypatch):
+    error, ledger, _ = refused(monkeypatch, Key(record={**FREE, "total_cost": 5.0, "native_tokens_completion": 9}))
+    assert error.billed_usd == 5.0 and ledger.spent() == 5.0
+
+
+def test_an_unproven_refusal_keeps_its_worst_case_on_the_pull_request_in_later_runs():
+    gh, error = GH([pr()]), failed(text="openrouter HTTP 403 (blocked)")
+    gpt = Model("openai", error=error)
+    qa.run(ctx(gh, [Model("anthropic"), gpt]))
+    [record] = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "attempt"]
+    assert record["cost_usd"] is None and record["counted_usd"] > 0
+    before = qa._counted(qa.records(gh, 7, LOGIN, SECRET))
+    qa.run(ctx(gh, [Model("anthropic"), Model("x-ai", [PASS])]))      # a new run knows only the signed records
+    assert qa._counted(qa.records(gh, 7, LOGIN, SECRET)) >= before >= record["counted_usd"]
 
 
 def test_a_free_refusal_leaves_the_pull_request_its_whole_allowance():
