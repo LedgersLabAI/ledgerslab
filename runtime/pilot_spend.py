@@ -104,6 +104,7 @@ def weekly_remaining(data: dict, cap: float) -> float:
 
 
 DOUBT_S = 3600.0        # how long a request that may have been billed still counts as under way
+SETTLE_S = (1.0, 4.0)   # waits before each look for the service's own record of a refused request
 METADATA_S = 60.0       # a whole look at the key, before a paid call's own time limit starts
 
 
@@ -134,7 +135,7 @@ class InFlight:
         try:
             yield
         except Exception as exc:
-            if getattr(exc, "possibly_billed", True):
+            if getattr(exc, "possibly_billed", True) and getattr(exc, "billed_usd", None) is None:
                 with self.lock:
                     self.doubtful.append((self.clock() + DOUBT_S, bound))
             raise
@@ -183,6 +184,31 @@ class PilotOpenRouter(OpenRouterProvider):
             raise _unverified("key does not match LEDGERSLAB_PILOT_KEY_LABEL")
         return weekly_remaining(data, self.cap)
 
+    def _charged(self, generation: str | None) -> float | None:
+        """What the service's own record of this one call says it cost, or None: unknown.
+
+        The key's usage is no proof. A charge can be posted after it is read, and other
+        calls move it too, so a rise of nothing could hide a charge (AJ, 31 Dec 2026).
+        No record, one for another call, or one paid through another key stays unknown.
+        A cost of nothing needs the reason as well: OpenRouter doesn't charge for a call
+        that ended in an error with no reply tokens."""
+        if generation is None:
+            return None
+        for wait in SETTLE_S:
+            self.sleep(wait)
+            try:
+                data = self.metadata(f"/api/v1/generation?id={generation}")
+            except ProviderError:
+                continue
+            if not isinstance(data, dict) or data.get("id") != generation or data.get("is_byok") is not False:
+                return None
+            cost_, usage = data.get("total_cost"), data.get("usage")
+            if not _amount(cost_) or not _amount(usage):
+                return None
+            most, tokens = max(cost_, usage), data.get("native_tokens_completion")
+            return most if most > 0 or (type(tokens) is int and tokens == 0) else None
+        return None
+
     def credit_left(self) -> float | None:
         """What one more request may cost on this key now, for sizing a reply; None when it
         can't be read. Only ``hold`` decides whether a request is sent."""
@@ -206,9 +232,18 @@ class PilotOpenRouter(OpenRouterProvider):
         if self.effort:
             payload["reasoning"] = {"effort": self.effort}
         with self.in_flight.hold(bound, self.verify_cap):
-            response = self._post("/api/v1/chat/completions",
-                                  {"Authorization": f"Bearer {self._key}",
-                                   "Content-Type": "application/json"}, payload)
+            try:
+                response = self._post("/api/v1/chat/completions",
+                                      {"Authorization": f"Bearer {self._key}",
+                                       "Content-Type": "application/json"}, payload)
+            except ProviderError as exc:
+                # A refusal (HTTP 4xx) is a final answer, but not proof of its cost (QH-5):
+                # only the service's record of this call is. Any other failure may
+                # still be running, so it stays unknown.
+                status = getattr(exc, "status", 0)
+                if 400 <= status < 500 and status != 408:
+                    exc.billed_usd = self._charged(getattr(exc, "generation", None))
+                raise
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
