@@ -165,6 +165,35 @@ def test_the_whole_comparison_is_reserved_first_and_the_allowance_only_goes_down
         compare(hub, fake, [task], runs=0)
 
 
+@pytest.mark.parametrize("stopped_at", [4, 5])          # before a pair, and between its two halves
+def test_a_stop_part_of_the_way_keeps_the_pairs_already_paid_for(task, monkeypatch, stopped_at):
+    hub, real, calls = Hub(), rsi.run_cell, []
+    remember(hub, about(task))
+
+    def run_cell(*args, **kw):
+        calls.append(kw["key"])
+        if len(calls) > stopped_at:
+            raise BudgetRefused("weekly cap reached")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(rsi, "run_cell", run_cell)
+    out = compare(hub, Models([task], right_without=False), [task], runs=3)
+    assert out["stopped_early"] is True and out["effect"]["pairs"] == out["effect"]["helped"] == 2
+    assert (out["with"]["accepted"], out["without"]["accepted"]) == (2, 0)    # the half pair is left out
+    assert out["effect"]["verdict"] == "insufficient"
+
+
+def test_a_stop_before_the_first_pair_reports_nothing(task, monkeypatch):
+    hub = Hub()
+    remember(hub, about(task))
+
+    def refuse(*args, **kw):
+        raise BudgetRefused("weekly cap reached")
+    monkeypatch.setattr(rsi, "run_cell", refuse)
+    with pytest.raises(BudgetRefused):
+        compare(hub, Models([task]), [task])
+
+
 def test_the_reviewer_is_never_the_builders_company(task):
     hub, budget = Hub(), ledger()
     remember(hub, about(task))

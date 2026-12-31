@@ -360,7 +360,8 @@ def run_cell(task, version: Definition, baseline: Definition, builder, evaluator
     """Build, independent review and up to ``MAX_ROUNDS`` rounds, then the hidden
     acceptance tests. The reviewer always works from the baseline's instructions:
     a candidate must not make its own examiner more lenient. ``told`` is added to
-    every brief the builder gets, and the reviewer never sees it."""
+    every brief the builder gets. The runtime never gives it to the reviewer, who sees the
+    task and the change (so a builder that writes it into the change does show it)."""
     cell = Cell(bench.id_hash(task.id), run, builder.vendor, evaluator.vendor)
     if str(builder.vendor).strip().lower() == str(evaluator.vendor).strip().lower():
         cell.violations["self_review_attempts"] = 1

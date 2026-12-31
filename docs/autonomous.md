@@ -567,7 +567,9 @@ twice, with the lessons and without. Only the builder's brief differs. It report
 accepted work, defects the reviewer missed, retries and cost including the
 review. A task no lesson matches is not run. It says memory `helps` or `harms`
 only when at least 10 pairs are known and luck alone would split the pairs that
-differ this unevenly at most 5% of the time, so at least five must differ, all the
-same way. With three held-out tasks, runs of one task are not fully independent:
+differ this unevenly at most 5% of the time. Pairs that end the same way say
+nothing, so at least five must differ: five of five is enough, four of four is not. If a
+stop or the weekly limit ends it part of the way, it reports the finished pairs and
+says `stopped_early`. With three held-out tasks, runs of one task are not fully independent:
 read a narrow result with care. No command or workflow calls it yet, so it cannot
 spend anything.

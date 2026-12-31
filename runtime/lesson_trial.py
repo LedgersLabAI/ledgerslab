@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import bench, rsi
 from .agent_definition import Definition, policy
+from .budget import BudgetRefused
 from .live_pilot import model_text
 from .memory import MIN_PAIRS, Lesson, Memory, brief, regressions
 
@@ -122,6 +123,13 @@ def compare(memory: Memory, version: Definition, providers: list, budget: rsi.Ev
                         if len(given[i]) == 1:       # with several, nothing says which one did it
                             rows.append({"ref": given[i][0].ref, "task": bench.id_hash(tasks[i].id), "seed": run,
                                          **{s: _side(cells[s][-1]) for s in cells}})
+            except BudgetRefused:      # a stop switch or the weekly limit, part of the way through
+                pairs = len(cells["with"])
+                if not pairs:
+                    raise
+                # What finished was paid for, so it is reported. Half a pair compares nothing.
+                del cells["without"][pairs:]
+                report["stopped_early"] = True
             finally:
                 budget.close()
         finally:
