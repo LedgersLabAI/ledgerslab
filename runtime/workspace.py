@@ -7,6 +7,7 @@ or the remote URL, and command output is masked before it is returned.
 """
 from __future__ import annotations
 
+import contextvars
 import functools
 import hashlib
 import os
@@ -114,6 +115,10 @@ MAX_GREP = 200_000     # read from one search, paths included
 MAX_SCREENED = 20_000_000  # a larger file is withheld, not read to see what it holds
 
 
+# Callable: the seconds git commands may still take, for work that must end with its pass.
+GIT_LEFT: contextvars.ContextVar = contextvars.ContextVar("git_left", default=None)
+
+
 class WorkspaceError(Exception):
     pass
 
@@ -149,8 +154,12 @@ class Workspace:
             cmd += ["-c", f"http.extraheader={self.auth_header}"]
         cmd += list(args)
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        left = GIT_LEFT.get()
+        timeout = 600 if left is None else min(left(), 600)
+        if timeout <= 0:
+            raise WorkspaceError(f"git {args[0]} not run: no time is left in this pass")
         p = subprocess.run(cmd, cwd=cwd or self.root, capture_output=True, text=True,
-                           env=env, timeout=600)
+                           env=env, timeout=timeout)
         out = self.mask((p.stdout or "") + (p.stderr or ""))
         if check and p.returncode != 0:
             raise WorkspaceError(f"git {args[0]} failed: {out[-300:]}")
@@ -342,6 +351,7 @@ class Workspace:
         return "replaced 1 occurrence"
 
     # -- tests and commits -------------------------------------------------
+    writes_source = False # the tests write into their own folders: they run in a copy inside the container
     time_left = None      # callable: seconds this checkout's commands may still take; None: no limit
 
     def run(self, command: str, timeout: int = 900) -> tuple[int, str]:
@@ -385,10 +395,14 @@ class Workspace:
             label = os.environ.get("LEDGERSLAB_CONTAINER_LABEL", "")
             labels = (["--label", label] if re.fullmatch(r"ledgerslab\.worker-issue=[0-9]{1,9}", label)
                       else [])   # lets the worker remove it if the task is killed
+            memory, tmp_size = "2g", "512m"
+            if self.writes_source:
+                command = "cp -R /src /tmp/src && cd /tmp/src && " + command
+                memory, tmp_size = "4g", "2g"      # /tmp is memory, and now holds the source too
             args = ["docker", "run", "--pull=never", "--cidfile", str(cidfile), *labels,
                     "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                    "--user", "65534:65534", "--memory", "2g", "--cpus", "2",
-                    "--pids-limit", "256", "--read-only", "--tmpfs", "/tmp:rw,size=512m",
+                    "--user", "65534:65534", "--memory", memory, "--cpus", "2",
+                    "--pids-limit", "256", "--read-only", "--tmpfs", f"/tmp:rw,size={tmp_size}",
                     "-e", "CI=true", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                     *withheld,
                     "--mount", f"type=bind,source={source},target=/src,readonly",

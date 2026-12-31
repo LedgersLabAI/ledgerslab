@@ -38,7 +38,8 @@ jobs:
     needs: slot
     if: ${{ !cancelled() && ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')) || (github.event_name == 'pull_request' && (needs.slot.outputs.go == 'true' || needs.slot.outputs.tested == 'true')) || (github.base_ref == 'main' && github.head_ref == 'staging' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The suite takes 6 to 10 minutes, by the speed of the machine. At 10, a run whose tests had all passed was cancelled.
+    timeout-minutes: 20
     steps:
       # The slot check reads this name to learn which base this suite was tested against. When this head already
       # passed against the current base, it names that merge and nothing is run again: `tests` only repeats the pass,

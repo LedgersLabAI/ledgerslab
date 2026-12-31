@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -33,6 +33,7 @@ TASK_LABELS = {"agent-task", "ready", "building", "hold", "design:needed"}
 GOOD_CHECKS = {"success", "neutral", "skipped"}
 HEARTBEAT_TTL = 90
 STREAMS = threading.BoundedSemaphore(8)  # concurrent Quadrahelm event streams
+HAND_OVER_SECONDS = 3  # how long one slow reader can make a removal wait
 REPLAY_WINDOW = 2000  # the most recorded events one Time Machine window returns (jarvis.js knows this number)
 TOKEN = re.compile(
     r"(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -532,6 +533,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower": ("text/html; charset=utf-8", "index.html"),
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
+        "/stage.css": ("text/css; charset=utf-8", "stage.css"),
+        "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
+        "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
         "/jarvis-mark.svg": ("image/svg+xml", "jarvis-mark.svg"),
         "/github-mark.svg": ("image/svg+xml", "github-mark.svg"),
@@ -605,6 +609,20 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return True
             person = self._person()
             return bool(person) and person["role"] == "admin"
+
+        @contextmanager
+        def _hand_over(self):
+            """Whether this reader may have what administrators see (anyone on a
+            local, unhosted Tower), true until the block ends: removing someone
+            waits for it, so what the block sends never follows their removal.
+            A reader too slow to take it is cut off."""
+            with team["invites"].held() if team else nullcontext():
+                waited = self.connection.gettimeout()
+                self.connection.settimeout(HAND_OVER_SECONDS)
+                try:
+                    yield hosting is None or self._signed_in()
+                finally:
+                    self.connection.settimeout(waited)
 
         def _member(self):
             """A signed-in member who is not an administrator."""
@@ -785,8 +803,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(200, {"ok": True})
             if not self._gate(parsed.path):
                 return None
-            if parsed.path == "/" and hosting is not None and self._member():
-                return self._reply(200, "text/html; charset=utf-8", (ASSETS / "team.html").read_bytes())
+            if parsed.path == "/" and hosting is not None:
+                # Anyone who isn't an administrator right now, also someone
+                # removed since the check above, gets the members' page.
+                kind, file = assets["/"]
+                administrators, members = ((ASSETS / name).read_bytes() for name in (file, "team.html"))
+                with self._hand_over() as administrator:
+                    return self._reply(200, kind, administrators if administrator else members)
             if parsed.path.startswith("/api/team/"):
                 return self._team_api("GET", parsed.path)
             if parsed.path == "/api/control":
@@ -899,6 +922,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 state["spend_today"] = {
                     "voice": voice.usage() if voice and voice.enabled() else None,
                     "assistant": assistant.usage() if assistant else None}
+                state["model_choices"] = assistant.model_choices() if assistant else None
                 return self._json(200, state)
             if parsed.path in ("/api/jarvis/events", "/api/jarvis/replay"):
                 try:
@@ -925,6 +949,16 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa":
+                # QA's results on open pull requests: GitHub reads only, operator
+                # only, because a reviewed repository may be private. As on every
+                # page, an administrator sees all of this host's projects.
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("project") or [""])[0]
+                if wanted and wanted not in jarvis.tower.projects:
+                    return self._json(404, {"error": "no such project"})
+                return self._json(200, jarvis.qa_board.board(wanted))
             if parsed.path in ("/api/jarvis/github/repositories", "/api/jarvis/projects/suggestions"):
                 # Connect GitHub and "Quadrahelm suggests": GitHub reads only, operator only.
                 if not self._operator():
@@ -978,23 +1012,34 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                            (parse_qs(urlsplit(self.path).query).get("after") or ["0"])[0])
             except ValueError:
                 last = 0
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Accel-Buffering", "no")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
+            with self._hand_over() as allowed:
+                if not allowed:
+                    return self._json(401, {"error": "sign in required"})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
             deadline = time.monotonic() + 60
+
+            def send(frame):
+                """Checked again before every frame, after its event was read: once
+                someone is signed out or removed, nothing newer reaches them."""
+                with self._hand_over() as allowed:
+                    if not allowed:
+                        raise ConnectionResetError("signed out")
+                    return self.wfile.write(frame)
             try:
-                self.wfile.write(b"retry: 3000\n\n")
+                send(b"retry: 3000\n\n")
                 while time.monotonic() < deadline:
                     batch = jarvis.events.after(last, 200)
                     for event in batch:
                         last = event["seq"]
-                        self.wfile.write(f"id: {last}\nevent: jarvis\ndata: ".encode()
-                                         + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
+                        send(f"id: {last}\nevent: jarvis\ndata: ".encode()
+                             + json.dumps(event, ensure_ascii=False).encode() + b"\n\n")
                     if not batch:
-                        self.wfile.write(b": keep-alive\n\n")
+                        send(b": keep-alive\n\n")
                     self.wfile.flush()
                     with jarvis.events.changed:
                         jarvis.events.changed.wait(15)
@@ -1098,15 +1143,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._missions_post(path, body)
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
+                from .providers import choosing_models
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
                            if k in ("selected", "last_subject", "project", "view",
                                     "activity_window", "activity_project") and v}
-                return self._json(200, respond(jarvis, str(body.get("text") or ""), context,
-                                               can_write=self._operator(),
-                                               name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
-                                               owner=self._caller(),
-                                               attachment=body.get("attachment")))
+                with choosing_models(body.get("models")):
+                    answer = respond(jarvis, str(body.get("text") or ""), context,
+                                     can_write=self._operator(),
+                                     name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
+                                     owner=self._caller(),
+                                     attachment=body.get("attachment"))
+                return self._json(200, answer)
             if path == "/api/jarvis/confirm":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})

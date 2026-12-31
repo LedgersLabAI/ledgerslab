@@ -46,6 +46,7 @@ from .workspace import Workspace
 BENCH_DIR = Path(__file__).resolve().parents[1] / "bench" / "tasks"
 REVIEW_DIR = BENCH_DIR.parent / "reviews"
 FORMAT = "ledgerslab-bench-v2"
+QA_FORMAT = "quadrahelm-qa-bench-v1"
 # Before v2 a call with no reported cost could be recorded as $0, so a v1 file cannot
 # show whether its costs are complete. It is not compared.
 UNPROVEN_FORMATS = ("ledgerslab-bench-v1",)
@@ -319,11 +320,12 @@ def public_reviews(only: list[str] | None = None) -> list[ReviewCase]:
     return load_reviews(REVIEW_DIR, only or names)
 
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, timeout=120,
-                   env={"GIT_AUTHOR_NAME": "bench", "GIT_AUTHOR_EMAIL": "bench@example.invalid",
-                        "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@example.invalid",
-                        "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)})
+def _git(cwd: Path, *args: str) -> str:
+    """Git in a benchmark checkout, with none of the caller's Git settings."""
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, timeout=120,
+                          env={"GIT_AUTHOR_NAME": "bench", "GIT_AUTHOR_EMAIL": "bench@example.invalid",
+                               "GIT_COMMITTER_NAME": "bench", "GIT_COMMITTER_EMAIL": "bench@example.invalid",
+                               "PATH": "/usr/bin:/bin:/usr/local/bin", "HOME": str(cwd)}).stdout
 
 
 def _known_usd(value) -> float | None:
@@ -459,8 +461,7 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
         copy_tree(case.root / "files", repo)
         _git(repo, "add", "-A")
         _git(repo, "commit", "-qm", "change under review")
-        diff = subprocess.run(["git", "diff", "HEAD~1", "HEAD"], cwd=repo, capture_output=True,
-                              text=True, timeout=60).stdout
+        diff = _git(repo, "diff", "HEAD~1", "HEAD")
         ws = Workspace(repo)
         ws.test_image = test_image
         meter = Meter(provider)
@@ -481,6 +482,124 @@ def review_one(case: ReviewCase, task: BenchTask, provider, max_steps: int = 20,
                 "seconds": round(clock() - started, 1), **econ}
     finally:
         shutil.rmtree(base, ignore_errors=True)
+
+
+def qa_material(case: ReviewCase, task: BenchTask, rules: str = "") -> dict:
+    """A review case as the pull request Quadrahelm QA would read: the diff file
+    by file, the changed files whole, and the repository's visible tests. The
+    case's id and note, which name the answer, are left out."""
+    base = Path(tempfile.mkdtemp(prefix="qa-case-"))
+    try:
+        repo = base / "repo"
+        copy_tree(task.root / "repo", repo)
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "benchmark task")
+        tests = "\n\n".join(f"=== {p.relative_to(repo)} (unchanged) ===\n{p.read_text()}"
+                            for p in sorted((repo / "tests").rglob("*.py")))
+        copy_tree(case.root / "files", repo)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "change under review")
+
+        names = _git(repo, "diff", "--name-only", "HEAD~1", "HEAD").split("\n")[:-1]
+        diff = "\n\n".join(f"--- {n}\n{_git(repo, 'diff', 'HEAD~1', 'HEAD', '--', n)}" for n in names)
+        context = "\n\n".join(f"=== {n} at the head ===\n{(repo / n).read_text()}"
+                              for n in names if (repo / n).is_file())
+        return {"names": names, "diff": diff, "context": context, "binary": [], "rules": rules,
+                "title": task.id, "criteria": "", "criteria_ids": [], "criteria_count": 0,
+                "ignored_issues": [],
+                "body": f"The task this change must do:\n{task.brief}\n\nThe tests already in the "
+                        f"repository, which this change passes:\n{tests}"}
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=time.monotonic) -> dict:
+    """One review case judged by the real QA reviewer (``qa.review``): the same
+    instructions, reply format and fail-closed reading as on a pull request.
+    Its findings are kept, so a person can tell a wrong rejection from a fair one."""
+    from . import qa
+    meter, started = Meter(provider), clock()
+    result, error = None, None
+    try:
+        result, _ = qa.review(meter, qa_material(case, task, rules), "passed", "", True, [])
+        if result is not None and result.verdict not in ("pass", "changes"):
+            result = None                       # qa.review gives only these two: stay safe if it changes
+        error = None if result is not None else "unreadable"
+    except (BudgetRefused, ProviderError) as exc:
+        error = type(exc).__name__
+    verdict = {"pass": "pass", "changes": "reject"}[result.verdict] if result is not None else None
+    # The verdict alone can't show that a rejection is for the planted defect: a
+    # person reads the findings and sets this to true or false (``bench judge``).
+    found = None if case.expect == verdict == "reject" else False
+    return {"case": case.id, "task": task.id, "expect": case.expect, "verdict": verdict,
+            "verdict_matches": verdict == case.expect, "defect_found": found,
+            "planted": case.note if case.expect == "reject" else "",
+            "vendor": provider.vendor, "model": provider.model,
+            "failure": error, "usd": meter.cost, "measured_usd": meter.usd,
+            "seconds": round(clock() - started, 1), "unreadable": int(error == "unreadable"),
+            "summary": result.summary if result is not None else "",
+            "findings": result.findings if result is not None else []}
+
+
+def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "",
+                 save=lambda report: None) -> dict:
+    """Every case, by every model, ``repeats`` times: how often QA rejects a
+    faulty change, and how often it rejects a clean one. ``save`` gets the report
+    so far after each review, so a run that is cut off keeps what it paid for."""
+    bases = {t.id: t for t in frozen_tasks("public")}
+    plan = [(c, p) for _ in range(repeats) for c in cases for p in providers]
+    results = []
+
+    def report(refused=None) -> dict:
+        return {"format": QA_FORMAT, "reviews": [c.id for c in cases], "repeats": repeats,
+                "planned": len(plan), "completed": sum(r["verdict"] is not None for r in results),
+                "review_results": results, "review_models": summarise_qa(results), "refused": refused,
+                "stopped": "the benchmark's spending cap was reached" if refused else None}
+    # Whole rounds, so a cap leaves every case about equally covered.
+    for case, provider in plan:
+        row = qa_one(case, bases[case.task], provider, rules)
+        if row["failure"] == "BudgetRefused":       # never given, so never scored
+            return report(row)
+        results.append(row)
+        save(report())
+    return report()
+
+
+def summarise_qa(results: list[dict]) -> dict:
+    """Per model, what the verdicts show, apart from what a person confirmed. A
+    review with no verdict (a provider failure, an unreadable reply) counts in
+    ``no_verdict`` and the cost, never in a rate. The catch rate stays unknown
+    until every rejection of a faulty change is judged."""
+    rows = [{**r, "correct": r["verdict_matches"]} for r in results]
+    models = summarise_reviews(rows)
+    scored = summarise_reviews([r for r in rows if r["verdict"] is not None])
+    for name, m in models.items():
+        s = scored.get(name, {})
+        m["scored"] = s.get("cases", 0)
+        for key in ("defects", "clean", "false_rejects"):
+            m[key] = s.get(key, 0)
+        m["false_reject_rate"] = s.get("false_reject_rate")
+        for old, new in (("correct", "verdict_matches"), ("caught", "defects_rejected"),
+                         ("accuracy", "verdict_match_rate"), ("catch_rate", "defect_reject_rate")):
+            del m[old]
+            m[new] = s.get(old, 0 if old in ("correct", "caught") else None)
+        judged = [r["defect_found"] for r in results if str(r["model"]) == name
+                  and r["expect"] == r["verdict"] == "reject"]
+        m["caught"], m["unjudged"] = judged.count(True), judged.count(None)
+        m["catch_rate"] = (round(m["caught"] / m["defects"], 3)
+                           if m["defects"] and not m["unjudged"] else None)
+    return models
+
+
+def judge_qa(report: dict) -> dict:
+    """The scores of a ``--suite qa`` report once a person has set ``defect_found``."""
+    if not isinstance(report, dict) or report.get("format") != QA_FORMAT:
+        raise ValueError("not a --suite qa report")
+    if any(not (r["defect_found"] is None or isinstance(r["defect_found"], bool))
+           for r in report["review_results"]):
+        raise ValueError("defect_found must be true, false or null")
+    return summarise_qa(report["review_results"])
 
 
 def _measured(row: dict) -> float:

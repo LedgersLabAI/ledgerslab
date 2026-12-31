@@ -407,6 +407,21 @@ class DeadlineTest(unittest.TestCase):
             return 200, json.dumps(page).encode()
         self.assertEqual(wd.GitHubReader("o/r", "t", transport).handed_over([self.late()], NOW - 24 * H), {1: ts(3)})
 
+    def test_a_reopening_after_the_first_500_events_counts(self):
+        def reader(last):
+            def transport(method, url, headers, body, timeout):
+                n = int(url.rsplit("=", 1)[1])
+                page = [{"event": "labeled", "label": {"name": "ready"}, "created_at": iso(NOW - 90 * H)}] * 100
+                if n == last:
+                    page = [{"event": "reopened", "actor": {"type": "User"}, "created_at": iso(NOW - 3 * H)}]
+                return 200, json.dumps(page).encode()
+            return wd.GitHubReader("o/r", "t", transport)
+        self.assertEqual(reader(6).handed_over([self.late()], NOW - 24 * H), {1: ts(3)})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):          # never read whole: an older time is not trusted
+            self.assertEqual(reader(None).handed_over([self.late()], NOW - 24 * H), {})
+        self.assertIn("#1", err.getvalue())
+
     def test_the_deadline_setting_reaches_the_alert(self):
         def said(**env):
             t = FakeTransport({"/issues/1/events": [], **routes([self.late(NOW - 30 * H - 60, updated=NOW - 60)], [run()])})

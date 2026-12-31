@@ -456,7 +456,7 @@ class API:
 def test_run_others_refuses_anything_but_the_layer():
     with pytest.raises(ValueError):
         qa_repos.run_others({"LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber"}, budget=budget(), trusted={AJ},
-                            secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None, app=App(),
+                            secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None, app=App(),
                             installation=App().installation())
 
 
@@ -464,7 +464,7 @@ def test_run_others_reviews_each_repository_on_its_default_branch():
     api = API()
     app = App(transport=api)
     out = qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber"}, budget=budget(),
-                              trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None,
+                              trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None,
                               app=app, installation=app.installation(), transport=Layer())
     assert out == {"AJ78607860/Caliber": []}
     assert ("GET", "/repos/AJ78607860/Caliber/pulls?state=open&base=main&per_page=100&page=1") in api.paths
@@ -474,7 +474,7 @@ def test_one_repository_failing_never_stops_the_others():
     api = API()
     app = App(repos=("AJ78607860/Caliber", "AJ78607860/other"), transport=api)
     out = qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/other,AJ78607860/Caliber"},
-                              budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+                              budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out["AJ78607860/other"][0]["status"] == "error" and out["AJ78607860/Caliber"] == []
 
@@ -1147,20 +1147,31 @@ def test_r5f1_layer_qa_needs_a_stated_share_and_a_key_inside_it(tmp_path, monkey
     # No key yet: the agents' share is held back all the same.
     b = _week_budget(tmp_path, "nokey.db", monkeypatch, weekly=50.0, agents=30.0)
     assert m.qa_carry({}, b, GH([]), LOGIN, SECRET) == 30.0
-    with pytest.raises(ValueError, match="above their share"):
-        _carry(tmp_path, monkeypatch, "big.db", _key(0.0, 40.0, 40.0), weekly=50.0, agents=30.0)
+    # A key limit above the share changes neither share (AJ, 30 Dec 2026).
+    _carry(tmp_path, monkeypatch, "big.db", _key(0.0, 40.0, 40.0), weekly=50.0, agents=30.0)
 
 
-def test_r5f1_every_consumer_of_the_key_refuses_a_limit_above_the_share(tmp_path, monkeypatch):
+def test_every_consumer_of_the_key_is_held_to_the_share_whatever_its_limit(tmp_path, monkeypatch):
     from runtime.pilot_spend import pilot_providers
     b = _week_budget(tmp_path, "agents.db", monkeypatch, weekly=50.0, agents=30.0)
+    spent = [0.0]
 
     def transport(method, url, headers, body, timeout):
-        return 200, json.dumps({"data": _key(0.0, 40.0, 40.0)}).encode()     # inside the week, above the share
+        if url.endswith("/models"):
+            data = [{"id": i, "pricing": {"prompt": "0.000001", "completion": "0.000002"}}
+                    for i in ("openai/a", "anthropic/b", "x-ai/c")]
+        else:
+            data = _key(spent[0], 40.0, 40.0 - spent[0])              # inside the week, above the share
+        return 200, json.dumps({"data": data}).encode()
     env = {"LEDGERSLAB_PILOT_OPENROUTER_KEY": "sk-or-v1-" + "a" * 40, "LEDGERSLAB_PILOT_KEY_LABEL": "ledgerslab-pilot",
            "LEDGERSLAB_PILOT_MODELS": "openai/a,anthropic/b,x-ai/c"}
-    with pytest.raises(ProviderError, match="agents' share"):
-        pilot_providers(env, b, transport)
+    providers = pilot_providers(env, b, transport)
+    spent[0] = 12.0
+    assert [p.verify_cap() for p in providers] == [18.0] * 3          # 30-12, not the key's 28
+    spent[0] = 30.0                                                   # the key itself still has 10
+    for provider in providers:
+        with pytest.raises(ProviderError, match="weekly OpenRouter budget exhausted"):
+            provider.verify_cap()
 
 
 def test_r5f1_openrouter_qa_counts_layer_spend_and_refuses_an_enlarged_share(tmp_path, monkeypatch):
@@ -1225,7 +1236,7 @@ def test_r6f3_ledgers_lab_is_refused_under_every_name(monkeypatch):
     with pytest.raises(ValueError, match="its own pass"):
         qa_repos.week_elsewhere(env, SECRET)
     with pytest.raises(ValueError, match="its own pass"):
-        qa_repos.run_others(env, budget=None, trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None, gate=None)
+        qa_repos.run_others(env, budget=None, trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None, gate=None)
     monkeypatch.setenv("LEDGERSLAB_REPOSITORY", "new-owner/lab")
     with pytest.raises(ValueError, match="its own pass"):
         qa_repos.parse_targets("new-owner/lab")
@@ -1293,7 +1304,7 @@ def test_other_repositories_use_the_layer_even_when_ledgers_lab_is_on_openrouter
     monkeypatch.setattr(qa, "run", run)
     api = API()
     app = App(repos=("AJ78607860/Caliber",), transport=api)
-    out = qa_repos.run_others(MIXED, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, stopped=None,
+    out = qa_repos.run_others(MIXED, budget=budget(), trusted={AJ}, secret=SECRET, per_pr_usd=3.0, ends=None, stopped=None,
                               gate=None, app=app, installation=app.installation(), transport=Layer())
     assert out == {"AJ78607860/Caliber": []}
     assert seen == {"names": {"ajllm"}, "pins": ["openai", "anthropic", "x-ai"], "classes": {"code"}}
@@ -1358,11 +1369,13 @@ def test_a_private_pass_that_cannot_start_is_an_error_beside_ledgers_labs_result
 
 def test_a_dear_route_gets_a_shorter_reply_so_ordinary_changes_still_fit():
     p = layer(Layer(), pin="openai")
-    small = qa.allowance(p, "x" * 5_000, 3.0, 3.0)
-    assert qa.LEAST_TOKENS < small < qa.REVIEW_TOKENS
-    assert qa.worst_case(p, "x" * 5_000, small) <= 1.5            # a second vendor could still be asked
-    big = qa.allowance(p, "x" * 80_000, 3.0, 3.0)
-    assert qa.LEAST_TOKENS < big < small and qa.worst_case(p, "x" * 80_000, big) <= 3.0
+    other = layer(Layer(), pin="anthropic")
+    text = "x" * 20_000
+    alone, shared = qa.allowance(p, text, 3.0), qa.allowance(p, text, 3.0, [other])
+    assert qa.LEAST_TOKENS < shared < alone                       # a second vendor could still be asked
+    assert qa.worst_case(p, text, shared) + qa.worst_case(other, text, qa.LEAST_TOKENS) <= 3.0
+    big = qa.allowance(p, "x" * 80_000, 3.0, [other])             # no room for two: all of it is for this one
+    assert qa.LEAST_TOKENS <= big < alone and qa.worst_case(p, "x" * 80_000, big) <= 3.0
     # Through the real client and the production prices: a 50,000-character diff is reviewed.
     t = Layer()
     files = [{"filename": "runtime/big.py", "status": "added", "patch": "+" + "x" * 50_000}]

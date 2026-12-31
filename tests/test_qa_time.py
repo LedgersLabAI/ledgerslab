@@ -1,4 +1,6 @@
 """Nothing paid may start too late in a run, inside a step as well as at its start."""
+from types import SimpleNamespace
+
 import pytest
 
 from runtime import qa
@@ -139,8 +141,40 @@ def test_a_mutation_check_with_no_time_left_did_not_run(left):
     m = {"files": [{"filename": "tests/test_x.py", "status": "added"},
                    {"filename": "runtime/x.py", "status": "added"}]}
     out = qa.mutation(lambda branch: ws, pr(), m, lambda: START + left - clock.now)
-    assert out["caught"] is None and "too little time" in out["error"] and ws.removed
+    assert out["caught"] is None and "too little time" in out["error"] and ws.removed is (left == 40)
     assert len(ws.ran) == (0 if left == 10 else 1)
+
+
+def test_a_mutation_check_too_late_makes_no_checkout_and_its_git_ends_with_the_pass(tmp_path, monkeypatch):
+    from runtime import workspace
+    made, given = [], []
+    m = {"files": [{"filename": "tests/test_x.py", "status": "added"},
+                   {"filename": "runtime/x.py", "status": "added"}]}
+    out = qa.mutation(made.append, pr(), m, lambda: qa.TESTS_S - 1)
+    assert made == [] and out["caught"] is None and "too little time" in out["error"]
+    monkeypatch.setattr(workspace.subprocess, "run", lambda *a, timeout, **k: given.append(timeout) or (
+        SimpleNamespace(stdout="", stderr="", returncode=0)))
+
+    def checkout(branch):
+        ws = workspace.Workspace(tmp_path)
+        ws._git("status")
+        return ws
+    qa.mutation(checkout, pr(), m, lambda: 45)
+    assert given and set(given) == {45}
+    given.clear()
+    workspace.Workspace(tmp_path)._git("status")                   # other work keeps its own limit
+    assert given == [600]
+
+
+def test_git_starts_nothing_with_no_time_left(tmp_path):
+    from runtime import workspace
+    token = workspace.GIT_LEFT.set(lambda: 0)
+    try:
+        with pytest.raises(workspace.WorkspaceError, match="no time is left"):
+            workspace.Workspace(tmp_path)._git("init")
+    finally:
+        workspace.GIT_LEFT.reset(token)
+    assert not (tmp_path / ".git").exists()
 
 
 def test_a_checkout_near_the_end_cuts_its_test_run_short(tmp_path):
@@ -237,6 +271,34 @@ def test_one_call_has_one_time_limit_whatever_is_retried(monkeypatch, slow, sent
     assert providers._CALL_ENDS.get() is None
 
 
+def test_a_wait_that_overshoots_the_limit_sends_nothing_more(monkeypatch):
+    from runtime import providers
+    from tests.test_provider_failover import provider
+    wall, sent = Wall(monkeypatch, providers), []
+    p, _ = provider(providers.AnthropicProvider, lambda *a: sent.append(1) or (503, b"{}"), "claude-x")
+    p.sleep = lambda s: setattr(wall, "now", wall.now + providers.MAX_REPLY_S)
+    with pytest.raises(providers.ProviderError, match="503"):
+        p._post("/v1/messages", {}, {})
+    assert sent == [1]
+
+
+def test_a_connection_ready_after_the_limit_sends_nothing(monkeypatch):
+    import http.client
+    from runtime import providers
+    closed = []
+
+    class Kind(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = SimpleNamespace(close=lambda: closed.append(1))
+    wall = Wall(monkeypatch, providers)
+    limit = providers._Limit(5.0)
+    limit.connection(Kind)("example.invalid").connect()
+    wall.now = 5.0
+    with pytest.raises(TimeoutError):
+        limit.connection(Kind)("example.invalid").connect()
+    assert closed == [1]
+
+
 def test_a_reply_that_finished_just_after_the_limit_is_late(monkeypatch):
     import http.server
     import threading
@@ -283,16 +345,18 @@ def test_a_fixer_whose_preparation_used_up_the_time_is_never_started(monkeypatch
 
 def test_the_longest_affordable_reply_is_asked_for():
     from types import SimpleNamespace
-    dear = SimpleNamespace(price=1e-4)
+    dear, other, unpriced = (SimpleNamespace(price=x) for x in (1e-4, 1e-4, None))
 
     def worst(provider, text, tokens):
-        return tokens * provider.price
+        return provider.price and tokens * provider.price
     real, qa.worst_case = qa.worst_case, worst
     try:
-        assert qa.allowance(dear, "", 3.0, 3.0) == 15_000          # half the limit, so another could be asked
-        dear.price = 3e-4                                          # half fits nothing: all that is left counts
-        assert qa.allowance(dear, "", 3.0, 3.0) == 10_000
-        assert qa.allowance(dear, "", 1.0, 3.0) == qa.LEAST_TOKENS
+        assert qa.allowance(dear, "", 3.0) == qa.REVIEW_TOKENS
+        assert qa.allowance(dear, "", 1.5) == 15_000               # nobody else to ask: all that is left
+        assert qa.allowance(dear, "", 1.5, [unpriced]) == 15_000
+        assert qa.allowance(dear, "", 1.5, [other]) == 9_000       # another vendor's shortest reply still fits
+        assert qa.allowance(dear, "", 1.1, [other]) == 11_000      # two never fit: all of it is for this one
+        assert qa.allowance(dear, "", 0.3, [other]) == qa.LEAST_TOKENS
     finally:
         qa.worst_case = real
 
@@ -358,3 +422,204 @@ def test_every_live_pass_is_given_its_end():
                 key = (name, ast.unparse(node.func))
                 found[key] = found.get(key, True) and any(k.arg in ("ends", None) for k in node.keywords)
     assert len(found) == 4 and all(found.values()), found
+
+
+# ---- the smaller points of the independent review of #339 --------------------------
+
+def test_a_retry_through_the_real_transport_keeps_the_calls_one_deadline(monkeypatch):
+    import http.server
+    import threading
+    import time
+    from runtime import providers
+    from tests.test_provider_failover import provider
+
+    class Busy(http.server.BaseHTTPRequestHandler):
+        got = 0
+
+        def do_POST(self):
+            Busy.got += 1
+            time.sleep(0.5)
+            self.send_response(503)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    monkeypatch.setattr(providers, "MAX_REPLY_S", 0.8)
+    monkeypatch.setattr(providers.random, "uniform", lambda a, b: 0)
+    monkeypatch.setattr(providers, "RETRY_DELAYS", (0.01, 0.01, 0.01))
+    p, _ = provider(providers.AnthropicProvider,
+                    lambda m, u, h, b, t: providers.urllib_transport(m, url, {}, b, t), "claude-x")
+    p.sleep = time.sleep
+    try:
+        started = time.monotonic()
+        with pytest.raises(providers.ReplyTimeout):            # the second attempt had 0.3 s, not 0.8 s
+            p._post("/v1/messages", {}, {})
+        assert time.monotonic() - started < 1.2 and Busy.got == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_step_gives_its_mutation_check_the_time_that_is_left(monkeypatch):
+    gh, clock = GH([pr()]), Clock()
+    c = timed(gh, clock, [Model("anthropic"), Slow(clock, 700, "openai", [PASS])], qa.STEP_S["review"])
+    given = []
+    monkeypatch.setattr(qa, "mutation", lambda make, pr_, m, left, command: given.append(left()))
+    qa.run(c)
+    assert given == [qa.STEP_S["review"] - 700]
+
+
+def test_a_test_run_that_ended_too_late_proves_nothing():
+    gh, clock = GH([pr()]), Clock()
+    ws = WS(gh, 7)
+    real = ws.run
+    ws.run = lambda command: (setattr(clock, "now", clock.now + 30), real(command))[1]
+    m = {"files": [{"filename": "tests/test_x.py", "status": "added"},
+                   {"filename": "runtime/x.py", "status": "added"}]}
+    out = qa.mutation(lambda branch: ws, pr(), m, lambda: START + 80 - clock.now)
+    assert len(ws.ran) == 2 and out["caught"] is None and "too little time" in out["error"]
+
+
+def test_a_sign_off_is_not_asked_when_its_checks_used_up_the_time(monkeypatch):
+    monkeypatch.setattr(qa, "prompt", lambda *a: "")
+    gh, clock = GH([pr()]), Clock()
+    third = Model("x-ai", [PASS])
+    c = timed(gh, clock, [third], qa.STEP_S["sign-off"] - 1)
+    with pytest.raises(qa.Deferred, match="to ask a vendor"):
+        qa._ask(c, pr(), {}, "passed", "", True, [], set(), None,
+                "a" * 40, 0.0, qa.Spend(1.0), signoff=True)
+    assert third.calls == []
+
+
+def test_other_repositories_must_be_told_when_the_pass_ends():
+    import inspect
+    from runtime import qa_repos
+    assert inspect.signature(qa_repos.run_others).parameters["ends"].default is inspect.Parameter.empty
+
+
+def test_a_fix_whose_tests_the_end_of_the_pass_cut_short_is_no_failure_of_its_vendor():
+    gh, clock = GH([pr()]), Clock()
+    c = timed(gh, clock, [Slow(clock, 1, "anthropic"), Model("openai", [CHANGES])], qa.PASS_S)
+    c.chain = 0
+
+    class LateTests(Calls):
+        n = 1
+
+        def run(self, mode, brief):
+            super().run(mode, brief)
+            clock.now = c.ends - 5                         # its last test run was cut off here
+            return SimpleNamespace(status="failed", tests_passed=False, cost_usd=0.5, failure="step limit reached")
+    c.make_agent = lambda provider, ws: LateTests(provider, ws)
+    qa.run(c)
+    began = clock.now
+    assert "ended while the fixer was testing" in qa.run(c)[0]["status"]
+    fix = qa.records(gh, 7, LOGIN, SECRET)[-1]
+    assert fix["kind"] == "fix" and fix["stopped"] is True and not fix.get("dropped") and fix["cost_usd"] == 0.2
+    assert fix["at"] == c.ends - 5 > began                 # dated when it ended
+
+
+def test_a_reply_is_sized_to_what_the_week_still_allows(monkeypatch):
+    monkeypatch.setattr(qa, "worst_case", lambda provider, text, tokens: tokens * 1e-4)
+    short = SimpleNamespace(budget=SimpleNamespace(week_left=lambda: 0.8))
+    assert qa.allowance(short, "", 3.0) == 8_000
+    assert qa.allowance(SimpleNamespace(budget=SimpleNamespace(week_left=lambda: None)), "", 3.0) == qa.REVIEW_TOKENS
+
+
+def test_the_week_left_counts_only_the_last_seven_days(tmp_path):
+    from runtime.budget import Budget, BudgetPolicy
+    from runtime.store import Store
+    store = Store(str(tmp_path / "x.db"))
+    assert Budget(store).week_left() is None
+    budget = Budget(store, BudgetPolicy(weekly_usd=10.0))
+    budget.carry(4.0, "earlier")
+    assert budget.week_left() == pytest.approx(6.0)
+    now = store.clock()
+    store.clock = lambda: now + 8 * 86400
+    assert budget.week_left() == pytest.approx(10.0)
+
+
+def test_looking_at_the_key_has_a_time_limit_of_its_own(monkeypatch):
+    from runtime import pilot_spend, providers
+    wall, given = Wall(monkeypatch, pilot_spend), []
+
+    def transport(*args):
+        given.append(providers._CALL_ENDS.get() - wall.now)
+        raise TimeoutError
+    p = pilot_spend.PilotOpenRouter("openai/x", None, "key", "label", 1.0, transport)
+    with pytest.raises(providers.ProviderError) as said:
+        p.verify_cap()
+    assert given == [pilot_spend.METADATA_S] and providers._CALL_ENDS.get() is None
+    assert not getattr(said.value, "possibly_billed", False)   # nothing was asked of a model
+
+
+def test_fetching_a_test_image_ends_with_the_pass():
+    from runtime import qa_repos, workspace
+    given = []
+
+    def run(cmd, timeout, **kw):
+        given.append(timeout)
+        return SimpleNamespace(returncode=0)
+    qa_repos.ready_image("python@sha256:" + "a" * 64, run)
+    token = workspace.GIT_LEFT.set(lambda: 45)
+    try:
+        qa_repos.ready_image("python@sha256:" + "a" * 64, run)
+    finally:
+        workspace.GIT_LEFT.reset(token)
+    assert given == [600, 45]
+
+
+def test_building_a_test_image_ends_with_the_pass_too(tmp_path):
+    from runtime import qa_repos, workspace
+    left, given = [100.0], []
+
+    def docker(cmd, timeout, **kw):
+        given.append((cmd[1], timeout))
+        left[0] -= pull if cmd[1] == "pull" else 0
+        if cmd[1] == "build":
+            open(cmd[cmd.index("--iidfile") + 1], "w").write("sha256:" + "a" * 64)
+        return SimpleNamespace(returncode=0)
+    image = "python@sha256:" + "a" * 64
+    token = workspace.GIT_LEFT.set(lambda: left[0])
+    try:
+        pull = 40
+        qa_repos.build_image(image, "x", tmp_path, docker)
+        with pytest.raises(ValueError, match="too little"):     # the second fetch leaves 20 seconds
+            qa_repos.build_image(image, "x", tmp_path, docker)
+    finally:
+        workspace.GIT_LEFT.reset(token)
+    qa_repos.build_image(image, "x", tmp_path, docker)
+    assert given == [("pull", 100.0), ("build", 60.0), ("pull", 60.0), ("pull", 600), ("build", 900)]
+
+
+def test_a_fixers_checkout_ends_with_the_pass_and_its_push_does_not_inherit_it():
+    from runtime.workspace import GIT_LEFT
+    clock, seen = Clock(), []
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])
+    c.clock, c.ends = clock, clock() + 3600
+    real = c.make_ws
+
+    def make_ws(branch):
+        seen.append(GIT_LEFT.get()())
+        return real(branch)
+    c.make_ws = make_ws
+    qa.run(c)
+    qa.run(c)
+    assert seen and 0 < seen[-1] <= 3600 and GIT_LEFT.get() is None
+
+
+def test_each_other_repositorys_pass_gets_the_limits_of_this_one(monkeypatch):
+    from runtime import qa_repos
+    from tests.test_qa_ajllm import API, App, ENV, Layer, budget
+    seen = []
+    monkeypatch.setattr(qa, "run", lambda ctx, base=None: seen.append(ctx) or [])
+    app = App(transport=API())
+    qa_repos.run_others({**ENV, "LEDGERSLAB_QA_REPOS": "AJ78607860/Caliber", "LEDGERSLAB_QA_REPO_USD": "12"}, budget=budget(), trusted=set(), secret=b"s" * 32,
+                        per_pr_usd=3.0, stopped=None, gate=None, app=app, installation=app.installation(),
+                        transport=Layer(), ends=1234.5)
+    assert seen and all((c.pass_usd, c.lanes, c.ends) == (12.0, qa.LANES, 1234.5) for c in seen)

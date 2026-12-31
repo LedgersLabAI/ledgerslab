@@ -917,7 +917,7 @@ def cmd_tower(args) -> int:
                 serve_setup(int(os.environ.get("PORT", args.port)), missing, _public_hosts())
                 return 2
             secret = os.environ.get("LEDGERSLAB_TOWER_INGEST_SECRET", "").encode()
-            from .providers import urllib_transport as _transport
+            from .providers import no_redirect_transport as _transport  # sign-in secrets go to one address only
             from .team import team_from_env
             from .hosting import session_secret_from_env
             hosting = {"session": SessionAuth(secret=session_secret_from_env(os.environ)),
@@ -1222,7 +1222,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends,
+                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1308,8 +1308,8 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
 
     One weekly budget in two fixed shares (R4-F2, R5-F1, R5-F2). The agents'
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
-    enforced by OpenRouter through their key's credit limit: every consumer of
-    the key refuses one whose limit is above the share. Layer QA's share is the
+    enforced before every call against the key's weekly usage. The key's own limit
+    may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
     weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
     private repositories have one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
@@ -1335,8 +1335,7 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
         if (not isinstance(data, dict) or (label not in (data.get("label"), data.get("name"))
                                            and not masked_key_matches(data.get("label"), key))):
             raise ValueError("the agents' OpenRouter key does not match LEDGERSLAB_PILOT_KEY_LABEL")
-        if agents_week_ceiling(data) > agents:
-            raise ValueError("the agents' OpenRouter key limit is above their share, agents_weekly_usd")
+        agents_week_ceiling(data)      # refuses a key whose week can't be bounded or read
     # Layer QA's week: the key's week when it resets weekly, else 7 days.
     budget.week_start = layer_week_start((data or {}).get("limit_reset"), now)
     try:
@@ -1381,9 +1380,9 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
 
 
 def agents_week_ceiling(data) -> float:
-    """The most the agents' OpenRouter key can spend in one week: its credit
-    limit, which OpenRouter enforces atomically per key period, not usage plus
-    what is left (QA on #247, R5-F2).
+    """The most OpenRouter itself lets the agents' key spend in one week: its
+    credit limit, enforced atomically per key period, not usage plus what is left
+    (QA on #247, R5-F2). It may be above the agents' share, which the runtime holds.
 
     Only a key whose limit never resets, or resets weekly (Monday 00:00 UTC,
     OpenRouter), bounds one week; BYOK charges must count inside that limit.
@@ -1450,8 +1449,12 @@ def cmd_preflight(args) -> int:
     import os
 
     from .preflight import problems
-    found = problems(os.environ)
-    _emit({"ok": not found, "problems": found})
+    warnings: list[str] = []
+    found = problems(os.environ, warnings)
+    _emit({"ok": not found, "problems": found, "warnings": warnings})
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for text in warnings:          # shown at the top of the run's page; stdout is the JSON
+            print(f"::warning title=Quadrahelm settings::{text}", file=sys.stderr)
     return 1 if found else 0
 
 
@@ -1505,6 +1508,17 @@ def cmd_economics(args) -> int:
     return 0
 
 
+def _part(path: Path) -> Path:
+    return path.with_name(path.name + ".part")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write a file whole or not at all: a write cut short keeps the last version."""
+    part = _part(path)
+    part.write_text(text)
+    os.replace(part, path)
+
+
 def cmd_bench(args) -> int:
     """The benchmark set (docs/benchmarks.md): run it, compare two runs or verify it."""
     from . import bench
@@ -1521,6 +1535,13 @@ def cmd_bench(args) -> int:
             return 1
         _emit({"ok": True, "version": data["version"]})
         return 0
+    if args.bench_cmd == "judge":
+        try:
+            _emit({"review_models": bench.judge_qa(json.loads(Path(args.report).read_text()))})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _emit({"error": f"cannot score this report: {exc}"[:200]})
+            return 2
+        return 0
     if args.bench_cmd == "compare":
         try:
             base = json.loads(Path(args.base).read_text())
@@ -1535,7 +1556,9 @@ def cmd_bench(args) -> int:
         tasks = (bench.frozen_tasks("public", only=[t for t in args.tasks.split(",") if t] or None)
                  if args.suite in ("build", "all") else [])
         reviews = (bench.public_reviews(only=[c for c in args.reviews.split(",") if c] or None)
-                   if args.suite in ("review", "all") else [])
+                   if args.suite in ("review", "all", "qa") else [])
+        if not 1 <= args.repeats <= 10 or (args.repeats > 1 and args.suite != "qa"):
+            raise ValueError("--repeats is 1 to 10, and only for --suite qa")
     except (ValueError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1547,6 +1570,22 @@ def cmd_bench(args) -> int:
         _emit({"error": "a benchmark run calls paid models: pass --paid and --max-usd",
                "tasks": [t.id for t in tasks], "reviews": [c.id for c in reviews]})
         return 2
+    if args.suite == "qa" and not args.out:
+        _emit({"error": "--suite qa needs --out: a person judges its findings, and only that file has them"})
+        return 2
+    if args.out:
+        try:                                     # before anything is paid for
+            out = Path(args.out)
+            if out.exists() and not out.is_file():
+                raise OSError("not a regular file")
+            if args.suite == "qa" and out.exists() and out.stat().st_size:
+                raise OSError("the file already holds a report, which may have been judged: name a new one")
+            part = _part(out)                    # never the file itself: it may hold an earlier run
+            part.write_text("")
+            part.unlink()
+        except OSError as exc:
+            _emit({"error": f"cannot write --out: {exc.strerror or exc}"})
+            return 2
     from .budget import Budget, BudgetPolicy
     from .pilot_spend import pilot_providers
     from .providers import ProviderError
@@ -1566,11 +1605,20 @@ def cmd_bench(args) -> int:
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
-    report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
-                             reviews=reviews)
+    if args.suite == "qa":
+        rules = (Path(__file__).resolve().parent.parent / "AGENTS.md").read_text()[:12_000]
+        report = bench.run_qa_suite(reviews, providers, args.repeats, rules, save=lambda so_far:
+                                    _replace_file(Path(args.out), json.dumps(so_far, indent=2, sort_keys=True)))
+    else:
+        report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
+                                 reviews=reviews)
     if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True))
-    _emit({"models": report["models"], "review_models": report["review_models"],
+        _replace_file(Path(args.out), json.dumps(report, indent=2, sort_keys=True))
+    if args.suite == "qa":
+        _emit({**{k: report[k] for k in ("planned", "completed", "review_models", "stopped")},
+               "out": args.out})
+        return 0
+    _emit({"models": report.get("models", {}), "review_models": report["review_models"],
            "stopped": report["stopped"], "out": args.out})
     return 0
 
@@ -1802,8 +1850,10 @@ def main(argv=None) -> int:
                                      "two runs (docs/benchmarks.md)")
     bsub = s.add_subparsers(dest="bench_cmd", required=True)
     b = bsub.add_parser("run", help="run the benchmark (paid: --paid --max-usd)")
-    b.add_argument("--suite", choices=("build", "review", "all"), default="all",
-                   help="build tasks, review cases (planted defects and clean changes), or both")
+    b.add_argument("--suite", choices=("build", "review", "all", "qa"), default="all",
+                   help="build tasks, review cases (planted defects and clean changes), or both; "
+                        "qa: the review cases judged by Quadrahelm QA's own reviewer")
+    b.add_argument("--repeats", type=int, default=1, help="--suite qa: times each case is reviewed (1 to 10)")
     b.add_argument("--tasks", default="", help="comma-separated task ids (default: all)")
     b.add_argument("--reviews", default="", help="comma-separated review case ids (default: all)")
     b.add_argument("--models", default="", help="2 to 8 model ids from distinct vendors, comma-separated (default: LEDGERSLAB_PILOT_MODELS)")
@@ -1814,6 +1864,9 @@ def main(argv=None) -> int:
     b.add_argument("--out", default="", help="write the full results here (JSON)")
     bsub.add_parser("verify", help="check every task and review case, held-out ones too, against "
                                    "bench/manifest.json and the commits it names (free; full clone)")
+    b = bsub.add_parser("judge", help="score a --suite qa report after a person has set each "
+                                      "defect_found in it (free)")
+    b.add_argument("report")
     b = bsub.add_parser("compare", help="fail (exit 1) if a candidate run is worse than a base run")
     b.add_argument("base")
     b.add_argument("candidate")
@@ -1898,7 +1951,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("qa", help="Quadrahelm QA: review, fix and re-review open pull requests "
                        "(paid; approved workflow on main only)")
     s.add_argument("--pr", type=int, default=0, help="only this pull request")
-    s.add_argument("--max-steps", type=int, default=20)
+    s.add_argument("--max-steps", type=int, default=40)
     s.add_argument("--per-pr-usd", type=float, default=3.0)
     s.add_argument("--others", action="store_true",
                    help="also review AJ's other repositories (LEDGERSLAB_QA_REPOS); scheduled and full manual runs only")
