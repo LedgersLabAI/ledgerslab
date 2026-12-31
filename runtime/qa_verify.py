@@ -228,7 +228,7 @@ def _check(ctx, pr, m, result, ci, head, barred, judged, keep_fixer, counted, sp
             c = provider.chat(SYSTEM, [{"role": "user", "content": ask}], CHECK_TOKENS, f"qa-check:{m['title'][:40]}")
     except BudgetRefused:
         return None                                            # refused before it was sent
-    except Exception as exc:  # noqa: BLE001  no answer: every finding stands
+    except Exception as exc:  # no answer: every finding stands
         if not getattr(exc, "possibly_billed", False):
             raise
         ctx.no_answer(provider.vendor)

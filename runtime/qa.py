@@ -1779,9 +1779,8 @@ def step(ctx: Context, pr: dict) -> dict:
     mut, checked_, disputed = None, None, False
     can_fix = may_fix(ctx, pr)
     if ctx.check_findings and known and result.verdict == "changes":
-        judges = _judges(history)
         checked_ = qa_verify.check(ctx, pr, m, result, ci=ci, head=head, barred=authors | fixers | silent,
-                                   judged=judges, keep_fixer=can_fix, counted=total, spend=spend)
+                                   judged=judges(history), keep_fixer=can_fix, counted=total, spend=spend)
         disputed = bool(checked_) and qa_verify.only_disputed(result, BLOCKING)
         can_fix = can_fix and not disputed
     if result.verdict == "pass":
@@ -1817,7 +1816,8 @@ def step(ctx: Context, pr: dict) -> dict:
               "authors_known": known, "qa_fixes": ctx.qa_fixes,
               "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
     if checked_:                          # the checker judged this change too, so it never fixes it
-        record.update(check=checked_, qa_vendors=sorted({result.vendor, checked_["vendor"]}))
+        record.update(check=checked_, qa_vendors=sorted({*(record.get("qa_vendors") or []), result.vendor,
+                                                          checked_["vendor"]}))
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)
     author = ", ".join(sorted(authors)) if known else "unknown (independence not proven)"
@@ -1846,7 +1846,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     the passed head afresh. If it disagrees, a person decides: two independent
     models disagreeing is not settled by another round."""
     n, head = pr["number"], pr["head"]["sha"]
-    reviewers = _judges([r for r in history if r.get("kind") == "review"])
+    reviewers = judges([r for r in history if r.get("kind") == "review"])
     fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
@@ -1907,7 +1907,7 @@ def _nobody_fixes(ctx) -> str:
     return f"no fixer from a vendor {who} could fix this head. The checklist above stands."
 
 
-def _judges(history: list) -> set:
+def judges(history: list) -> set:
     """Every vendor that judged this pull request: the reviewers, and any that checked their findings."""
     return {v for r in history if r.get("kind") in ("review", "signoff")
             for v in (r.get("qa_vendor"), *(r.get("qa_vendors") or [])) if v}
@@ -1917,7 +1917,7 @@ def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = Fal
     """Vendors that may not fix this head: this round's reviewer, every vendor that
     judged this pull request in any round or sign-off, and every vendor that already
     failed on this head. With qa_fixes (AJ, 31 Dec 2026) also every author of the change."""
-    return {last.get("qa_vendor"), *_judges([*history, last]), *failed, *((last.get("authors") or []) if qa_fixes else [])}
+    return {last.get("qa_vendor"), *judges([*history, last]), *failed, *((last.get("authors") or []) if qa_fixes else [])}
 
 
 def fixer_left(ctx: Context, pr: dict) -> bool:
