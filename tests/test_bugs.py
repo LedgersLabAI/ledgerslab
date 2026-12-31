@@ -1,11 +1,14 @@
 """Quadrahelm's own bug list (#360): what is caught, what is kept, and who sees it."""
 import json
 import shutil
+import socket
+import sqlite3
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -107,6 +110,24 @@ def test_not_a_bug_stays_hidden_unless_more_people_are_affected(log):
     assert log.list()[0]["status"] == "ignored"
     log.assistant("misunderstood", "b")
     assert log.list()[0]["status"] == "open"
+    assert "after a fix" not in log.signals()[0]["text"]     # nobody fixed it
+
+
+def test_identical_lines_in_one_script_are_two_bugs(tmp_path):
+    (tmp_path / "x.js").write_text("a();\n  go();\nb();\ngo();\n")
+    log = BugLog(assets=tmp_path)
+    for line in (2, 4, 4):
+        assert log.page_error(_page("x.js", line), "a")
+    assert sorted((b["line"], b["times"]) for b in log.list()) == [(2, 1), (4, 2)]
+
+
+def test_a_path_that_only_looks_like_ours_is_not_named():
+    scope = {}
+    exec(compile("def leak():\n    raise KeyError()", str(ASSETS.parent / ".." / ".." / "priya.py"), "exec"), scope)
+    try:
+        scope["leak"]()
+    except KeyError as exc:
+        assert "priya" not in bugs_module.server_place(exc)[0]
 
 
 def test_marking_takes_only_known_answers(log):
@@ -131,6 +152,19 @@ def test_a_flood_cannot_fill_the_disk(log, monkeypatch):
     assert len(kept) == 5 and next(b for b in kept if b["kind"] == "no_answer")["people"] == 2
 
 
+def test_one_person_cannot_push_out_what_others_hit(log, monkeypatch):
+    monkeypatch.setattr(bugs_module, "MAX_BUGS", 5)
+    log.server_error(_raised(KeyError("x")), "b")
+    for who in "bc":
+        log.page_error(_page(line=1), who)
+    for n in range(2, 30):
+        log.clock.now += 1
+        assert log.page_error(_page(line=n), "a")
+    kept = log.list()
+    assert len(kept) == 5 and {"server"} < {b["source"] for b in kept}
+    assert next(b for b in kept if b["line"] == 1)["people"] == 2
+
+
 def test_old_bugs_are_forgotten(log):
     log.assistant("no_answer", "a")
     log.clock.now += bugs_module.KEEP_SECONDS + 1
@@ -149,6 +183,7 @@ def test_the_tower_starts_without_a_bug_list_when_it_cannot_be_opened(tmp_path):
     assert bug_log_from_env(tmp_path / "missing" / "dash.db", {}) is None
     first = bug_log_from_env(tmp_path / "dash.db", {"RENDER_GIT_COMMIT": "not a commit"})
     first.assistant("no_answer", "a")
+    assert first.list()[0]["version"] is None
     again = bug_log_from_env(tmp_path / "dash.db", {})
     again.assistant("no_answer", "a")
     assert (again.list()[0]["people"], again.list()[0]["version"]) == (1, None)   # the same person after a restart
@@ -197,7 +232,7 @@ def hosted(tmp_path):
                 return answer.status, json.loads(answer.read())
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read())
-    yield {"call": call, "bugs": bugs, "jarvis": j}
+    yield {"call": call, "bugs": bugs, "jarvis": j, "base": base, "centre": centre, "cookies": cookies}
     httpd.shutdown()
     httpd.server_close()
 
@@ -250,6 +285,69 @@ def test_only_administrators_reach_the_list(hosted):
         assert call("/api/jarvis/bugs/report", _page(), who=who)[0] == refused
     assert call("/api/jarvis/bugs/report", _page(), headers={"Sec-Fetch-Site": "cross-site"})[0] == 403
     assert hosted["bugs"].list() == []
+
+
+def test_a_host_without_sign_in_pages_still_asks_for_the_administrators_token(hosted, tmp_path):
+    j, centre, bugs = hosted["jarvis"], hosted["centre"], hosted["bugs"]
+    bugs.assistant("no_answer", "a")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(j.tower, {"127.0.0.1"}, centre, None, j, None, bugs))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def call(path, body=None):
+        request = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}{path}", headers=JSON,
+                                         data=None if body is None else json.dumps(body).encode())
+        try:
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+    try:
+        assert call("/api/jarvis/bugs")[0] == 401
+        assert call("/api/jarvis/bugs/mark", {"id": bugs.list()[0]["id"], "status": "fixed"})[0] == 401
+        assert not [s for s in call("/api/jarvis/state")[1]["signals"] if s["kind"] == "bug"]
+        assert bugs.list()[0]["status"] == "open"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_a_list_that_cannot_be_read_says_so_quickly(hosted, tmp_path):
+    call, bugs = hosted["call"], hosted["bugs"]
+    bugs.assistant("no_answer", "a")
+    bug = bugs.list()[0]["id"]
+    other = sqlite3.connect(str(tmp_path / "bugs.db"), isolation_level=None)
+    other.execute("BEGIN EXCLUSIVE")
+    began = time.monotonic()
+    assert call("/api/jarvis/bugs")[0] == 503
+    assert call("/api/jarvis/bugs/mark", {"id": bug, "status": "fixed"})[0] == 503
+    assert call("/api/jarvis/state")[0] == 200
+    assert time.monotonic() - began < 4                      # three waits of a quarter second, not of two
+    other.execute("ROLLBACK")
+    assert call("/api/jarvis/bugs")[1]["bugs"][0]["times"] == 1
+
+
+def test_an_answer_never_claims_a_fault_was_noted_when_it_was_not(hosted, monkeypatch):
+    monkeypatch.setattr(hosted["jarvis"].tower, "snapshot", _broken)
+    assert "noted" in hosted["call"]("/api/snapshot")[1]["error"]
+    hosted["bugs"].db.close()
+    status, answer = hosted["call"]("/api/snapshot")
+    assert status == 500 and "noted" not in answer["error"]
+
+
+def test_an_error_after_the_answer_began_adds_no_second_answer(hosted, monkeypatch):
+    real = BaseHTTPRequestHandler.end_headers
+
+    def end(self):
+        real(self)
+        if self.path == "/api/snapshot":
+            raise KeyError(SECRET)
+    monkeypatch.setattr(BaseHTTPRequestHandler, "end_headers", end)
+    host, port = hosted["base"].removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=10) as s:
+        s.sendall(f"GET /api/snapshot HTTP/1.0\r\nHost: {HOST}\r\nCookie: {hosted['cookies']['admin']}\r\n\r\n".encode())
+        got = b"".join(iter(lambda: s.recv(65536), b""))
+    assert got.count(b"HTTP/1.") == 1 and b" 200 " in got.splitlines()[0]
+    assert [b["kind"] for b in hosted["bugs"].list()] == ["KeyError"]
 
 
 def test_open_bugs_join_the_signals_administrators_already_see(hosted):
@@ -309,10 +407,14 @@ on.unhandledrejection({reason: err(RangeError, "Priya", "RangeError: Priya\\n   
 on.unhandledrejection({reason: err(TypeError, "Failed to fetch", "at https://app.test/team.js:4:1")});
 on.unhandledrejection({reason: err(Error, "Priya", "at https://app.test/team.js:4:1")});
 on.unhandledrejection({reason: undefined});
-console.log(JSON.stringify(sent));
+const first = sent.slice();
+for (let n = 100; n < 160; n++) on.error({error: err(TypeError, "x"), filename: at, lineno: n});
+console.log(JSON.stringify([first, sent.length]));
 """)
     done = subprocess.run(["node", str(check), str(ASSETS / "bugs.js")], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout) == [
+    first, total = json.loads(done.stdout)
+    assert total == 20                                       # a page in a bad state doesn't flood the list
+    assert first == [
         ["/api/jarvis/bugs/report", {"kind": "TypeError", "file": "jarvis.js", "line": 7, "view": "tasks"}],
         ["/api/jarvis/bugs/report", {"kind": "RangeError", "file": "stage.js", "line": 12, "view": "tasks"}]]

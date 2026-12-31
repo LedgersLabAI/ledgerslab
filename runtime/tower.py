@@ -605,13 +605,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
         def _fault(self, exc):
             if bugs is None or exc is self._noted:
-                return
+                return exc is self._noted
             self._noted = exc   # one failure counts once, however many handlers it passes through
             try:
                 who = self._reporter()
             except Exception:   # reading who it was may be what failed
                 who = None
-            bugs.server_error(exc, who)
+            return bugs.server_error(exc, who)
+
+        def _no_bug_list(self):
+            # Called outside the except block: a fault in the bug list can't be written to it.
+            return self._json(503, {"error": "the bug list can't be read right now; try again in a moment"})
 
         def _watched(self, work):
             """Run one request. An unexpected error is recorded and answered
@@ -622,11 +626,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except (ConnectionError, TimeoutError):
                 raise   # the reader went away
             except Exception as exc:
-                self._fault(exc)
+                kept = self._fault(exc)
                 if not self._answered:
                     self.close_connection = True
-                    self._json(500, {"error": "something went wrong on this side; it has been noted"
-                                     if bugs is not None else "something went wrong on this side"})
+                    self._json(500, {"error": "something went wrong on this side" + ("; it has been noted" if kept else "")})
                 raise
 
         def do_GET(self):
@@ -1036,7 +1039,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._json(401, {"error": "administrator sign-in required"})
                 if bugs is None:
                     return self._json(404, {"error": "the bug list isn't available on this host"})
-                return self._json(200, {"bugs": bugs.list()})
+                try:
+                    found = bugs.list()
+                except sqlite3.Error:
+                    found = None
+                return self._no_bug_list() if found is None else self._json(200, {"bugs": found})
             if parsed.path == "/api/jarvis/projects":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
@@ -1235,6 +1242,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     found = bugs.mark(body.get("id"), body.get("status"))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
+                except sqlite3.Error:
+                    found = None
+                if found is None:
+                    return self._no_bug_list()
                 return self._json(200, {"ok": True}) if found else self._json(404, {"error": "no such bug"})
             if path == "/api/jarvis/voice/speak":
                 if voice is None:

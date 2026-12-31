@@ -46,7 +46,7 @@ VIEWS = frozenset({
     "behind", "calls", "log", "merge", "more", "newtask", "record", "tour", "you"})
 STATUSES = ("open", "fixed", "ignored")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")
-MAX_BUGS = 500              # different faults kept; the one seen longest ago makes room
+MAX_BUGS = 500              # different faults kept; one person's page faults make room first, then the oldest
 MAX_PEOPLE = 1000           # people counted for one fault
 KEEP_SECONDS = 90 * 86400
 REPORTS_PER_HOUR = 60       # page errors taken from one person
@@ -67,7 +67,7 @@ def server_place(exc) -> tuple[str, int | None]:
     place, line, tb = "server", None, exc.__traceback__
     while tb is not None:
         code = tb.tb_frame.f_code
-        path = Path(code.co_filename)
+        path = Path(code.co_filename).resolve()
         if RUNTIME in path.parents and NAME.fullmatch(code.co_name):
             place, line = f"{path.name} {code.co_name}", tb.tb_lineno
         tb = tb.tb_next
@@ -94,6 +94,7 @@ class BugLog:
         self.db.executescript(self.SCHEMA)
         self.db.execute("INSERT OR IGNORE INTO bug_key(id,k) VALUES (1,?)", (secrets.token_bytes(32),))
         self._key = self.db.execute("SELECT k FROM bug_key").fetchone()[0]
+        self.db.execute("PRAGMA busy_timeout=250")   # from here on a request may be waiting
 
     # -- recording: never raises, so it can't break what it watches -----------
     def server_error(self, exc, person=None) -> bool:
@@ -122,7 +123,9 @@ class BugLog:
             lines = (self.assets / file).read_text(encoding="utf-8").splitlines()
             if line > len(lines):
                 return False
-            text = hashlib.sha256(lines[line - 1].strip().encode()).hexdigest()[:12]
+            code = lines[line - 1].strip()
+            nth = sum(x.strip() == code for x in lines[:line])   # identical lines are different places
+            text = hashlib.sha256(f"{nth} {code}".encode()).hexdigest()[:12]
             view = report.get("view") if report.get("view") in VIEWS else None
             return self._record("page", report["kind"], file, person, line=line, view=view, same=text)
         except Exception:
@@ -158,7 +161,7 @@ class BugLog:
                 if self._people(bug) < MAX_PEOPLE:
                     self.db.execute("INSERT OR IGNORE INTO bug_people(bug,person) VALUES (?,?)", (bug, who))
                 self.db.execute(
-                    "UPDATE bugs SET status='open', status_at=?, reopened=reopened+1 WHERE id=? AND"
+                    "UPDATE bugs SET status='open', status_at=?, reopened=reopened+(status='fixed') WHERE id=? AND"
                     " (status='fixed' OR (status='ignored' AND ?>people_then))", (now, bug, self._people(bug)))
                 self.db.execute("COMMIT")
             except BaseException:
@@ -172,8 +175,11 @@ class BugLog:
     def _make_room(self, bug, now):
         self.db.execute("DELETE FROM bugs WHERE last_at<?", (now - KEEP_SECONDS,))
         if not self.db.execute("SELECT 1 FROM bugs WHERE id=?", (bug,)).fetchone():
-            self.db.execute("DELETE FROM bugs WHERE id IN (SELECT id FROM bugs ORDER BY last_at DESC LIMIT -1 OFFSET ?)",
-                            (MAX_BUGS - 1,))
+            # Page faults only one person has hit go first, so no one person can push out the rest.
+            self.db.execute(
+                "DELETE FROM bugs WHERE id IN (SELECT id FROM bugs ORDER BY source='page' AND"
+                " (SELECT COUNT(*) FROM bug_people WHERE bug=bugs.id)<2, last_at DESC LIMIT -1 OFFSET ?)",
+                (MAX_BUGS - 1,))
         self.db.execute("DELETE FROM bug_people WHERE bug NOT IN (SELECT id FROM bugs)")
 
     # -- for administrators ---------------------------------------------------
