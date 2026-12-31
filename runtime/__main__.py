@@ -333,7 +333,7 @@ def cmd_dispatch(args) -> int:
     from .live_pilot import STAGING, advance_pilot, ensure_staging
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .budget import WEEK_SECONDS
-    from .pilot_spend import pilot_providers, weekly_aggregate
+    from .agent_layer import agent_providers, agent_team, tell, week_used
     from .projects import dispatch_project
 
     if _env_stop():
@@ -433,7 +433,7 @@ def cmd_dispatch(args) -> int:
             if open_flag(gh, "team:stop"):
                 raise AppAuthError("pilot task stopped, held or lease expired")
             store = Store()
-            checked = pilot_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
+            checked = agent_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
                                       workforce=autonomous and project.base_branch == STAGING)
             weekly_remaining_usd = round(checked[0].verify_cap(), 4)
             _emit({"verified_repository_gates": True, "verified_pilot_installation": True,
@@ -454,12 +454,16 @@ def cmd_dispatch(args) -> int:
         loaded, billing = [], {}
 
         def weekly_usage():
-            return round(float(weekly_aggregate(loaded[0].metadata("/api/v1/key"))), 6)
+            return round(week_used(loaded[0]), 6)
 
         def load_providers(*, workforce):
             if budget.spent(since=store.clock() - WEEK_SECONDS) >= policy.weekly_cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = pilot_providers(os.environ, budget, workforce=workforce)
+            team = agent_team(os.environ, budget, workforce=workforce)
+            loaded[:] = team.providers
+            if team.notice:
+                billing["backup"] = team.notice
+                tell(gh, args.issue, team.notice, login)
             billing["provider_weekly_usage_before_usd"] = weekly_usage()
             return loaded
 
@@ -1595,7 +1599,7 @@ def cmd_rsi(args) -> int:
 
     from . import bench, rsi
     from .autonomous import SettingsError, apply, settings
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         bench.verify_freeze()          # held-out tasks, and the commits their pins name
@@ -1613,7 +1617,7 @@ def cmd_rsi(args) -> int:
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
         if not budget.enabled:
             raise ValueError("paid calls disabled")
-        card = rsi.evaluate(plan, pilot_providers(os.environ, budget), budget, secret,
+        card = rsi.evaluate(plan, agent_providers(os.environ, budget), budget, secret,
                             evaluator=args.evaluator, test_image=image)
     except rsi.Refused as exc:
         _emit({"refused": exc.reason, "rule": exc.rule})
@@ -1640,7 +1644,7 @@ def cmd_rsi_cycle(args) -> int:
     from .autonomous import SettingsError, apply, settings
     from .caliber import open_flag
     from .elastic_run import ElasticRefused
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
@@ -1659,7 +1663,7 @@ def cmd_rsi_cycle(args) -> int:
         client = improve.Client(connect)
         client()
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
-        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+        out = improve.cycle(client, *login, args.issue, agent_providers(os.environ, budget), budget,
                             push=improve.push_branch(),
                             stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
                             test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])

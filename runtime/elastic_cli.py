@@ -148,7 +148,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
     claim's whole allowance. Read afresh for every claim; each call is then
     also refused by the claim's own provider budget before it is made."""
     from .budget import Budget
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
 
     def gate(claim) -> bool:
         budget = Budget(store, ctx.policy, prices={}, env=env)
@@ -159,7 +159,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
         except Cancelled:
             return False
         try:
-            loaded = pilot_providers(env, budget, workforce=True)
+            loaded = agent_providers(env, budget, workforce=True)
             return bool(loaded) and claim.reserve_usd <= loaded[0].verify_cap() + 1e-9
         except Exception:
             # What is left of the week can't be read, so nothing is spent. The
@@ -168,7 +168,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
     return gate
 
 
-def _tower_room(ctx: Context, budget, weekly_left: float) -> float:
+def _tower_room(ctx: Context, budget, weekly_left: float, used=None) -> float:
     """The week's remainder, lowered to what the Tower's overall budgets leave.
     Each job starts with its own empty spend records, so the Tower's limits are
     applied here, once, to the whole run. Everything the key has used this week
@@ -178,7 +178,8 @@ def _tower_room(ctx: Context, budget, weekly_left: float) -> float:
     state = budget.control.state()[1]
     if not state.get("alerts", {}).get("hard_stop", True):
         return weekly_left
-    used = max(0.0, (ctx.policy.key_cap or 0.0) - weekly_left)
+    # The Layer says what its week has used; a key only what is left of its share.
+    used = used() if used else max(0.0, (ctx.policy.key_cap or 0.0) - weekly_left)
     limits = (state.get("budgets", {}).get("overall") or {}).values()
     return max(0.0, round(min([weekly_left, *(limit - used for limit in limits)]), 4))
 
@@ -193,11 +194,12 @@ def _providers(ctx: Context, store: Store, reserve_usd: float, env=os.environ, *
     is one matrix job's signed part of the week: jobs can't see each other's
     spend records, so none may spend more than the part set aside for it."""
     from .budget import Budget
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     budget = Budget(store, ctx.policy, prices={}, env=env)
-    loaded = pilot_providers(env, budget, workforce=True)
+    loaded = agent_providers(env, budget, workforce=True)
     by_vendor = {p.model.split("/", 1)[0]: p for p in loaded}
-    weekly_left = _tower_room(ctx, budget, round(loaded[0].verify_cap(), 4))
+    weekly_left = _tower_room(ctx, budget, round(loaded[0].verify_cap(), 4),
+                              getattr(loaded[0], "week_used", None))
     policy = ctx.policy
     if job_usd is not None:
         if not 0 < job_usd <= policy.weekly_cap:
@@ -210,7 +212,8 @@ def _providers(ctx: Context, store: Store, reserve_usd: float, env=os.environ, *
         # A builder never checks its own work and no vendor checks a sub-task
         # twice, so review, red team and verify need three vendors besides it.
         raise ElasticRefused(f"elastic runs need {MIN_VENDORS} vendors "
-                             "(set LEDGERSLAB_WORKFORCE_MODELS); found " + str(len(team)))
+                             "(set LEDGERSLAB_WORKFORCE_MODELS, or "
+                             "LEDGERSLAB_AGENTS_LAYER_MODELS on the AJ LLM Layer); found " + str(len(team)))
 
     def providers(vendor, model, task_key, cap_usd):
         p = by_vendor.get(vendor)

@@ -64,13 +64,13 @@ class Team:
     left_out: list = field(default_factory=list)  # models the Layer can't sell this app now
 
 
-def parse_models(raw: str) -> list[str]:
+def parse_models(raw: str, name: str = MODELS) -> list[str]:
     from .pilot_spend import VENDORS
     models = [m.strip() for m in (raw or "").split(",") if m.strip()]
     vendors = {m.partition("/")[0] for m in models}
     if (not LEAST_MODELS <= len(models) <= MOST_MODELS or len(vendors) != len(models)
             or not vendors <= set(VENDORS) or not all(_MODEL.fullmatch(m) for m in models)):
-        raise ValueError(f"{MODELS}: {LEAST_MODELS} to {MOST_MODELS} models such as x-ai/grok-4.7, each from a "
+        raise ValueError(f"{name}: {LEAST_MODELS} to {MOST_MODELS} models such as x-ai/grok-4.7, each from a "
                          "different known vendor")
     return models
 
@@ -161,18 +161,22 @@ def on_sale(probe: AJLayerProvider, model: str) -> tuple[str, str, tuple[float, 
     return None
 
 
-def layer_team(env, budget, transport=None, *, sleep=None) -> Team:
+def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS, purpose: str = "",
+               make=AJLayerProvider, medium: bool = True, least: int = 2, most_usd: float | None = None) -> Team:
     """The exact models the Layer can sell now, each with a reservation price that
-    covers both tries. Raises LayerDown, or ValueError for a setting to correct."""
+    covers both tries. Raises LayerDown, or ValueError for a setting to correct.
+    The rest is what ``agent_layer`` asks for differently: its own list, purpose and
+    provider class, the models' own effort, and a lower limit (``most_usd``)."""
     from .qa_repos import QA_PURPOSE, require_layer
     require_layer(env)
-    models = parse_models(env.get(MODELS, ""))
+    models = parse_models(env.get(setting, ""), setting)
     kw = {"api_key": env["AJ_LLM_LAYER_KEY"].strip()}
     if transport is not None:
         kw["transport"] = transport
     tier = (env.get("LEDGERSLAB_QA_TIER") or "standard").strip().lower()
     probe = AJLayerProvider(env["AJ_LLM_LAYER_URL"], budget, tier=tier, **kw)
-    check_limit(_awake(probe, sleep), getattr(getattr(budget, "policy", None), "weekly_usd", None))
+    check_limit(_awake(probe, sleep),
+                getattr(getattr(budget, "policy", None), "weekly_usd", None) if most_usd is None else most_usd)
     watch, team = Watch(probe), Team([])
     for model in models:
         found = on_sale(probe, model)
@@ -182,20 +186,21 @@ def layer_team(env, budget, transport=None, *, sleep=None) -> Team:
         company, asked, price = found
         budget.prices[(AJLayerProvider.name, model)] = (
             PINNED_ATTEMPTS * price[0], PINNED_ATTEMPTS * OUTPUT_ROOM.get(company, 1) * price[1])
-        # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA, and
-        # only QA, to send text the firewall in front of the Layer can't inspect (27 Dec 2026).
-        provider = AJLayerProvider(
-            env["AJ_LLM_LAYER_URL"], budget, tier=tier, data_class="non_personal", purpose=QA_PURPOSE,
+        # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA (27 Dec
+        # 2026) and the agents, for Ledger's Lab's own code (31 Dec 2026), to send text the
+        # firewall in front of the Layer can't inspect.
+        provider = make(
+            env["AJ_LLM_LAYER_URL"], budget, tier=tier, data_class="non_personal", purpose=purpose or QA_PURPOSE,
             encoded=True, pin=model.partition("/")[0], model_pin=asked, listed_as=model,
             reseller=company if company == "openrouter" else None, timeout=CALL_TIMEOUT_S,
-            effort=MAKER_EFFORT.get(company, EFFORT), **kw)
+            effort=MAKER_EFFORT.get(company, EFFORT) if medium else None, **kw)
         provider.watch = watch
         team.providers.append(provider)
-    if len(team.providers) < 2:
-        raise ValueError(f"the AJ LLM Layer can sell too few of {MODELS} now. Not available: "
+    if len(team.providers) < least:
+        raise ValueError(f"the AJ LLM Layer can sell too few of {setting} now. Not available: "
                          f"{', '.join(team.left_out)}")
     if team.left_out:
-        log.warning("not available on the AJ LLM Layer, left out of QA: %s", ", ".join(team.left_out))
+        log.warning("not available on the AJ LLM Layer, left out of %s: %s", setting, ", ".join(team.left_out))
     return team
 
 

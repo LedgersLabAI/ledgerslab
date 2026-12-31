@@ -97,6 +97,24 @@ def _layer(env, out: list, weekly: float | None = None, warnings: list | None = 
     _check(out, "layer", exact)
 
 
+def _agents(env, out: list, policy, warnings: list | None = None) -> None:
+    """The agents on the AJ LLM Layer: free, like ``_layer``. No model is asked."""
+    from .agent_layer import CORE, MODELS, PURPOSE, layer_share, on_layer
+    from .qa_layer import LayerDown, layer_team
+    def exact():
+        if not on_layer(env):
+            return
+        try:
+            team = layer_team(env, SimpleNamespace(prices={}, policy=policy), setting=MODELS, purpose=PURPOSE,
+                              least=CORE, most_usd=layer_share(policy))
+        except LayerDown as exc:
+            raise ValueError(f"the Layer looks down or suspended ({exc})") from None
+        if team.left_out and warnings is not None:
+            warnings.append(f"agents: {MODELS}: not available now, so the agents leave them out: "
+                            f"{', '.join(team.left_out)}")
+    _check(out, "agents", exact)
+
+
 def _qa_app(env, out: list) -> None:
     """The review App for other repositories: every variable, the installation
     and its exact permissions, per the configured target list."""
@@ -139,9 +157,11 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
     slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     layer = []
+    if (env.get("LEDGERSLAB_AGENTS_PROVIDER") or "").strip().lower() == "ajllm":
+        layer += [f"ajllm/{m}" for m in listed("LEDGERSLAB_AGENTS_LAYER_MODELS")]     # and OpenRouter's, as the backup
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         # Other repositories use the Layer, whatever Ledger's Lab uses.
-        layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
+        layer += [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
     from .qa_layer import MODELS, uses_exact_models
     if uses_exact_models(env):
         # Its own exact models, and the OpenRouter ones used while the Layer is down.
@@ -204,6 +224,8 @@ def problems(env, warnings: list | None = None) -> list[str]:
         warnings=warnings))
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         _layer(env, out, weekly, warnings)
+    from .budget import BudgetPolicy
+    _agents(env, out, BudgetPolicy(weekly_usd=weekly, agents_weekly_usd=share), warnings)
     _qa_app(env, out)
     _check(out, "controls", lambda: _controls(env, out, (resolved or {}).get("models") or []))
     return out
