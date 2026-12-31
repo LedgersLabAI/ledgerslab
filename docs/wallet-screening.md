@@ -43,7 +43,7 @@ A compliance officer sets three things in a private JSON file: `hold_level`, `so
 
 | Provider | Used for | Where the request shape comes from |
 | --- | --- | --- |
-| Chainalysis Address Screening | Risk, owner, exposure, sanctions identifications | Two open-source clients ([1](https://codeclimate.com/github/synapsecns/sanguine/contrib/screener-api/chainalysis/chainalysisapi.go/source), [2](https://pkg.go.dev/github.com/0xFredZhang/chainalysis-go)). **Not confirmed** against its own reference. |
+| Chainalysis Address Screening | Risk, owner, exposure, sanctions identifications | Two open-source clients ([1](https://codeclimate.com/github/synapsecns/sanguine/contrib/screener-api/chainalysis/chainalysisapi.go/source), [2](https://pkg.go.dev/github.com/0xFredZhang/chainalysis-go)). One real reply, about an address nobody owns, had the expected fields on 31 December 2026. It listed no exposures, so how those look is **not confirmed**. A reply whose `status` isn't `COMPLETE` never clears a withdrawal; that value comes from public integrations, not Chainalysis's own reference. |
 | Arkham | Risk scores, owner labels, owner groups, transfers and bridges | [Its own documentation](https://arkm.com/llms-full.txt), except `clusterIds`, the `chain` setting on the owner request and the type name it gives a bridge, which are **not confirmed**. Risk scores are a paid add-on in beta. |
 | TRM Wallet Screening | Risk, owner and exposure, split by ownership, counterparty and indirect | [An open-source client](https://beta.pkg.go.dev/github.com/synapsecns/sanguine/contrib/screener-api@v0.7.0/trmlabs) for the reply. The path, sign-in and chain names are **not confirmed**, because its reference needs a customer login. |
 

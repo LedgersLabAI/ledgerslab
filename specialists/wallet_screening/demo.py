@@ -60,7 +60,7 @@ class World:
             return json.loads(body)
         address = path.rsplit("/", 1)[1]
         name, kind = self.owners.get(address, (None, None))
-        return {"address": address, "risk": "Low",
+        return {"address": address, "risk": "Low", "status": "COMPLETE",
                 "cluster": {"name": name, "category": kind} if name else None,
                 "addressIdentifications": [],
                 "exposures": [{"category": "sanctioned entity", "value": 0},
