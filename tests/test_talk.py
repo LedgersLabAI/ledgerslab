@@ -113,8 +113,16 @@ def test_it_asks_or_tells_what_it_keeps():
     assert about("What do you know about me?", "what do you remember about me", "What have you learned about me?") == [{"do": "know"}] * 3
 
 
+def test_it_keeps_and_drops_a_fact_about_you():
+    said = {"Remember that I like short answers": ("remember", "I like short answers"), "please remember I work late.": ("remember", "I work late"),
+            "Can you remember that my dog is called Rex?": ("remember", "my dog is called Rex"), "Forget that I work late": ("forget", "I work late"),
+            "forget about my dog": ("forget", "my dog"), "Forget everything you know about me": ("forget", "everything")}
+    assert about(*said) == [{"do": do, "what": what} for do, what in said.values()]
+
+
 def test_other_questions_are_left_alone():
-    said = ["What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
+    said = ["Forget it", "remember to call the bank", "Do you remember what we decided?", "Forget the last one", "Remember when we met?",
+            "What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
             "Show me my tasks", "Who is working?", "What are you doing?", "Name my top task", "Change my budget", "What do you know about task 34?", "I prefer the dark theme over light",
             "Tell me about the agents", "Who are you working for", "my pull requests", "Call the agents", ""]
     assert about(*said) == [None] * len(said)
@@ -165,3 +173,56 @@ def test_when_its_voice_fails_no_other_voice_takes_over():
     own, browser = speak.split("new SpeechSynthesisUtterance", 1)
     failed = own[own.index("} catch (err) {\n        // One voice only"):]
     assert "return ended;\n      }\n    }" in failed           # its own voice failing never reaches the browser's
+
+
+def test_names_from_anywhere_said_or_spelt():
+    names = ["Vidya", "Chutia", "Lakshmi", "Oluwaseun", "Siobhan", "Zoë", "Søren", "Nguyễn", "O'Brien", "Anne-Marie", "محمد", "विद्या"]
+    assert [a and a["name"] for a in about(*[f"call me {n}" for n in names])] == names
+    said = ["my name is V I D Y A", "it's spelt V-I-D-Y-A", "my name is M J", "no, it's spelled L A K S H M I"]
+    assert [a and a["name"] for a in about(*said)] == ["Vidya", "Vidya", "MJ", "Lakshmi"]
+
+
+def test_it_learns_how_a_name_sounds():
+    assert about("it's pronounced Vid-yah", "say my name like Shi-vawn", "pronounce it as Ay Jay") == [
+        {"do": "sound", "name": n} for n in ("Vid-yah", "Shi-vawn", "Ay Jay")]
+    assert about("say it like you mean it", "say that again", "how is it pronounced?") == [None, None, None]
+
+
+def test_a_new_name_said_over_its_own_answer_is_heard():
+    heard = [["call me AJ", "Got it. I'll call you AJ from now on."], ["No, call me MJ", "Got it. I'll call you MJ from now on."],
+             ["I'll call you AJ from now on", "Got it. I'll call you AJ from now on."]]
+    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => T.echo(a, b))))") == [False, False, True]
+
+
+def test_the_sound_replaces_the_name_only_where_it_is_a_word():
+    said = [["You're Al. Also, all is well, Al.", "Al", "Ahl"], ["Hello विद्या.", "विद्या", "Vid-yah"], ["Hi AJ", "AJ", ""]]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map((x) => T.sounded(...x))))") == [
+        "You're Ahl. Also, all is well, Ahl.", "Hello Vid-yah.", "Hi AJ"]
+
+
+def test_a_screen_opens_by_name_and_anything_less_plain_goes_to_the_conversation():
+    screens = {"ledger": "Spend", "needs-you": "Needs you", "qa": "QA reviews", "tasks": "Tasks", "more": "All screens"}
+    def place(*said):
+        return node(f"console.log(JSON.stringify({json.dumps(said)}.map((t) => T.place(t, {json.dumps(screens)}))))")
+    opens = place("open the ledger", "Show me the spending, please", "can you go to needs you", "Q&A screen", "bring up QA", "show me all the screens")
+    assert [p and p.get("to") for p in opens] == ["ledger", "ledger", "needs-you", None, "qa", "more"]
+    assert [p["do"] for p in place("next", "go to the previous screen", "go home", "show me everything", "close it")] == ["turn", "turn", "home", "home", "home"]
+    assert place("focus on the tasks")[0]["do"] == "focus"
+    assert [(p["do"], p["to"]) for p in place("switch to light mode", "make it dark")] == [("theme", "light"), ("theme", "dark")]
+    assert place("show me why 34 is blocked", "open a pull request for the login page", "what did we spend on QA",
+                 "last", "open the ledger and pause Grok", "show me the spending by Claude last week") == [None] * 6
+
+
+def test_basic_orders_need_no_model():
+    cases = {"shut up": {"do": "quiet"}, "Bye!": {"do": "bye"}, "sign out": {"do": "leave"}, "wake up": {"do": "here"},
+             "Quadrahelm, are you there?": {"do": "here"}, "take the tour": {"do": "tour"}, "Can you show me the tour again?": {"do": "tour"},
+             "Which model are you using?": {"do": "who"}, "show me task 34": {"do": "record", "kind": "task", "number": 34},
+             "open issue #34": {"do": "record", "kind": "task", "number": 34},
+             "open pull request 358 please": {"do": "record", "kind": "pr", "number": 358}}
+    assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
+
+
+def test_longer_requests_are_left_to_the_conversation():
+    said = ["show me why task 34 is blocked", "which model is best for reviews?", "stop everything", "stop task 34",
+            "what did the tour say about merging?", "hello, how is 34 doing?", "send Claude to task 34"]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [None] * len(said)

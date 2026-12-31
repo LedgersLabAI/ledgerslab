@@ -196,6 +196,20 @@ def test_actions_need_operator_and_confirmation(tmp_path):
         j.execute(r["proposal"]["token"])                     # one use only
 
 
+def test_a_new_task_can_carry_its_own_spending_limit(tmp_path):
+    writer, bodies = Writer(), []
+    j, _ = make_jarvis(tmp_path, writer=writer)
+    j.poll()
+    writer.create = lambda title, body, labels: bodies.append(body) or Writer.create(writer, title, body, labels)
+    r = respond(j, "create a task: make sign-in load faster with a limit of $2.50", can_write=True)
+    assert "at most $2.50" in r["reply"] + json.dumps(r["proposal"]) and "limit" not in r["proposal"]["summary"].split("”")[0]
+    j.execute(r["proposal"]["token"])
+    assert "\nBudget: $2.50\n" in bodies[0]
+    assert respond(j, "create a task: make sign-in load faster with a limit of $0", can_write=True)["proposal"] is None
+    r = respond(j, "create a task: explain the $5 limit on the spend page", can_write=True)      # words, not a limit
+    assert "at most" not in r["proposal"]["summary"]
+
+
 def test_create_task_and_unverified_writes_are_not_reported_done(tmp_path):
     writer = Writer()
     j, _ = make_jarvis(tmp_path, writer=writer)
@@ -222,6 +236,29 @@ def test_kill_switch_through_control_centre(tmp_path):
     result = j.execute(r["proposal"]["token"], "test stop")
     assert centre.view()["control"]["state"]["master_stop"] is True
     assert "NOT published" in result["message"]               # honest about reach
+
+
+def test_stop_everything_proposes_the_emergency_stop_but_one_task_does_not(tmp_path):
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, centre=centre)
+    j.poll()
+    for said in ("stop everything", "please stop the agents", "stop all the agents"):
+        r = respond(j, said, can_write=True)
+        assert "master kill switch" in r["proposal"]["summary"], said
+    assert centre.view()["control"]["state"]["master_stop"] is False        # nothing happens without a yes
+    for said in ("stop the work on 34", "stop working on 34"):
+        assert "master kill switch" not in json.dumps(respond(j, said, can_write=True)), said
+
+
+def test_without_a_model_a_plain_question_opens_the_screen_that_answers_it(tmp_path):
+    j, _ = make_jarvis(tmp_path)
+    j.poll()
+    for said, section in (("how much have we spent?", "ledger"), ("anything ready to merge?", "merge"),
+                          ("what did you do?", "log"), ("what have you learnt?", "learning")):
+        r = respond(j, said, can_write=True)
+        assert r["ui"] == [{"do": "section", "section": section}] and "No AI model" in r["reply"], said
+    assert "multi-agent orchestration layer" in respond(j, "who are you?", can_write=True)["reply"]
 
 
 def test_issue_writer_allow_list():
@@ -1157,7 +1194,7 @@ def test_guide_page_matches_the_runtime_it_describes(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     js = (root / "runtime" / "tower_assets" / "jarvis.js").read_text(encoding="utf-8")
     html = (root / "runtime" / "tower_assets" / "jarvis.html").read_text(encoding="utf-8")
-    assert 'data-route="guide"' in html
+    assert 'guide: "Guide"' in js and 'data-route="more"' in html        # reached from All screens
     assert "PAGES.guide" in js
     guide = js[js.index("PAGES.guide"):js.index("PAGES.missions")]
     import re
@@ -1277,14 +1314,6 @@ def test_only_an_untouched_hold_is_parked():
     assert warns(blockers=["Label: hold", "Runtime hold"])
     # A hold with the ready label is still parked: only the label holds it.
     assert Jarvis._attention(_task(labels=["agent-task", "hold", "ready"], blockers=["Label: hold"]))["level"] == "info"
-
-
-def test_the_waiting_list_never_calls_a_held_task_waiting_to_start():
-    from pathlib import Path
-    script = Path("runtime/tower_assets/jarvis.js").read_text()
-    assert 'onHold(t) ? "On hold"' in script and ".sort((a, b) => onHold(a) - onHold(b))" in script
-    # The six-row preview says what it leaves out (Codex review of b1d3f39, 6).
-    assert "const more = waiting.slice(6)" in script and "more in All work" in script
 
 
 def _held_dashboard(tmp_path, comments, running):

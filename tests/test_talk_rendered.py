@@ -37,7 +37,7 @@ def page(dashboard):  # noqa: F811
         context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
         context.add_init_script(START)
         page = context.new_page()
-        page.confirmed = []
+        page.confirmed, page.base = [], base
 
         def state(route):
             answer = route.fetch()
@@ -114,7 +114,7 @@ def test_a_late_answer_neither_replaces_a_newer_one_nor_acts(page):
 
 
 def test_a_double_tap_opens_one_microphone_and_leaving_closes_it(page):
-    page.evaluate("() => { document.getElementById('orb-btn').click(); setTimeout(() => document.getElementById('orb-btn').click(), 120); }")
+    page.evaluate("() => { document.getElementById('mic').click(); setTimeout(() => document.getElementById('mic').click(), 120); }")
     page.wait_for_timeout(1500)
     assert page.evaluate("() => window.opened.length") == 1 == page.evaluate(OPEN)
     page.evaluate("() => window.dispatchEvent(new PageTransitionEvent('pagehide'))")
@@ -123,6 +123,34 @@ def test_a_double_tap_opens_one_microphone_and_leaving_closes_it(page):
 
 
 def test_leaving_while_the_microphone_is_opening_leaves_none_open(page):
-    page.evaluate("() => { document.getElementById('orb-btn').click(); setTimeout(() => window.dispatchEvent(new PageTransitionEvent('pagehide')), 120); }")
+    page.evaluate("() => { document.getElementById('mic').click(); setTimeout(() => window.dispatchEvent(new PageTransitionEvent('pagehide')), 120); }")
     page.wait_for_timeout(1500)
     assert page.evaluate(OPEN) == 0
+
+
+@pytest.mark.parametrize("route, words", [
+    ("replay", "Claude started build #34"), ("ledger", "no change merged in 7 days"), ("tasks", "$0.00")])
+def test_a_screen_opened_by_its_own_address_fills_in_once_the_data_arrives(page, route, words):
+    page.goto("about:blank")
+    page.goto(page.base + "/#/" + route)
+    page.wait_for_function("(w) => document.getElementById('view').innerText.includes(w)", arg=words, timeout=9000)
+    assert "Nothing recorded yet" not in page.inner_text("#view")
+
+
+def test_plain_orders_work_without_a_model(page):
+    page.unroute("**/api/jarvis/state*")
+    for said, seen in (("bye", "Bye for now"), ("use Claude", "No AI model is connected"), ("show me task 34", "Here's task 34")):
+        type_in(page, said)
+        page.wait_for_function("(w) => document.getElementById('it').textContent.includes(w)", arg=seen, timeout=5000)
+    assert "#/tasks/34" in page.url
+    type_in(page, "take the tour")
+    page.wait_for_selector(".tour-card")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_a_long_title_wraps_instead_of_running_under_close(page, width):
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(page.base + "/#/tasks")
+    page.wait_for_selector("#win:not([hidden])")
+    page.evaluate("() => { document.getElementById('page-title').textContent = 'QA run ' + 'LongRunIdentifier_'.repeat(4); }")
+    assert page.evaluate("() => { const t = document.getElementById('page-title'); return t.scrollWidth <= t.clientWidth + 1; }")

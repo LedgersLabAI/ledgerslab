@@ -635,3 +635,16 @@ def test_notes_are_kept_ninety_days_and_never_break_an_answer(tmp_path, monkeypa
     assert [r[0] for r in j.events.db.execute("SELECT name FROM jarvis_abilities")] == ["new-thing"]
     monkeypatch.setattr(j.events, "note_ability", lambda *a: 1 / 0)
     assert respond(j, "play a song")["reply"] == "No."
+
+
+@pytest.mark.parametrize("name", ["Vidya", "Chutia", "विद्या", "محمد", "O'Brien", "Anne-Marie", "Nguyễn Văn"])
+def test_any_name_can_be_used_and_corrected(name):
+    from runtime.jarvis_brain import changes
+    assert changes([{"act": "name", "to": name}, {"act": "sound", "to": "Vid-yah"}]) == [
+        {"do": "name", "to": name}, {"do": "sound", "to": "Vid-yah"}]
+
+
+@pytest.mark.parametrize("name", ["<b>", "a" * 31, "", "7up", "Al; drop", "-Al"])
+def test_what_is_not_a_name_is_refused(name):
+    from runtime.jarvis_brain import changes
+    assert changes([{"act": "name", "to": name}, {"act": "sound", "to": name}]) == []
