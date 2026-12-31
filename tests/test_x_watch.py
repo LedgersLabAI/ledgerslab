@@ -1,0 +1,333 @@
+"""The X agent: made-up posts about made-up companies. No network, no model."""
+import ast
+import json
+import pathlib
+
+import pytest
+
+from specialists.core.cases import Cases
+from specialists.core.exam import Question, sit
+from specialists.x_watch import __main__ as demo, report
+from specialists.x_watch.reader import NEGATIVE as NEG, POSITIVE as POS, UNCLEAR as UNC, Reading, read
+from specialists.x_watch.report import alerts, records, rising, summarise, voices, watch
+from specialists.x_watch.store import CONFIRM, DAY, HOUR, KEEP, Post, Store, Topic
+
+NOW = 20_000 * DAY
+COMET = Topic("Lucky Comet", ("Lucky Comet", "@luckycomet"))
+
+
+class Clock:
+    def __init__(self):
+        self.now = NOW
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(clock):
+    return Store("operator-a", [COMET], clock=clock)
+
+
+def post(n, text="Lucky Comet is great", ago=HOUR, lang="en", **more):
+    return Post(str(n), text, lang, NOW - ago, more.pop("author", f"author{n}"), **more)
+
+
+# name, post, language, the right mood, and the problem that must be found
+MOODS = [
+    ("late payout", "my Lucky Comet withdrawal has been pending for 6 days", "en", NEG, "payouts"),
+    ("sarcasm", "Great, day 9 of waiting for my withdrawal. Love it.", "en", NEG, "payouts"),
+    ("mocking", "best casino ever 🙄", "en", NEG, None),
+    ("slang against", "Lucky Comet is cooked, total rug pull", "en", NEG, None),
+    ("rigged", "their games are rigged", "en", NEG, "fairness"),
+    ("locked out", "they locked my account after a win", "en", NEG, "accounts"),
+    ("hack", "Lucky Comet got hacked, wallets drained", "en", NEG, "hack"),
+    ("wrong result", "they settled my bet wrong again", "en", NEG, "settlement"),
+    ("not good", "honestly not good", "en", NEG, None),
+    ("spanish", "mi retiro sigue pendiente, son unos ladrones", "es", NEG, "payouts"),
+    ("portuguese", "meu saque está travado há 3 dias", "pt", NEG, "payouts"),
+    ("german", "Auszahlung seit Tagen blockiert, Abzocke", "de", NEG, "payouts"),
+    ("turkish", "param gelmedi, dolandırıcı bunlar", "tr", NEG, "payouts"),
+    ("curly apostrophe", "I can’t withdraw anything", "en", NEG, "payouts"),
+]
+ORDINARY = [
+    ("praise", "love this site, instant payouts", "en", POS),
+    ("slang for", "W site, lfg 🚀", "en", POS),
+    ("spanish praise", "excelente, muy rápido", "es", POS),
+    ("a denial", "Lucky Comet is not a scam", "en", POS),
+    ("plain news", "Lucky Comet opens an office in the north", "en", UNC),
+    ("the word withdrawal", "how do I make a withdrawal", "en", UNC),
+    ("only asking", "is Lucky Comet a scam?", "en", UNC),
+    ("asking about a hack", "was Lucky Comet hacked?", "en", UNC),
+    ("fixed", "withdrawal was stuck but support sorted it", "en", UNC),
+    ("both", "great odds but terrible app", "en", UNC),
+    ("a language it can't read", "ラッキー", "ja", UNC),
+]
+
+
+def test_exam_on_moods():
+    questions = [Question(n, (t, lang, p), True, True, critical=p == "hack") for n, t, lang, _, p in MOODS]
+    questions += [Question(n, (t, lang, mood), True, False) for n, t, lang, mood in ORDINARY]
+
+    def agent(facts):
+        text, lang, want = facts
+        r = read(text, lang)
+        if want in (POS, UNC):
+            return r.mood == want
+        return r.mood == NEG and (want is None or want in r.problems)
+    score = sit(agent, questions)
+    assert not score.missed and not score.false_alarms
+
+
+# Written after the rules were finished, and never used to improve them. docs/x-watch.md quotes the score.
+UNSEEN = [
+    (NEG, "where is my cashout, been a week", "en"),
+    (NEG, "Lucky Comet took my deposit and vanished", "en"),
+    (POS, "withdrew 500 and it hit my wallet before I closed the tab", "en"),
+    (NEG, "so apparently winning gets you banned here", "en"),
+    (POS, "customer service was lovely and helped me straight away", "en"),
+    (NEG, "wow what a surprise, the bonus disappeared", "en"),
+    (NEG, "the slots never pay, total con", "en"),
+    (UNC, "Lucky Comet hires a new chief executive", "en"),
+    (NEG, "this place is a mess", "en"),
+    (POS, "honestly impressed with the odds", "en"),
+    (NEG, "why does verification take forever", "en"),
+    (UNC, "who won the poker final?", "en"),
+    (NEG, "funds frozen again, no explanation", "en"),
+    (POS, "been playing here two years, zero complaints", "en"),
+    (NEG, "absolute clown show of a company", "en"),
+    (NEG, "llevo un mes esperando mi dinero", "es"),
+    (POS, "la mejor app que he usado", "es"),
+    (NEG, "não recebi meu dinheiro", "pt"),
+    (POS, "recebi tudo em 5 minutos, top", "pt"),
+    (NEG, "Finger weg von diesem Laden", "de"),
+    (POS, "Auszahlung war sofort da", "de"),
+    (NEG, "paramı vermediler", "tr"),
+    (UNC, "odds comparison thread for tonight", "en"),
+    (NEG, "the site is down again during the match", "en"),
+    (NEG, "I was scammed by this casino", "en"),
+    (POS, "love it, best odds around", "en"),
+    (NEG, "they refuse to pay out my win", "en"),
+    (NEG, "not worth your time", "en"),
+    (NEG, "rigged from top to bottom", "en"),
+    (POS, "payout landed instantly, great stuff", "en"),
+]
+
+
+def test_on_unseen_posts_the_rules_say_unclear_and_do_not_guess():
+    got = [(want, read(text, lang).mood) for want, text, lang in UNSEEN]
+    assert sum(mood not in (want, UNC) for want, mood in got) == 0
+    assert sum(mood == want for want, mood in got) == 11
+
+
+def test_the_reader_can_be_replaced(clock):
+    store = Store("operator-a", [COMET], clock=clock, reader=lambda text, lang: Reading(NEG, True, ("payouts",)))
+    store.add([post(n) for n in range(5)])
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).problems == (("payouts", 5),)
+
+
+def test_sarcasm_counts_as_unsure_and_paid_posts_are_marked():
+    assert not read("Great, day 9 of waiting for my withdrawal", "en").sure
+    assert read("join with my code LUCK #ad", "en").paid
+    assert not read("nothing to add", "en").paid
+
+
+def test_topics_match_whole_names_and_can_need_context():
+    river = Topic("River", ("River",), needs=("casino", "bets"), without=("fishing",))
+    assert river.matches("river casino is fun")
+    assert not river.matches("walked by the river") and not river.matches("river casino fishing trip")
+    assert not river.matches("riverside casino")
+    assert COMET.matches("hello @luckycomet!") and not COMET.matches("@luckycometfan")
+    for bad in (("",), (), ("x", " ")):
+        with pytest.raises(ValueError):
+            Topic("t", bad)
+
+
+def test_no_text_handle_wallet_or_author_is_stored(tmp_path, clock):
+    path = tmp_path / "x.db"
+    store = Store("operator-a", [COMET], str(path), clock=clock)
+    store.add([post(1, "Lucky Comet owes @janedoe99 at jane@example.com, pay 0x52908400098527886E0F7030069857D2E4169EE7",
+                    author="author-secret")])
+    assert len(store.seen("Lucky Comet", NOW - DAY, NOW)) == 1
+    raw = path.read_bytes().lower()
+    for secret in (b"janedoe", b"jane@", b"example.com", b"0x5290", b"author-secret", b"lucky comet owes"):
+        assert secret not in raw
+
+
+def test_deleted_edited_unconfirmed_and_old_posts_go(store, clock):
+    def left():
+        return store.to_confirm()
+    store.add([post(1), post(2), post(3)])
+    store.forget(["1"])
+    assert left() == ["2", "3"]
+    store.add([post(2, "about something else now")])
+    assert left() == ["3"]
+    clock.now += CONFIRM - 1
+    store.confirm(["3"])
+    clock.now += CONFIRM - 1
+    assert left() == ["3"]
+    clock.now += 1
+    store.confirm(["3"])        # too late: it has run out
+    assert left() == []
+    store.add([post(4, ago=-(clock.now - NOW))])
+    for _ in range(KEEP // HOUR):
+        clock.now += HOUR
+        store.confirm(["4"])
+    assert left() == []         # confirmed every hour, and still gone after a week
+    assert store.add([post(5, ago=0), post(6, ago=-10 * DAY)]) == 0
+
+
+def test_another_customer_cannot_open_the_store(tmp_path):
+    path = str(tmp_path / "x.db")
+    Store("operator-a", [COMET], path)
+    with pytest.raises(PermissionError):
+        Store("operator-b", [COMET], path)
+
+
+def test_copies_adverts_and_repeat_posters_do_not_sway_the_mood(store):
+    same = "Lucky Comet is a scam and everyone should leave today"
+    store.add([post(n, same) for n in range(50)]
+              + [post(100 + n, "Lucky Comet is awful", author="one-angry-person") for n in range(20)]
+              + [post(200 + n, f"love Lucky Comet, use my code A{n} #ad") for n in range(9)]
+              + [post(300, "Lucky Comet is great", promoted=True)]
+              + [post(400 + n) for n in range(18)])
+    s = summarise(store, "Lucky Comet", NOW - DAY, NOW)
+    assert (s.read, s.people, s.copied, s.paid) == (98, 20, 50, 10)
+    assert s.negative.value == pytest.approx(2 / 20)
+
+
+def test_unknown_is_never_zero_and_small_numbers_are_not_reported(store):
+    s = summarise(store, "Lucky Comet", NOW - DAY, NOW)
+    assert s.mentions is None and s.negative is None and s.confidence == "not enough"
+    assert "unknown" in report.text([s], None)
+    assert [r["value"] for r in records(s)] == [None, None, None]
+    store.add([post(n, "Lucky Comet games are rigged") for n in range(4)])
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).problems == ()
+    store.set_counts("Lucky Comet", {NOW - DAY + h * HOUR: 0 for h in range(24)})
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).mentions == 0
+
+
+def test_confidence_is_capped_until_real_posts_have_been_checked(store, monkeypatch):
+    store.add([post(n) for n in range(150)])
+    s = summarise(store, "Lucky Comet", NOW - DAY, NOW)
+    assert s.confidence == "medium" and s.positive.low < 1.0 == s.positive.value
+    monkeypatch.setattr(report, "CHECKED_ON_REAL_POSTS", True)
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).confidence == "high"
+
+
+def test_a_campaign_says_who_claims_it(store):
+    store.add([post(1, "free spins for everyone at Lucky Comet", official="Lucky Comet")]
+              + [post(10 + n, f"Lucky Comet is launching a poker room {'!' * n}") for n in range(2)])
+    assert summarise(store, "Lucky Comet", NOW - DAY, NOW).activity == (("campaign", "the company's own account"),)
+
+
+def hours(level=30, days=7):
+    return {NOW - h * HOUR: level + h % 3 for h in range(1, days * 24 + 3)}
+
+
+def test_a_spike_needs_history_size_and_a_real_jump(store):
+    def kinds(last, days=7, level=30):
+        s = Store("operator-a", [COMET], clock=lambda: NOW)
+        s.set_counts("Lucky Comet", {**hours(level, days), NOW - HOUR: last})
+        return [a.kind for a in alerts(s)]
+    assert kinds(200) == ["mentions"]
+    assert kinds(60) == []              # busy, but not three times the usual
+    assert kinds(15, level=1) == []     # a big jump, but tiny
+    assert kinds(200, days=1) == []     # not enough history to tell
+    assert alerts(store) == []          # no counts at all
+
+
+def test_problem_alerts(store):
+    store.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(4)])
+    assert alerts(store) == []
+    store.add([post(9, "my Lucky Comet payout is still pending")])
+    [alert] = alerts(store)
+    assert (alert.kind, alert.size) == ("payouts", 5) and "isn't confirmed" in alert.text
+
+
+def test_a_usual_level_of_complaints_is_not_an_alert_but_a_hack_always_is(store):
+    words = {"payouts": "my Lucky Comet withdrawal is pending", "hack": "Lucky Comet got hacked"}
+    for k, (kind, said) in enumerate(words.items()):
+        store.add([post(f"{kind}{n}", said, ago=(10 if n < 30 else 1) * HOUR) for n in range(36)])
+    assert [a.kind for a in alerts(store)] == ["hack"]
+
+
+def test_a_flood_of_copies_is_flagged_as_copies_and_not_as_a_hack(store):
+    store.add([post(n, "warning Lucky Comet got hacked take your money out") for n in range(40)])
+    [alert] = alerts(store)
+    assert (alert.kind, alert.size) == ("copied", 40) and "about a hack" in alert.text
+
+
+def test_watch_does_not_repeat_and_retries_a_failed_send(store, clock):
+    cases, sent = Cases("operator-a", clock=clock), []
+    store.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(6)])
+
+    def broken(_):
+        raise OSError("no connection")
+    with pytest.raises(OSError):
+        watch(store, cases, broken)
+    assert cases.subjects() == []
+    assert (watch(store, cases, sent.append), watch(store, cases, sent.append), len(sent)) == (1, 0, 1)
+    store.add([post(50 + n, f"Lucky Comet payout stuck for {n} days") for n in range(6)])
+    assert watch(store, cases, sent.append) == 1    # it has doubled
+    noted = json.dumps(cases.history("x:Lucky Comet"))
+    assert "stuck" not in noted and "author" not in noted and "post" not in noted.lower()
+
+
+def test_rising_words(clock):
+    store = Store("operator-a", [COMET], clock=clock)
+    for day in range(4):
+        clock.now = NOW + (day + 1) * DAY
+        said = ["Lucky Comet jackpot talk"] * 10 + (["Lucky Comet and what the #newlicence rules will mean for all of us"] * 12 if day == 3 else [])
+        store.add([Post(f"{day}-{n}", f"{t} {'!' * n}", "en", clock.now - HOUR, f"p{day}-{n}")
+                   for n, t in enumerate(said)])
+        got = rising(store, clock.now - DAY)
+        # The same words from many accounts are copies, so nothing is common yet.
+        assert got is None if day < 3 else got == []
+    clock.now += DAY
+    tails = "alpha bravo charlie delta echoes foxtrot golfing hotels indigo juliet".split()
+    store.add([Post(f"z{n}", f"Lucky Comet jackpot #newlicence {t}", "en", clock.now - HOUR, f"z{n}")
+               for n, t in enumerate(tails)])
+    assert [w for w, _ in rising(store, clock.now - DAY)] == ["#newlicence"]     # "jackpot" is common every day
+    with pytest.raises(ValueError):
+        rising(store, clock.now)    # that day hasn't ended
+
+
+def test_records_have_the_shared_fields_and_only_totals(store):
+    store.set_counts("Lucky Comet", hours())
+    store.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(6)])
+    rows = records(summarise(store, "Lucky Comet", NOW - DAY, NOW))
+    assert {tuple(r) for r in rows} == {("company", "source", "measure", "value", "low", "high",
+                                         "confidence", "from", "to", "note")}
+    assert [r["measure"] for r in rows] == ["mentions", "negative_share", "positive_share", "complaints_payouts"]
+    assert rows[1]["value"] == "1.000" and rows[-1]["value"] == "6"
+
+
+def test_voices_keeps_a_persons_latest_view(store):
+    store.add([post(1, "Lucky Comet is awful", ago=5 * HOUR, author="a"), post(2, ago=HOUR, author="a")])
+    [one] = voices(store.seen("Lucky Comet", NOW - DAY, NOW)).people
+    assert one.reading.mood == POS
+
+
+def test_it_can_only_read():
+    """No module here can reach a network, start a program or call a model."""
+    allowed = {"__future__", "collections", "dataclasses", "datetime", "hashlib", "hmac", "json", "math", "random",
+               "re", "secrets", "sqlite3", "statistics", "time", "unicodedata", "core", "reader", "report", "store"}
+    for file in pathlib.Path(report.__file__).parent.glob("*.py"):
+        for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+            assert {n.split(".")[0] for n in names} <= allowed, file.name
+
+
+def test_the_example_tells_the_planted_story(capsys):
+    demo.main()
+    said = capsys.readouterr().out
+    assert "Lucky Comet: " in said and "payout trouble" in said and "posts in one hour" in said
+    assert "Harbour Bets: 14 accounts posted copied text" in said
+    assert "New launch, according to the company's own account" in said
