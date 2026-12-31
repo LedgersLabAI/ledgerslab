@@ -186,7 +186,8 @@ class Memory:
 
 def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, qa_fixes=False):
     # The tests above pin the earlier flow (a different vendor fixes, a third signs
-    # off); tests/test_qa_reviewer_fixes.py pins AJ's 25 Dec flow, the default.
+    # off); tests/test_qa_reviewer_fixes.py pins the default: a
+    # vendor that neither wrote nor judged the change fixes it (AJ, 31 Dec 2026).
     made = {"ws": []}
 
     def make_ws(branch):
