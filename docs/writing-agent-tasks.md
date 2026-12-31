@@ -69,6 +69,11 @@ of fields? If a protected file must change, a human changes it first, or the
 issue says so and a person builds it. "All existing tests pass" is an
 impossible criterion if the right change breaks a test the agent cannot edit.
 
+The scout reads each issue before the first build, at no cost, and pauses one
+that asks to change a protected file. It also pauses one that says its own work
+is protected or held, for example "No dispatch from this issue while held". Take
+that wording out once the task is ready for the agents.
+
 ## Keep it small
 
 Each stage is one agent loop with a limited number of steps (`--max-steps` in

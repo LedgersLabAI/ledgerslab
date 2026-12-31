@@ -186,6 +186,10 @@ jobs:
       - name: Advance the task
         env:
           ISSUE: ${{ matrix.issue }}
+          LEDGERSLAB_AGENTS_PROVIDER: ${{ vars.LEDGERSLAB_AGENTS_PROVIDER }}
+          LEDGERSLAB_AGENTS_LAYER_MODELS: ${{ vars.LEDGERSLAB_AGENTS_LAYER_MODELS }}
+          AJ_LLM_LAYER_URL: ${{ vars.AJ_LLM_LAYER_URL }}
+          AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}
           LEDGERSLAB_WORKFORCE_MODELS: ${{ vars.LEDGERSLAB_WORKFORCE_MODELS }}
           LEDGERSLAB: ${{ vars.LEDGERSLAB }}
           LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
@@ -289,6 +293,7 @@ jobs:
           # AJ's own LLM Layer instead of OpenRouter, and his other repositories (docs/qa.md).
           LEDGERSLAB_QA_PROVIDER: ${{ vars.LEDGERSLAB_QA_PROVIDER }}
           LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
+          LEDGERSLAB_QA_LAYER_MODELS: ${{ vars.LEDGERSLAB_QA_LAYER_MODELS }}
           LEDGERSLAB_QA_TIER: ${{ vars.LEDGERSLAB_QA_TIER }}
           LEDGERSLAB_QA_REPOS: ${{ vars.LEDGERSLAB_QA_REPOS }}
           LEDGERSLAB_QA_FIXES: ${{ vars.LEDGERSLAB_QA_FIXES }}

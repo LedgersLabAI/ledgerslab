@@ -55,7 +55,10 @@ See [Writing agent tasks](writing-agent-tasks.md) for how to write one the agent
    runs and nothing is requeued. Every skipped issue and its reason is listed
    in the run summary.
 
-A failed stage is retried, up to three attempts, with the same model.
+A failed stage is retried, up to three attempts, with the same model. Two cases
+move to another vendor sooner: a builder that gives up, and a model that stops
+sending usable replies (see "Builder failover" and "A model that sends nothing
+usable" below).
 
 ## When a provider fails
 
@@ -178,6 +181,21 @@ it, off the figure here before every call, and the key's own limit stays the har
 ceiling across every run. Keep that limit at or below the figure: if it is higher,
 preflight shows a warning and work goes on (AJ, 30 December 2026).
 Unknown keys or malformed values stop all work rather than being ignored.
+
+### Agents on the AJ LLM Layer (AJ, 31 Dec 2026)
+
+Ledger's Lab's own agents can get every model from [AJ's LLM Layer](https://github.com/AJ78607860/AJ-LLM-Layer): the builders, reviewers, red team and verifier, big teams, and self-improvement. Code: [`runtime/agent_layer.py`](../runtime/agent_layer.py). It's off until both of these are set:
+
+- `LEDGERSLAB_AGENTS_PROVIDER=ajllm`
+- `LEDGERSLAB_AGENTS_LAYER_MODELS`: three to eight models from different companies, such as `openai/gpt-6.2-sol,x-ai/grok-4.7,deepseek/deepseek-v4-pro,z-ai/glm-5.4`. Big teams need four. It replaces `LEDGERSLAB_WORKFORCE_MODELS` while the Layer is up.
+
+It also needs `AJ_LLM_LAYER_URL` and `AJ_LLM_LAYER_KEY`. How it works:
+
+- **Money.** The Layer counts one week for this app over every run, and refuses a call that could pass its limit. The agents read what's left before they claim work. `agents_weekly_usd` is then what the OpenRouter backup may spend, so the Layer's limit may be at most `weekly_usd` less `agents_weekly_usd`. With $300 and $50, that's $250. Anything higher stops the agents, and so does a Layer with no limit.
+- **Shared with QA.** QA on the Layer uses the same app limit.
+- **The backup.** If the Layer doesn't answer, that run uses the OpenRouter models as before. The run carries a warning, and the task gets one comment a day saying so. A reached limit, a refused key or a missing model never brings in the backup.
+- **Who sells a model, prices and refusals** work as for QA: see [Exact models](quadrahelm-qa.md#aj-llm-layer-and-other-repositories-aj-23-dec-2026).
+- **Encoded.** Requests are base64-encoded, because the firewall in front of the Layer refuses some code. AJ allowed this for Ledger's Lab's own code only, so missions on other public repositories stay on OpenRouter. Private ones use the Layer as before, not encoded.
 
 ## Competing implementations
 
@@ -331,14 +349,16 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
-  still be unspent and spendable this week. Before any signed build, the new
-  builder starts from the same empty head. After one (a revision round), it
-  starts afresh from `staging`, as a recruit does, so the stuck builder never
-  reviews its own commits. Either way it is told the signed reasons the earlier
-  builders failed, and no vendor whose signed build is in the head may review
-  it.
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
+  pauses for a person as `impossible` instead of paying a third. Before a
+  failover, 30% of the task budget must still be unspent and spendable this
+  week. Before any signed build, the new builder starts from the same empty
+  head. After one (a revision round), it starts afresh from `staging`, as a
+  recruit does, so the stuck builder never reviews its own commits. Either way
+  it is told the signed reasons the earlier builders failed, and no vendor
+  whose signed build is in the head may review it.
 - **Retired PRs.** When a recruited builder starts afresh, the branch is reset
   to `staging` and GitHub closes the old PR. That PR is retired, not a
   maintainer's decision: it no longer blocks the task, and the recruit opens a

@@ -317,7 +317,10 @@ def test_the_check_can_be_started_by_hand_without_starting_anything_else():
     qa = (folder / "ledgerslab.yml").read_text().split("\n  qa:\n", 1)[1].split("\n  qa-pending:\n", 1)[0]
     paid = {k: v for k, v in _env(qa).items()
             if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS")}
-    assert _env(code) == paid and len(paid) > 20
+    # And the two that send the agents through the AJ LLM Layer, as the agents' own job has them.
+    work = _env((folder / "ledgerslab.yml").read_text().split("\n  work:\n", 1)[1].split("\n  qa:\n", 1)[0])
+    agents = {k: work[k] for k in ("LEDGERSLAB_AGENTS_PROVIDER", "LEDGERSLAB_AGENTS_LAYER_MODELS")}
+    assert _env(code) == {**paid, **agents} and len(paid) > 20
 
 
 def test_the_layer_model_is_checked_for_other_repositories_too(control_issue):

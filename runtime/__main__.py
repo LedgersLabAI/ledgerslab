@@ -333,7 +333,7 @@ def cmd_dispatch(args) -> int:
     from .live_pilot import STAGING, advance_pilot, ensure_staging
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .budget import WEEK_SECONDS
-    from .pilot_spend import pilot_providers, weekly_aggregate
+    from .agent_layer import agent_providers, agent_team, tell, week_used
     from .projects import dispatch_project
 
     if _env_stop():
@@ -433,7 +433,7 @@ def cmd_dispatch(args) -> int:
             if open_flag(gh, "team:stop"):
                 raise AppAuthError("pilot task stopped, held or lease expired")
             store = Store()
-            checked = pilot_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
+            checked = agent_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
                                       workforce=autonomous and project.base_branch == STAGING)
             weekly_remaining_usd = round(checked[0].verify_cap(), 4)
             _emit({"verified_repository_gates": True, "verified_pilot_installation": True,
@@ -454,12 +454,16 @@ def cmd_dispatch(args) -> int:
         loaded, billing = [], {}
 
         def weekly_usage():
-            return round(float(weekly_aggregate(loaded[0].metadata("/api/v1/key"))), 6)
+            return round(week_used(loaded[0]), 6)
 
         def load_providers(*, workforce):
             if budget.spent(since=store.clock() - WEEK_SECONDS) >= policy.weekly_cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = pilot_providers(os.environ, budget, workforce=workforce)
+            team = agent_team(os.environ, budget, workforce=workforce)
+            loaded[:] = team.providers
+            if team.notice:
+                billing["backup"] = team.notice
+                tell(gh, args.issue, team.notice, login)
             billing["provider_weekly_usage_before_usd"] = weekly_usage()
             return loaded
 
@@ -551,11 +555,18 @@ def pause_advice(report: dict) -> str:
                 "start afresh, or narrow the issue.")
     if kind == "scout":
         return ("The scout read this task before any spend and found it asks for changes to "
-                "files the agents may not edit. Make that change in a human-reviewed PR or "
+                "files the agents may not edit, or says its own work is protected or held. "
+                "Make that change in a human-reviewed PR or "
                 "reword the issue (editing it restarts the task), or add the `scout:skip` "
                 "label if the scout misread it, then remove `needs-human`. Removing "
                 "`needs-human` alone pauses it again. `scout:skip` skips only this free "
                 "check: the agents still cannot edit protected files.")
+    if kind == "impossible" and "gave up" in str(report.get("error") or ""):
+        return ("Builders from two vendors read the task and gave up, so no further vendor was "
+                "paid to try. It may need a file the agents may not edit, or be unclear. A "
+                "maintainer can reword or narrow the issue (editing it restarts the task), or "
+                "build it in a human-reviewed PR. Removing `needs-human` alone hands it to one "
+                "more vendor, if one is left.")
     if kind == "impossible":
         return ("A test the agents may not edit kept failing for builders from two vendors, "
                 "so the task cannot be finished as written and no further vendor was tried. "
@@ -1239,16 +1250,21 @@ def cmd_qa(args) -> int:
         if args.state == ":memory:":
             raise ValueError("paid QA requires a filesystem ledger")
         budget = qa_budget(args.state, policy)
-        providers = qa_providers(os.environ, budget)
+        env, notice = dict(os.environ), []
+        providers = qa_providers(env, budget, notice=notice)
+        if notice:
+            # The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter.
+            env["LEDGERSLAB_QA_PROVIDER"] = "openrouter"
+            print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
         from . import qa_repos as _qr
-        if _qr.provider_mode(os.environ) == "ajllm":
+        if _qr.provider_mode(env) == "ajllm":
             # The durable weekly ledger, not this runner's fresh qa.db (QA on #247, R3-F1),
             # and every configured repository's week, before any paid call, whatever
             # this run reviews: the accounting scope is not the review scope (R4-F1).
-            qa_carry(os.environ, budget, gh, login, secret)
-            qa_repos.carry_others(os.environ, budget, secret)
+            qa_carry(env, budget, gh, login, secret)
+            qa_repos.carry_others(env, budget, secret)
         else:
-            qa_layer_week_fits(os.environ, budget, gh, login, secret)
+            qa_layer_week_fits(env, budget, gh, login, secret)
 
         def make_ws(branch):
             from .workspace import Workspace
@@ -1281,6 +1297,7 @@ def cmd_qa(args) -> int:
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
                          team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
                          chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
+                         notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1289,7 +1306,7 @@ def cmd_qa(args) -> int:
             # AJ's other repositories, through the AJ LLM Layer only: review and comment,
             # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
             others = sweep_others(
-                os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
+                env, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
                 stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
                 redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
                 max_steps=args.max_steps, ends=ends)
@@ -1473,9 +1490,15 @@ def layer_week_start(reset, now: float) -> float | None:
     return monday.timestamp()
 
 
-def qa_providers(env, budget, transport=None):
-    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer."""
-    from . import qa_repos
+def qa_providers(env, budget, transport=None, notice: list | None = None):
+    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer.
+    ``notice`` gets one line when the Layer was down and its backup is used."""
+    from . import qa_layer, qa_repos
+    if qa_layer.uses_exact_models(env):
+        team = qa_layer.team_or_backup(env, budget, transport)
+        if team.notice and notice is not None:
+            notice.append(team.notice)
+        return team.providers
     if qa_repos.provider_mode(env) == "ajllm":
         return qa_repos.layer_providers(env, budget, "non_personal", transport=transport)
     from .pilot_spend import pilot_providers
@@ -1693,7 +1716,7 @@ def cmd_rsi(args) -> int:
 
     from . import bench, rsi
     from .autonomous import SettingsError, apply, settings
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         bench.verify_freeze()          # held-out tasks, and the commits their pins name
@@ -1711,7 +1734,7 @@ def cmd_rsi(args) -> int:
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
         if not budget.enabled:
             raise ValueError("paid calls disabled")
-        card = rsi.evaluate(plan, pilot_providers(os.environ, budget), budget, secret,
+        card = rsi.evaluate(plan, agent_providers(os.environ, budget), budget, secret,
                             evaluator=args.evaluator, test_image=image)
     except rsi.Refused as exc:
         _emit({"refused": exc.reason, "rule": exc.rule})
@@ -1738,7 +1761,7 @@ def cmd_rsi_cycle(args) -> int:
     from .autonomous import SettingsError, apply, settings
     from .caliber import open_flag
     from .elastic_run import ElasticRefused
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
@@ -1757,7 +1780,7 @@ def cmd_rsi_cycle(args) -> int:
         client = improve.Client(connect)
         client()
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
-        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+        out = improve.cycle(client, *login, args.issue, agent_providers(os.environ, budget), budget,
                             push=improve.push_branch(),
                             stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
                             test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
