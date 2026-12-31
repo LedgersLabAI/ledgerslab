@@ -1,6 +1,11 @@
 /* The talking intro (stage.js). It is always dark, whatever the page's theme. */
 .stage { position: fixed; inset: 0; z-index: 200; overflow: hidden; color: #EAF4FF; font-family: "Space Grotesk", Inter, sans-serif;
-  background: radial-gradient(120% 90% at 50% 40%, #060D22 0%, #03060F 70%); }
+  }
+.stage::before { content: ""; position: absolute; inset: 0; z-index: 0; background: radial-gradient(120% 90% at 50% 40%, #060D22 0%, #03060F 70%); transition: opacity 1.3s ease-in-out; }
+/* Settling into the page: the dark lifts while the globe and the panels travel to their places. */
+.stage.leaving { pointer-events: none; }
+.stage.leaving::before { opacity: 0; }
+.stage.leaving .stage-foot, .stage.leaving .stage-skip { opacity: 0; transition: opacity .3s; }
 .stage-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
 .stage-panel { position: absolute; left: 50%; top: 50%; width: 380px; opacity: 0; will-change: transform, opacity; font-family: Inter, sans-serif; }
 .stage-panel > * { margin: 0; background: #0D1232EE; -webkit-backdrop-filter: none; backdrop-filter: none; border: 1.5px solid #3E9BFF99; box-shadow: 0 0 22px #1C7DFF55; }
@@ -28,7 +33,8 @@
 .stage-talk { min-height: 44px; padding: 10px 24px; font-size: 16px; }
 .stage-mic, .stage-skip { min-height: 44px; }
 .stage-skip { position: absolute; z-index: 62; right: 16px; top: max(16px, env(safe-area-inset-top)); }
-@media (max-aspect-ratio: 85/100) { .stage-title { bottom: 33vh; } }
+@media (max-aspect-ratio: 85/100) { .stage-title { bottom: 33vh; } .stage-cap { font-size: clamp(16px, 2.2vh, 24px); } }
 .stage:focus { outline: none; }
 .stage :focus-visible { outline: 2px solid #8FD8EA; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { .stage *, .stage-title.on span { animation: none !important; transition: none !important; } .stage-title.on span { opacity: 1; } }
+.stage-who { display: flex; justify-content: center; } .stage-cap:not(.you) .stage-who { color: #fff; font-size: 19px; margin-bottom: 8px; }

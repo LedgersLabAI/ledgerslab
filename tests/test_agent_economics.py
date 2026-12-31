@@ -193,6 +193,18 @@ def test_a_broken_model_stalls_the_build_after_one_attempt():
     assert not Handover([START, ordinary, second, {**ordinary, "attempt": 2}]).stalled
 
 
+def test_a_builder_that_gives_up_is_not_asked_again():
+    failed = {**START, "action": "failed", "usd": 0.5,
+              "reason": "3 unreadable replies; it abandoned the task; tests did not pass"}
+    h = Handover([START, failed])
+    assert h.stalled and h.can_failover() and h.failed_vendor == "google"
+    # An older journal that asked the same vendor three times still reads the same.
+    old = [r for n in (1, 2, 3) for r in ({**START, "attempt": n}, {**failed, "attempt": n})]
+    assert Handover(old).failed_vendor == "google" and len(Handover(old).failures) == 3
+    assert not policy.gave_up(None) and not policy.gave_up("step limit reached")
+    assert not policy.gave_up("a test said it abandoned the task early")
+
+
 def test_the_build_cannot_spend_the_later_stages_share():
     b = Budget(Store(), None, enabled=True, env={})
     _limit_task(b, "ledger/core#7", 10.0, 0.0, "ready")

@@ -75,7 +75,7 @@ from urllib.parse import quote
 
 from . import qa_lines, qa_verify
 from .projects import same_repo
-from .memory import Lesson, brief, clean
+from .memory import Lesson, brief, clean, lesson_from_failures, lesson_from_missing_reviews
 
 MARK = re.compile(r"<!-- qh-qa-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
 MAX_ROUNDS = 3              # fixes per pull request before a person decides
@@ -1581,7 +1581,6 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
     from .budget import BudgetRefused
     n = pr["number"]
     errors, asked = 0, False
-    text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, lessons, known, previous)
     while True:
         provider = pick(ctx.providers, excluded, prefer=prefer)
         if provider is None:
@@ -1591,6 +1590,8 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                 raise Deferred("no reviewer reachable now")
             return None
         ctx.check(provider, "verify")
+        told = lessons()    # read again for every request: one may have been withdrawn since (#196)
+        text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, told, known, previous)
         # Again before every request, the first included: writing the reservation and the
         # checks above take time too. Nothing asked yet: the step is given back whole.
         if (left := ctx.left()) is not None and left < STEP_S["sign-off" if signoff else "review"]:
@@ -1604,7 +1605,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         excluded = excluded | {provider.vendor}
         try:
             seen: dict = {}
-            result, cost = review(provider, m, ci, lessons, known, previous, signoff, seen, tokens)
+            result, cost = review(provider, m, ci, told, known, previous, signoff, seen, tokens)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
@@ -1754,7 +1755,6 @@ def step(ctx: Context, pr: dict) -> dict:
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
-    lessons = _lessons(ctx, pr, m["names"])
     if ctx.missed.get(sticky, 0) >= MISSES_LAST:
         sticky = None                      # it keeps giving no review: another vendor checks
     if ctx.once:
@@ -1764,14 +1764,16 @@ def step(ctx: Context, pr: dict) -> dict:
     _reserve(ctx, n, head, "review", spend, history)
     asked = time.monotonic()
     try:
-        result = _ask(ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head,
-                      total, spend)
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), known, previous,
+                      authors | fixers | silent, sticky, head, total, spend)
     except LimitReached as exc:
+        _learn_missing_reviews(ctx, pr)
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
         _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
+        _learn_missing_reviews(ctx, pr)
         return _stop(ctx, n, head, f"no independent reviewer for {head[:7]}", "every configured vendor "
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
@@ -1835,7 +1837,8 @@ def step(ctx: Context, pr: dict) -> dict:
                      "and a fix would not settle that. Both reasons are in the review above.", "disputed")
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
-    if result.verdict == "pass" and not record["needs_signoff"] and fixes:
+    _came_back(ctx, n, record)
+    if result.verdict == "pass" and not record["needs_signoff"] and reviews:
         _learn(ctx, pr, [*reviews, record], fixes)
     return {"pr": n, "status": f"reviewed: qa:{result.verdict}", "vendor": result.vendor,
             **({"signoff": True} if record["needs_signoff"] else {})}
@@ -1867,7 +1870,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     total, spend = _counted(history), Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "sign-off", spend, history)
     try:
-        result = _ask(ctx, pr, m, ci, _lessons(ctx, pr, m["names"]), True, [],
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), True, [],
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
@@ -1958,7 +1961,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     prefer = None if ctx.qa_fixes else (authors[0] if authors else None)
     provider = pick(ctx.providers, excluded, prefer=prefer)
     if provider is None:
-        return _stop(ctx, n, head, "a person decides", _nobody_fixes(ctx), "no fixer")
+        return _no_fixer(ctx, pr)
     ctx.check(provider, "build")
     base_record = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "fix", "from_head": head,
                    "fixer_vendor": provider.vendor, "round": rounds + 1, "at": ctx.clock(),
@@ -1968,7 +1971,6 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         names = [f["filename"] for f in _pages(ctx.gh, f"/pulls/{n}/files", 4)]
     except Exception:  # noqa: BLE001  lessons are advisory: the checklist's own files still match
         names = []
-    lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
     from .workspace import GIT_LEFT
     token = GIT_LEFT.set(ctx.left if ctx.ends is not None else None)   # its checkout and image end with this pass
     try:
@@ -2019,6 +2021,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if ctx.ends is not None:
             ws.time_left = ctx.left      # its test runs end with this pass too
         agent = ctx.make_agent(counted, ws)
+        # Read last, so a lesson withdrawn while the checkout was made is not used (#196).
+        lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
         earlier = [f["why"] for f in history if f.get("kind") == "fix" and f.get("from_head") == head
                    and isinstance(f.get("why"), str) and f["why"]]
         brief_ = fix_brief(pr, items, lessons, files=names, earlier=earlier, code=excerpts(ws, items))
@@ -2197,16 +2201,16 @@ class _Counted:
 
 
 def _learn(ctx: Context, pr: dict, reviews: list, fixes: list) -> None:
-    """Checklist items that a pushed fix addressed, and that the independent
-    reviewer then marked resolved, become candidate lessons. A person confirms each."""
+    """Checklist items that a later version fixed, whoever fixed them, and that an
+    independent reviewer then marked resolved, become candidate lessons, so work built
+    outside the factory teaches it too. A person confirms each."""
     if ctx.memory is None:
         return
-    fixed_heads = {f.get("from_head") for f in fixes if f.get("ok")}
+    pushed = {f.get("from_head"): f.get("fixer_vendor") for f in fixes if f.get("ok")}
+    failed = [{"vendor": f.get("fixer_vendor"), "ended": f.get("ended")} for f in fixes if f.get("dropped")]
     resolved = {i for r in reviews for i in r.get("resolved") or []}
-    rounds = len(fixes) + 1
+    rounds = max(len({r.get("head") for r in reviews}), 2)
     for rec in reviews:
-        if rec.get("head") not in fixed_heads:
-            continue
         for item in rec.get("items") or []:
             if item.get("severity") not in BLOCKING or not item.get("problem") or item["id"] not in resolved:
                 continue
@@ -2216,12 +2220,79 @@ def _learn(ctx: Context, pr: dict, reviews: list, fixes: list) -> None:
                             task=(pr.get("title") or "")[:200],
                             evidence={"issue": pr["number"], "pr": pr["number"], "source": "quadrahelm-qa",
                                       "rejected_by": rec.get("qa_vendor"), "rounds": rounds,
-                                      "fixed_by": sorted({f.get("fixer_vendor") for f in fixes if f.get("ok")})})
+                                      # QA's own fixer, or whoever pushed the next version themselves.
+                                      "fixed_by": [pushed.get(rec.get("head")) or "author"],
+                                      **({"failed_fixes": failed[:10]} if failed else {})})
             try:
                 ok = ctx.memory.record(lesson)
             except Exception:  # noqa: BLE001  memory is advisory
                 ok = False
             ctx.events.append({"pr": pr["number"], "lesson": "recorded" if ok else "not recorded"})
+
+
+def _no_fixer(ctx: Context, pr: dict) -> dict:
+    """Nobody is left to fix this head: a person decides, and the failures teach."""
+    _learn_failed_fixes(ctx, pr)
+    return _stop(ctx, pr["number"], pr["head"]["sha"], "a person decides", _nobody_fixes(ctx), "no fixer")
+
+
+def _learn_failed_fixes(ctx: Context, pr: dict) -> None:
+    """Why each fixer of this head stopped, from the runtime's own codes only,
+    becomes one candidate lesson."""
+    if ctx.memory is None:
+        return
+    try:
+        failures = [{"vendor": f.get("fixer_vendor"), "reason": f.get("ended")}
+                    for f in records(ctx.gh, pr["number"], ctx.login, ctx.secret)
+                    if f.get("kind") == "fix" and f.get("from_head") == pr["head"]["sha"] and f.get("dropped")]
+        if not failures:
+            return
+        lesson = lesson_from_failures(failures, issue=pr["number"], title="",     # no pull request text
+                                      outcome="qa-fixes-failed")
+        ok = bool(lesson) and ctx.memory.record(lesson)
+    except Exception:  # noqa: BLE001  memory is advisory
+        ok = False
+    ctx.events.append({"pr": pr["number"], "lesson": "recorded" if ok else "not recorded"})
+
+
+def _learn_missing_reviews(ctx: Context, pr: dict) -> None:
+    """A version left with no review after two or more calls becomes one candidate lesson."""
+    n, head = pr["number"], pr["head"]["sha"]
+    if ctx.memory is None:
+        return
+    try:
+        here = [r for r in records(ctx.gh, n, ctx.login, ctx.secret) if r.get("head") == head]
+        if any(r.get("kind") in ("review", "signoff") for r in here):
+            return
+        live = ctx.gh.get(f"{ctx.gh.base}/pulls/{n}") or {}       # the list has no line counts
+        lines = [live.get("additions"), live.get("deletions")]
+        size = sum(lines) if all(type(x) is int for x in lines) else None
+        groups: dict = {}       # a team's calls each read one part: misses on different parts are no pattern
+        for r in here:
+            if r.get("kind") == "attempt":
+                groups.setdefault(str(r.get("part")), []).append(r)
+        part, worst = max(groups.items(), key=lambda g: len(g[1]), default=("None", []))
+        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None)
+        if lesson is None:
+            return
+        ok = ctx.memory.record(lesson)
+    except Exception:  # noqa: BLE001  memory is advisory
+        ok = False
+    ctx.events.append({"pr": n, "lesson": "recorded" if ok else "not recorded"})
+
+
+def _came_back(ctx: Context, n: int, record: dict) -> None:
+    """Findings that look like a mistake a confirmed lesson already warns about: the
+    maintainers are told, so a lesson that isn't helping gets reworded or withdrawn."""
+    items = [i for i in record.get("items") or [] if i.get("severity") in BLOCKING and i.get("file")]
+    if ctx.memory is None or not items:
+        return
+    try:
+        for item, ref in ctx.memory.came_back(items).items():
+            if ctx.memory.report_return(ref, n, item):
+                ctx.events.append({"pr": n, "came_back": ref, "item": item})
+    except Exception:  # noqa: BLE001  memory is advisory
+        ctx.events.append({"pr": n, "came_back": "unknown"})
 
 
 def private_route(ctx: Context) -> None:
@@ -2276,8 +2347,7 @@ def _advance(ctx: Context, pr: dict) -> dict:
         if gave_up and not fixer_left(ctx, pr):
             # Nobody is left to try: record the stop directly (no further step,
             # no paid call), so qa:needs-human and its reason show in this pass.
-            return _stop(ctx, pr["number"], pr["head"]["sha"], "a person decides",
-                         _nobody_fixes(ctx), "no fixer")
+            return _no_fixer(ctx, pr)
         more = gave_up and ctx.fix_fallbacks > 0
         more = more or (status in CONTINUE and (status == "reviewed: qa:changes" or res.get("signoff")))
         if not more or extra >= cap:

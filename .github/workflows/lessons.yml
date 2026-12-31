@@ -1,0 +1,77 @@
+name: lessons
+
+# The team's confirmed lessons (docs/autonomous.md, "Collective memory"), started
+# by hand from the Actions tab. Free: no model is called. "list" shows every
+# lesson with its reference and state. "add" posts a person's correction as a signed
+# candidate. "replace" posts a new wording as a signed
+# candidate: agents use it only after a trusted maintainer gives it a thumbs-up.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "list every lesson, add a correction, or replace one with a new wording"
+        type: choice
+        options: [list, add, replace]
+        default: list
+      ref:
+        description: "replace: the lesson's reference, for example L-0123456789ab"
+        required: false
+        default: ""
+      text:
+        description: "add: the correction. replace: the new wording"
+        required: false
+        default: ""
+      number:
+        description: "add: the issue or pull request it came from"
+        required: false
+        default: ""
+      files:
+        description: "add: the files it is about, separated by commas"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ledgerslab-lessons
+  cancel-in-progress: false
+
+jobs:
+  lessons:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ledgerslab-paid-dispatch
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes --only-binary=:all: -r .github/pilot-requirements.txt
+      - name: Lessons
+        env:
+          ACTION: ${{ inputs.action }}
+          REF: ${{ inputs.ref }}
+          TEXT: ${{ inputs.text }}
+          NUMBER: ${{ inputs.number }}
+          FILES: ${{ inputs.files }}
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
+          LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
+          LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS: ${{ vars.LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS }}
+          LEDGERSLAB_PILOT_APP_ID: ${{ vars.LEDGERSLAB_PILOT_APP_ID }}
+          LEDGERSLAB_PILOT_INSTALLATION_ID: ${{ vars.LEDGERSLAB_PILOT_INSTALLATION_ID }}
+          LEDGERSLAB_PILOT_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_PILOT_APP_PRIVATE_KEY }}
+          LEDGERSLAB_PILOT_HANDOVER_KEY: ${{ secrets.LEDGERSLAB_PILOT_HANDOVER_KEY }}
+          LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+        run: |
+          if [ "$ACTION" = replace ]; then
+            python -m runtime lessons replace --ref="$REF" --text="$TEXT"
+          elif [ "$ACTION" = add ]; then
+            python -m runtime lessons add --text="$TEXT" --number="$NUMBER" --files="$FILES"
+          else
+            python -m runtime lessons list
+          fi

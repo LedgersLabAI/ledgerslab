@@ -43,11 +43,21 @@ BUILD_BROKEN_ATTEMPTS = 1
 # unreadable reply is never enough: only a run that stopped for one of the
 # reasons above counts.
 STAGE_BROKEN_ATTEMPTS = 1
+# A builder that gives up is not asked again: the build goes to another vendor at
+# once. In the signed records to 23 December 2026, a vendor's next attempt after
+# giving up failed 50 times out of 50, for $39.90.
+GAVE_UP = "it abandoned the task"
+BUILD_GAVE_UP_ATTEMPTS = 1
 
 
 def broken_model(reason: str | None) -> bool:
     """A signed failure reason that says the model, not the task, failed."""
     return bool(reason) and str(reason).startswith(BROKEN_MODEL)
+
+
+def gave_up(reason: str | None) -> bool:
+    """A signed failure reason that says the builder abandoned the task."""
+    return bool(reason) and GAVE_UP in str(reason).split("; ")
 
 
 # -- budget shares -------------------------------------------------------------

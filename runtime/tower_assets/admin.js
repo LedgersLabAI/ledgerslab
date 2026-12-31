@@ -105,7 +105,7 @@
     if (!s) { showError("Control state cannot be verified. The runtime fails closed until it can."); return; }
 
     $("kill-card").classList.toggle("on", s.master_stop);
-    $("kill").textContent = s.master_stop ? "RESUME DEVELOPMENT…" : "STOP ALL DEVELOPMENT";
+    $("kill").textContent = s.master_stop ? "Resume development…" : "Stop all development";
     $("kill-text").textContent = s.master_stop
       ? "ON. No new work is dispatched and no model requests are made in any project."
       : "Stops all autonomous development across every project. Queued work is held; running work is released at its next model request. Existing commits and PRs are preserved.";

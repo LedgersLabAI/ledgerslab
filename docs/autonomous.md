@@ -55,7 +55,10 @@ See [Writing agent tasks](writing-agent-tasks.md) for how to write one the agent
    runs and nothing is requeued. Every skipped issue and its reason is listed
    in the run summary.
 
-A failed stage is retried, up to three attempts, with the same model.
+A failed stage is retried, up to three attempts, with the same model. Two cases
+move to another vendor sooner: a builder that gives up, and a model that stops
+sending usable replies (see "Builder failover" and "A model that sends nothing
+usable" below).
 
 ## When a provider fails
 
@@ -331,14 +334,17 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
-  still be unspent and spendable this week. Before any signed build, the new
-  builder starts from the same empty head. After one (a revision round), it
-  starts afresh from `staging`, as a recruit does, so the stuck builder never
-  reviews its own commits. Either way it is told the signed reasons the earlier
-  builders failed, and no vendor whose signed build is in the head may review
-  it.
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
+  pauses for a person as `impossible` instead of paying a third. A give-up
+  before the last signed build no longer counts: the task was buildable. Before a
+  failover, 30% of the task budget must still be unspent and spendable this
+  week. Before any signed build, the new builder starts from the same empty
+  head. After one (a revision round), it starts afresh from `staging`, as a
+  recruit does, so the stuck builder never reviews its own commits. Either way
+  it is told the signed reasons the earlier builders failed, and no vendor
+  whose signed build is in the head may review it.
 - **Retired PRs.** When a recruited builder starts afresh, the branch is reset
   to `staging` and GitHub closes the old PR. That PR is retired, not a
   maintainer's decision: it no longer blocks the task, and the recruit opens a
@@ -497,6 +503,53 @@ confirmation is the control. Duplicate lessons are recorded once.
 Lessons live as HMAC-signed comments by the runtime's App on one issue labelled
 `ll-memory`, which the runtime opens (in staging mode only) the first time it
 learns something. Unsigned, edited or third-party comments on that issue are
-ignored, and lessons cannot change rules, permissions or budgets. To retire a
-validated lesson, remove the :+1: reaction. For private repositories onboarded
-later, lessons must stay in that tenant's own repository.
+ignored, and lessons cannot change rules, permissions or budgets. For private
+repositories onboarded later, lessons must stay in that tenant's own repository.
+
+### Replacing or withdrawing a lesson
+
+Every lesson has a stable reference such as `L-0123456789ab`, taken from its
+signed content, so lessons recorded before references existed have one too.
+Nothing is ever edited or deleted.
+
+- **Add a correction:** run the `lessons` workflow with `add`, the text, and the
+  issue or pull request it came from. It is a candidate like any other. A standing
+  rule ("always", "never") is refused: it belongs in the rule files.
+- **Withdraw:** give the lesson a :-1:, or remove your :+1:.
+- **Replace:** run the `lessons` workflow with `replace`, the reference and the
+  new text. It posts a new signed candidate that names the one it replaces. The
+  current lesson stays in use until a trusted maintainer gives the new one a
+  :+1:. From then on only the new one is given to agents.
+- **Go back:** give the replacement a :-1:. The earlier lesson is used again.
+- **Two confirmed replacements of the same lesson:** neither is used until a
+  maintainer gives one of them a :-1:.
+
+Lessons are read from GitHub, with their reactions, just before each brief is
+sent, and QA reads them again for every request. If they can't be read, none are
+given. The build's signed record names the exact versions the builder was given
+(`lesson_refs`) and any that were withdrawn while it worked
+(`lessons_withdrawn`; `null` means that this could not be read).
+
+### What a lesson did
+
+The build's signed record also says whether lessons could be read
+(`lesson_state`: `supplied`, `empty` or `unavailable`), which ones matched, and
+which name a file the build changed. `python -m runtime lessons outcomes
+--issue N` turns a task's journal into one state per lesson:
+
+| State | Meaning |
+| --- | --- |
+| `not supplied` | It matched, but stronger lessons filled the brief |
+| `withdrawn` | It was withdrawn while the builder worked |
+| `supplied` | The builder had it. The change is not verified yet |
+| `evidenced` | The builder had it, changed a file the lesson is about, and independent reviewers verified the change |
+| `not evidenced` | The change was verified, but touched no file the lesson is about |
+
+Nothing a model says about a lesson counts. `evidenced` shows that a lesson was
+relevant to verified work, not that it caused it. Only paired runs, the same
+held-out task with and without the lesson, can show that. `python -m runtime
+lessons judge --results FILE` judges those: at least 10 pairs with a known
+result, and a lesson is `worse` when fewer runs were accepted with it or more
+defects were missed. `--flag` then tells the maintainers on the memory issue,
+naming the earlier version. A person decides: a :-1: withdraws the lesson, and
+removing it undoes that. No lesson is withdrawn or promoted by itself.
