@@ -1,4 +1,4 @@
-"""An account out of credit (OpenRouter's HTTP 402) is not a model's failure (31 Dec 2026)."""
+"""A payment OpenRouter refuses is not a model's failure (31 Dec 2026)."""
 from types import SimpleNamespace
 
 import pytest
@@ -8,9 +8,10 @@ from runtime.providers import ProviderError
 from tests.test_qa import CHANGES, GH, HEAD2, LOGIN, PASS, RESOLVED, SECRET, Memory, Model, ctx, pr
 
 
-def refused(status=402, name="openrouter", billed=None):
+def refused(status=402, name="openrouter", billed=None, limit="openrouter_key_limit"):
     error = ProviderError(f"{name} HTTP {status} ({status})")
     error.status, error.possibly_billed, error.billed_usd = status, True, billed
+    error.limit = limit
     return error
 
 
@@ -28,7 +29,7 @@ def test_a_review_refused_for_credit_asks_nobody_else_and_blames_nobody():
     assert record["kind"] == "release" and record["reason"] == "budget" and record["counted_usd"] > 0
     assert spare.calls == [] and memory.recorded == [] and gh.comments.get(8) is None
     assert qa.misses([qa.records(gh, 7, LOGIN, SECRET)], 1000.0) == {}
-    assert "no credit" in gh.all_bodies()[-1] and "Top up the account" in gh.all_bodies()[-1]
+    assert "spending limit used up" in gh.all_bodies()[-1] and "raises that limit" in gh.all_bodies()[-1]
     # Not paid for again until the wait is over, then by the same vendor.
     c.providers[0].error, c.providers[0].replies = None, [PASS]
     assert qa.run(c, only=7)[0]["status"] == "waiting for the budget" and spare.calls == []
@@ -50,7 +51,7 @@ def test_a_fix_refused_for_credit_keeps_its_vendor_and_starts_no_other():
     assert [r["status"] for r in qa.run(c)] == [f"deferred: {qa.NO_CREDIT}"]
     cut, first = last(gh), c.made["fixer_vendor"]
     assert cut["kind"] == "fix" and cut["stopped"] and cut["reason"] == "budget" and cut["counted_usd"] > 0
-    assert "HTTP 402" in gh.all_bodies()[-1] and "not sent" not in gh.all_bodies()[-1]
+    assert "spending limit" in gh.all_bodies()[-1] and "not sent" not in gh.all_bodies()[-1]
     assert qa.run(c, only=7)[0]["status"] == "waiting for the budget"
     c.clock, c.made["fixer_vendor"] = (lambda: 1000.0 + qa.BUDGET_WAIT_S), None
     c.max_rounds = 1                              # the refused one was no round of fixing
@@ -69,7 +70,7 @@ def test_a_sign_off_refused_for_credit_waits_too():
     assert qa.run(c)[0]["status"] == "waiting for the budget"
 
 
-@pytest.mark.parametrize("error", [refused(403), refused(502), refused(name="aj-llm-layer"),
+@pytest.mark.parametrize("error", [refused(403, limit=""), refused(limit=""), refused(limit="openrouter_credits"), refused(502), refused(name="aj-llm-layer"),
                                    type("Other", (Exception,), {"status": 402})("openrouter HTTP 402")])
 def test_any_other_refusal_still_moves_to_the_next_vendor(error):
     error.possibly_billed = True
@@ -85,8 +86,52 @@ def test_the_real_refusal_is_recognised(monkeypatch):
 
     class Refuses(OpenRouter):
         def __call__(self, method, url, *rest):
-            return ((402, b'{"error": {"code": 402, "message": "long text"}}') if method == "POST"
+            return ((402, b'{"error": {"code": 402, "message": "long text",'
+                          b' "metadata": {"limit_source": "openrouter_key_limit"}}}') if method == "POST"
                     else super().__call__(method, url, *rest))
     with pytest.raises(ProviderError) as caught:
         pilot_providers(ENV, budget(), Refuses(), qa=True)[0].complete("s", "code")
-    assert qa.no_credit(caught.value) and not qa.no_credit(SimpleNamespace(status=402))
+    assert qa.no_credit(caught.value) and qa.refused_payment(caught.value) and not qa.no_credit(SimpleNamespace(status=402))
+
+
+DEAR = "openrouter_credits"
+
+
+def test_a_review_too_dear_goes_to_the_next_vendor_and_is_no_miss():
+    gh, memory = GH([pr()]), Memory()
+    c = ctx(gh, [Model("openai", error=refused(limit=DEAR)), Model("x-ai", [PASS])], memory=memory)
+    c.ranking = ["openai", "x-ai"]
+    assert qa.run(c)[0]["vendor"] == "x-ai" and memory.recorded == []
+    history = qa.records(gh, 7, LOGIN, SECRET)
+    assert [r["reason"] for r in history if r["kind"] == "attempt"] == ["payment"]
+    assert qa.misses([history, history], 1000.0) == {}
+
+
+def test_when_every_vendor_is_refused_payment_the_head_waits_and_is_not_parked():
+    gh = GH([pr()])
+    models = [Model("openai", error=refused(limit=DEAR)), Model("x-ai", error=refused(limit=DEAR))]
+    c = ctx(gh, models)
+    assert qa.run(c)[0]["status"].startswith("deferred")
+    said = len(gh.all_bodies())
+    assert qa.run(c)[0]["status"] == "waiting for the budget" and len(gh.all_bodies()) == said
+    for m in c.providers:
+        m.error, m.replies = None, [PASS]
+    c.clock = lambda: 1000.0 + qa.PAYMENT_WAIT_S
+    assert qa.run(c)[0]["status"] == "reviewed: qa:pass"
+
+
+def test_a_fix_too_dear_goes_to_another_vendor_and_is_no_round():
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai"), Model("z-ai")],
+            fixer_kw={"boom": refused(limit=DEAR), "call_first": True})
+    c.max_rounds = 1
+    qa.run(c)
+    fixers = []
+    for _ in range(3):
+        assert qa.run(c)[0]["status"] == "fix error"
+        fixers.append(c.made["fixer_vendor"])
+        assert last(gh)["reason"] == "payment" and last(gh)["round"] == 1
+    assert set(fixers) == {"anthropic", "x-ai", "z-ai"}, fixers      # everyone but the reviewer, once each
+    assert qa.run(c)[0]["status"] == "waiting for the budget"       # nobody else is left, and nobody is parked
+    c.clock = lambda: 1000.0 + qa.PAYMENT_WAIT_S
+    assert qa.run(c)[0]["status"] == "fix error"
