@@ -2490,7 +2490,7 @@
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
       prefsBox.append(pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
-        pref("intro", "Talking intro", "After you sign in, wake Quadrahelm with two claps or a tap: it greets you, reads the briefing aloud and then listens. Uses ElevenLabs credits when it speaks."),
+        pref("intro", "Talking intro", "After you sign in, wake Quadrahelm with two claps or a tap: it greets you, reads the briefing aloud and then listens. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
         h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
         h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
@@ -3175,6 +3175,24 @@
     const band = (lo, hi) => { let sum = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)); i <= Math.min(bins - 1, Math.ceil(hi / hz)); i++) { sum += some[i]; n++; } return n ? Math.min(1, sum / n / 190) : 0; };
     return {who, bands: [band(90, 500), band(500, 2200), band(2200, 7000)]};
   }
+  // How much you use Quadrahelm, for the greeting alone: the ten-minute slots in which you clicked or
+  // typed in the last seven days. Kept in this browser, never sent, and only while the intro is on.
+  const usedSlots = () => { try { const v = JSON.parse(localStorage.getItem("jarvis.used") || "[]"); return Array.isArray(v) ? v.filter(Number.isInteger) : []; } catch (_) { return []; } };
+  let slotNoted = 0;
+  function noteUse() {
+    const slot = Math.floor(Date.now() / 600000);
+    if (slot === slotNoted || !prefs.intro) return;
+    slotNoted = slot;
+    try { localStorage.setItem("jarvis.used", JSON.stringify([...new Set([...usedSlots(), slot])].filter((s) => s > slot - 1008))); } catch (_) { /* private mode */ }
+  }
+  for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, noteUse, {capture: true, passive: true});
+  function stageGreeting() {
+    let last = null;
+    try { last = localStorage.getItem("jarvis.greeted"); } catch (_) { /* private mode */ }
+    const text = window.QuadrahelmStage.greeting(state.operator_name || "", Date.now(), usedSlots(), last);
+    try { localStorage.setItem("jarvis.greeted", text); } catch (_) { /* private mode */ }
+    return text;
+  }
   // The intro's music: an original piece made for it (no licensed recording). Five and a half seconds
   // build up, then eight bars that repeat from the moment the panels open. It drops under the voice.
   const MUSIC = {build: 60 / 11, end: 20};
@@ -3204,7 +3222,7 @@
     api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; });
     loadControl().catch(() => {});
     document.documentElement.dataset.theme = "dark";
-    const opened = window.QuadrahelmStage.open({name: state.operator_name || "", still: reduced(), panels: stagePanels, figures: stageFigures,
+    const opened = window.QuadrahelmStage.open({greeting: stageGreeting, still: reduced(), panels: stagePanels, figures: stageFigures,
       speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } return speak(text, true, started); },
       unlock: () => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } },
       voice: stageVoice, listen: askByVoice, music: stageMusic,

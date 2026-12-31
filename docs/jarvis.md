@@ -163,11 +163,17 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
 `stage.css`): a ball of light that moves with the voice, with live panels floating
-round it. Two claps or a tap wake it. It says “Welcome home”, with the name in
-`JARVIS_OPERATOR_NAME`, then what Quadrahelm is (RSL-EAMAOL: recursive self-learning,
-elastic, autonomous, multi-agent orchestration layer). Then it reads a briefing and
-waits for a question.
+round it. Two claps or a tap wake it. It greets you, says
+what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
+multi-agent orchestration layer), reads a briefing and waits for a question.
 
+- **The greeting** goes by the clock of the device you are on and by how much you have
+  used Quadrahelm: good morning, afternoon or evening, an early start before 7:00, and
+  “Late night again?” from 22:00 to 5:00. “Again” needs an earlier late night in the last
+  seven days, and hours are mentioned from four hours in a day. The browser notes which
+  ten-minute slots you clicked or typed in, keeps seven days of them, never sends them,
+  and clears them when the intro is switched off. Another browser starts afresh, and the
+  agents’ work never counts as yours. The name comes from `JARVIS_OPERATOR_NAME`.
 - **The figures** are the ones this page already holds: AI spending, QA results,
   agents, open tasks, merges in seven days, and what needs you. A figure that wasn’t
   read is called unknown. If QA’s results couldn’t all be read, QA is left out.

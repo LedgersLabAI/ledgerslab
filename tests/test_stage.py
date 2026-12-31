@@ -42,6 +42,45 @@ def test_the_briefing_reads_the_figures_in_the_agreed_order():
     assert [s["show"] for s in said] == [["spend"], ["qa"], ["agent:a"], ["next"], ["activity"], ["needs"]]
 
 
+GREET = """
+  const at = (day, hour, min = 0) => new Date(2026, 11, day, hour, min).getTime(), slot = (ms) => Math.floor(ms / 600000);
+  const worked = (day, hour, hours) => Array.from({length: hours * 6}, (_, i) => slot(at(day, hour, i * 10)));
+  // Every line that can come up at that moment
+  const all = (now, used, name = 'AJ') => [...new Set(Array.from({length: 60}, (_, i) => S.greeting(name, now + i * 1000, used, null)))].sort();
+"""
+
+
+def test_the_greeting_follows_the_clock_of_the_device():
+    hours = node(GREET + "console.log(JSON.stringify(Array.from({length: 24}, (_, h) => all(at(20, h), []))))")
+    for h, lines in enumerate(hours):
+        want = "late" if h >= 22 or h < 5 else "early" if h < 7 else "Good morning" if h < 12 else "Good afternoon" if h < 18 else "Good evening"
+        assert len(lines) > 1 and all(want in x and "AJ" in x for x in lines), (h, lines)
+        assert not any("again" in x or "hours" in x for x in lines)          # nothing is claimed without a record
+
+
+def test_the_greeting_notices_late_nights_and_long_days():
+    again, long_late, long_day, short, old, tonight = node(GREET + """console.log(JSON.stringify([
+      all(at(20, 23), worked(18, 23, 1)), all(at(20, 23), worked(20, 9, 5)), all(at(20, 16), worked(20, 9, 5)),
+      all(at(20, 16), worked(20, 9, 3)), all(at(20, 23), worked(10, 23, 1)), all(at(21, 1), worked(20, 23, 1))]))""")
+    assert "Late night again, AJ? Still grinding?" in again and not any("hours" in x for x in again)
+    assert "5 hours in here today, AJ, and you're still going." in long_late and not any("again" in x for x in long_late)
+    assert all("5 hours in here today" in x for x in long_day)
+    assert not any("hours" in x for x in short)
+    assert not any("again" in x or "Another" in x for x in old + tonight)    # over a week ago, or the same night
+
+
+def test_the_greeting_varies_and_works_without_a_name():
+    same, unnamed = node(GREET + """const first = S.greeting('AJ', at(20, 23), [], null);
+      console.log(JSON.stringify([Array.from({length: 60}, (_, i) => S.greeting('AJ', at(20, 23) + i * 1000, [], first)).includes(first), all(at(20, 9), [], '')]))""")
+    assert same is False
+    assert all(", " not in x and "undefined" not in x for x in unnamed)
+
+
+def test_what_you_did_stays_in_the_browser():
+    assert APP.count('"jarvis.used"') == 3                                   # read, written, cleared: never put in a request
+    assert "if (slot === slotNoted || !prefs.intro) return;" in APP
+
+
 def test_a_figure_that_was_not_read_is_unknown_never_zero():
     said = brief(spent=None, budget=None, qa=None)
     assert "unknown" in said[0]["text"] and "$" not in said[0]["text"] and "0" not in said[0]["text"]

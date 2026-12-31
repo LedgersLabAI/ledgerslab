@@ -42,6 +42,28 @@
   const INTRO = "Welcome to Quadrahelm. Recursive self-learning, elastic, autonomous, multi-agent orchestration layer.";
   // When each letter of the title is spoken, in seconds after the line starts.
   const CUES = [1.75, 2.27, 2.5, 2.77, 2.85, 3.5, 4.2, 4.45, 4.86, 5.45];
+  // The greeting goes by the clock of the device you sign in on, and by how much you have used
+  // Quadrahelm yourself (AJ, 31 December 2026). `used` lists the ten-minute slots you were active in,
+  // as this browser noted them; the agents' work never counts as yours. A day runs from 5:00 to 5:00.
+  const SLOT = 600000, dayOf = (ms) => { const d = new Date(ms); d.setHours(d.getHours() - 5); return d.toDateString(); };
+  const lateHour = (h) => h >= 22 || h < 5;
+  function rhythm(used, now) {
+    const past = [...new Set(used)].filter((s) => s * SLOT <= now && s * SLOT > now - 7 * 86400000), today = dayOf(now);
+    return {hours: Math.floor(past.filter((s) => dayOf(s * SLOT) === today).length / 6),
+      nights: new Set(past.filter((s) => lateHour(new Date(s * SLOT).getHours()) && dayOf(s * SLOT) !== today).map((s) => dayOf(s * SLOT))).size};
+  }
+  function greeting(name, now, used, last) {
+    const n = name ? ", " + name : "", hour = new Date(now).getHours(), {hours, nights} = rhythm(used || [], now), long = hours >= 4;
+    const day = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    const lines = lateHour(hour)
+      ? [...(nights ? [`Late night again${n}? Still grinding?`, `Another late one${n}. Let's make it count.`] : [`Oh, it's late night work${n}. Are you grinding?`, `You're working late${n}.`]),
+        ...(long ? [`${hours} hours in here today${n}, and you're still going.`] : [])]
+      : long ? [`${day}${n}. That's ${hours} hours in here today.`, `Still at it${n}? That's ${hours} hours in here today.`]
+        : hour < 7 ? [`You're up early${n}.`, `${day}${n}. An early start.`]
+          : [`${day}${n}.`, `${day}${n}. Good to see you.`, `${day}${n}. Let's build something.`];
+    const fresh = lines.filter((x) => x !== last);           // never the same line twice running
+    return fresh[Math.floor(now / 1000) % fresh.length];
+  }
   const count = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
   // The spoken briefing, in AJ's order: spending, QA and agents, then what was built. A figure that
   // was not read is called unknown, never zero. `show` names the panels that come forward.
@@ -182,7 +204,7 @@
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function button(cls, text, fn) { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
 
-  // app: {name, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise,
+  // app: {greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise,
   //       unlock() -> starts sound inside a tap, voice() -> {who: "you"|"it"|null, bands: [low, mid, high]}, listen(), quiet(), closed(),
   //       music("rise" | "open" | "end")}
   function open(app) {
@@ -246,7 +268,7 @@
       S.awake = performance.now(); burstAt = S.awake; app.music("rise"); if (S.ears) S.ears();
       foot.classList.add("away"); wakeBtn.disabled = true;
       await wait(still ? 0 : 1500); if (S.gone) return;
-      await line(`Welcome home${app.name ? ", " + app.name : ""}.`); if (S.gone) return;
+      await line(app.greeting() + " Welcome home."); if (S.gone) return;
       root.classList.add("naming");
       await line(INTRO, () => title.classList.add("on")); if (S.gone) return;
       root.classList.remove("naming"); title.classList.remove("on");
@@ -329,6 +351,6 @@
     }
     return true;
   }
-  const api = {open, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live, brief, ring, slots, ClapDetector};
+  const api = {open, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live, greeting, rhythm, brief, ring, slots, ClapDetector};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmStage = api;
 })();
