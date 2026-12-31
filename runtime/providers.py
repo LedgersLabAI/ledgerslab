@@ -279,7 +279,7 @@ class Provider:
                 if re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", said):
                     kind = said          # a short code only: free text could quote what was sent
                 name = (err.get("metadata") or {}).get("provider_name") if isinstance(err, dict) else None
-                if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_. -]{1,40}", name):
+                if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,16}(?: [A-Za-z0-9_.-]{1,16}){0,2}", name):
                     host = f" from {name}"          # which of OpenRouter's hosts refused
             except (ValueError, AttributeError):
                 pass
