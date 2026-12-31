@@ -143,3 +143,19 @@ def test_every_letter_of_the_title_has_its_moment():
     title = re.search(r'TITLE = "([^"]+)"', JS).group(1)
     cues = json.loads(re.search(r"CUES = (\[[^\]]+\])", JS).group(1))
     assert title == "RSL-EAMAOL" and len(cues) == len(title) and cues == sorted(cues)
+
+
+def test_the_music_is_made_from_notes_and_never_clips():
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    done = subprocess.run(["node", "-e", f"""const m = require({json.dumps(str(ASSETS / 'stage-music.js'))}).song();
+      const level = (x, a, b) => {{ let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; return Math.sqrt(s / (b - a)); }};
+      console.log(JSON.stringify({{build: m.build, end: m.end, sides: m.sides.map((x) => ({{n: x.length, bad: x.some((v) => !Number.isFinite(v)), peak: x.reduce((p, v) => Math.max(p, Math.abs(v)), 0),
+        bars: Array.from({{length: 11}}, (_, b) => level(x, Math.floor(b * x.length / 11), Math.floor((b + 1) * x.length / 11)))}}))}}));"""], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    made = json.loads(done.stdout)
+    assert abs(made["build"] - 60 / 11) < .001 and abs(made["end"] - 20) < .001
+    for side in made["sides"]:
+        assert side["n"] == 20 * 44100 and not side["bad"] and .5 < side["peak"] <= .8901
+        assert min(side["bars"][3:]) > max(side["bars"][1:3])                # it opens up when the panels do
+    assert not list(ASSETS.glob("*.mp3"))

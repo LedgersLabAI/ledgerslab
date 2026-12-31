@@ -534,7 +534,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
-        "/stage-music.mp3": ("audio/mpeg", "stage-music.mp3"),
+        "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
         "/jarvis-mark.svg": ("image/svg+xml", "jarvis-mark.svg"),

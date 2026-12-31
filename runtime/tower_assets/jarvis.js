@@ -3193,29 +3193,35 @@
     try { localStorage.setItem("jarvis.greeted", text); } catch (_) { /* private mode */ }
     return text;
   }
-  // The intro's music: an original piece made for it (no licensed recording). Five and a half seconds
-  // build up, then eight bars that repeat from the moment the panels open. It drops under the voice.
-  const MUSIC = {build: 60 / 11, end: 20};
+  // The intro's music is made in the browser by a worker (stage-music.js): bars that build up, then a
+  // loop from the moment the panels open. It drops under the voice.
   let music = null;
   function stageMusic(cue) {
     if (cue === "end") {
       const m = music; music = null; if (!m) return;
-      m.over = true; clearInterval(m.duck);
+      m.over = true; clearInterval(m.duck); m.maker.terminate();
       if (m.gain) m.gain.gain.setTargetAtTime(0, audioCtx.currentTime, .5);
       if (m.src) m.src.stop(audioCtx.currentTime + 2.5);
       return;
     }
-    if (!prefs.introMusic || !audioCtx) return;
+    if (!prefs.introMusic || !audioCtx || !window.Worker) return;
     const play = (m, from) => {
-      const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? MUSIC.build : 0; src.loopEnd = from ? MUSIC.end : MUSIC.build * 2 / 3;
+      const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? m.build : 0; src.loopEnd = from ? m.clip.duration : m.build * 2 / 3;
       src.connect(m.gain); if (m.src) m.src.stop(); m.src = src; src.start(0, from);
     };
-    if (cue === "open") { if (music) { music.open = true; if (music.clip) play(music, MUSIC.build); } return; }
+    if (cue === "open") { if (music) { music.open = true; if (music.clip) play(music, music.build); } return; }
     const m = music = {gain: audioCtx.createGain()};
     m.gain.gain.value = .3; m.gain.connect(audioCtx.destination);
     m.duck = setInterval(() => m.gain.gain.setTargetAtTime(speaking || listening() ? .07 : .3, audioCtx.currentTime, .15), 100);
-    fetch("/stage-music.mp3", {credentials: "same-origin"}).then((r) => r.ok ? r.arrayBuffer() : Promise.reject(new Error("no music"))).then((d) => audioCtx.decodeAudioData(d))
-      .then((clip) => { if (m.over) return; m.clip = clip; play(m, m.open ? MUSIC.build : 0); }).catch(() => { /* the intro works without it */ });
+    m.maker = new Worker("/stage-music.js");
+    m.maker.onmessage = ({data}) => {
+      if (m.over) return;
+      m.clip = audioCtx.createBuffer(2, data.sides[0].length, data.rate); m.build = data.build;
+      data.sides.forEach((x, i) => m.clip.copyToChannel(x, i));
+      play(m, m.open ? m.build : 0);
+    };
+    m.maker.onerror = (e) => e.preventDefault();             // the intro works without it
+    m.maker.postMessage("make");
   }
   function openStage() {
     if (!window.QuadrahelmStage || !state) return false;

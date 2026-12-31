@@ -185,8 +185,8 @@ multi-agent orchestration layer), reads a briefing and waits for a question.
   closes it.
 - **Voice** uses ElevenLabs credits (about 350 characters each time; a repeated
   phrase comes from the cache) and counts towards the daily limit.
-- **Music** (`stage-music.mp3`) is an original piece written in code for this intro,
-  not a licensed recording.
+- **Music** (`stage-music.js`) is an original piece made in the browser from notes in the
+  code, so there is no recording and nothing licensed.
 - **Settings** has switches for the intro and its music, and “Play the intro now”.
   It does not open by itself when the device asks for reduced motion, and it does
   not open at all without WebGL.
