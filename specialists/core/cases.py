@@ -175,7 +175,7 @@ class Cases:
                     raise NotAllowed("this proposal has expired")
 
         return self._append(subject, "decision", {
-            "proposal": proposal, "decision": decision, "note": note.strip(),
+            "proposal": proposal, "action": asked["action"], "decision": decision, "note": note.strip(),
             "person": person.name, "person_id": person.id}, check)
 
     def history(self, subject: str) -> list[tuple[str, float, dict]]:
