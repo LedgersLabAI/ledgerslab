@@ -1,5 +1,6 @@
 """Lessons can be replaced and withdrawn, and are checked just before use (#195, #196)."""
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -282,3 +283,25 @@ def test_too_many_reactions_to_check_for_a_veto_means_not_given(hub):
     crowd = [{"content": "heart", "user": {"id": 5000 + n, "type": "User"}} for n in range(100)]
     hub.reactions[hub.comments[0]["id"]] += crowd              # every page comes back full
     assert given(hub) == []
+
+
+def test_no_workflow_has_a_value_github_cannot_parse():
+    """An unquoted value that holds ": " is not YAML: GitHub then refuses the whole file (lessons.yml, #394)."""
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    bad = []
+    for path in sorted(root.glob("*.yml")):
+        block = None                                   # the indent of a "|" or ">" block we are inside
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            indent = len(line) - len(line.lstrip())
+            if block is not None and (not line.strip() or indent > block):
+                continue
+            block = None
+            found = re.match(r"\s*(?:- )?[\w.-]+:\s+(.*)$", line)
+            if not found:
+                continue
+            value = re.split(r"\s#", found[1])[0].strip()
+            if re.fullmatch(r"[|>][+-]?", value):
+                block = indent
+            elif value[:1] not in "\"'{[&*#" and ": " in value:
+                bad.append(f"{path.name}:{n}")
+    assert bad == []
