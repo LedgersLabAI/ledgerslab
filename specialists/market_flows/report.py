@@ -31,8 +31,8 @@ def write(all_series: dict[str, a.Series], book: Book, end: str,
     published = published or {}
     first = str(date.fromisoformat(end) - timedelta(a.WINDOW - 1))
     part = a.shares(all_series, end)
-    sure = {c: a.confidence(s, book, a.compare(s, published.get(c, {}))) for c, s in all_series.items()}
-    seen = sorted((c for c in part if sure[c] != "not enough"), key=lambda c: -part[c].value)
+    sure = {c: a.confidence(s, book, a.compare(s, published.get(c, {})), end) for c, s in all_series.items()}
+    seen = sorted(part, key=lambda c: -part[c].value)
     lines = [f"# Market flows, {first} to {end}", "", SHOWS, "",
              "| Company | Deposits | Withdrawals | Net flow | Share of these | Change on the 30 days before | Confidence |",
              "|---|---|---|---|---|---|---|"]
@@ -42,8 +42,8 @@ def write(all_series: dict[str, a.Series], book: Book, end: str,
         lines.append(f"| {c} | {spread(a.total(days, 'deposits'), money)} | {money(a.total(days, 'withdrawals').value)} "
                      f"| {money(a.net(days).value)} | {percent(part[c].value)} | {spread(a.growth(s, end), percent)} "
                      f"| {sure[c]} |")
-    quiet = [c for c in all_series if sure[c] == "not enough"]
-    gaps = [c for c in all_series if c not in seen and c not in quiet]
+    why = {c: a.unmeasured(s, end) for c, s in all_series.items()}
+    quiet, gaps = ([c for c in why if why[c] == reason] for reason in ("quiet", "days"))
     if quiet:
         lines += ["", f"**Not enough to measure:** {', '.join(quiet)}. Their labelled wallets are too quiet to be "
                       "where customers pay, so no figure is given."]

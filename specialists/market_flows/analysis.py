@@ -85,6 +85,13 @@ class Series:
                 and not any(first <= d <= last for d, _ in self.breaks()))
 
 
+def unmeasured(s: Series, end: str, window: int = WINDOW) -> str | None:
+    """Why a company gets no figure: "days" could not be read, or its wallets are "quiet". None if it gets one."""
+    if len(s.window(end, window)) < 0.9 * window or len(s.window(end, 14)) < 10:
+        return "days"
+    return None if s.visible(end) else "quiet"
+
+
 def series(days: list[Day]) -> dict[str, Series]:
     grouped: dict[str, list[Day]] = defaultdict(list)
     for d in days:
@@ -133,7 +140,7 @@ def growth(s: Series, end: str | None = None, window: int = WINDOW) -> Range | N
 def shares(all_series: dict[str, Series], end: str, window: int = WINDOW) -> dict[str, Range]:
     """Each visible company's part of what we can see. It is not a share of the whole market."""
     seen = {c: total(s.window(end, window), "deposits") for c, s in all_series.items()
-            if s.visible(end) and len(s.window(end, window)) >= 0.9 * window}
+            if unmeasured(s, end, window) is None}
     out = {}
     for c, r in seen.items():
         others = [o for k, o in seen.items() if k != c]
@@ -221,9 +228,9 @@ def compare(s: Series, published: dict[str, float]) -> dict[str, float]:
             if m in ours and usd > 0 and all(s.visible(f"{m}-{n}") for n in (14, 28))}
 
 
-def confidence(s: Series, book: Book, ratios: dict[str, float]) -> str:
+def confidence(s: Series, book: Book, ratios: dict[str, float], end: str | None = None) -> str:
     """How far to trust a company's totals: visible, well labelled, and in step with published figures."""
-    if not s.visible():
+    if not s.visible(end):
         return "not enough"
     grades = {w.confidence for w in book.wallets if w.company == s.company}
     r = list(ratios.values())
@@ -246,21 +253,24 @@ def records(all_series: dict[str, Series], book: Book, end: str,
     out = []
     for c, s in all_series.items():
         days = s.window(end, window)
-        sure = confidence(s, book, compare(s, (published or {}).get(c, {})))
-        seen = sure != "not enough" and len(days) >= 0.9 * window
+        sure = confidence(s, book, compare(s, (published or {}).get(c, {})), end)
+        why = unmeasured(s, end, window)
+        seen = why is None
         def add(measure: str, r: Range | None, places: int, note: str) -> None:
             out.append({"company": c, "source": "chain", "measure": measure,
                         "value": number(r.value if r else None, places),
                         "low": number(r.low if r else None, places), "high": number(r.high if r else None, places),
                         "confidence": sure if r else "not enough", "from": first, "to": end, "note": note})
-        quiet = "Its labelled wallets are too quiet to be where customers pay."
-        missing = f" {window - len(days)} days could not be read." if len(days) < window else ""
+        missing = f" Days that could not be read: {window - len(days)}." if len(days) < window else ""
+        none = ("Too many days could not be read." + missing if why == "days" else
+                "Its labelled wallets are too quiet to be where customers pay.")
         chain = "Labelled Ethereum wallets only. Not revenue or bets." + missing
-        add("deposits_usd", total(days, "deposits") if seen else None, 0, chain if seen else quiet)
-        add("withdrawals_usd", total(days, "withdrawals") if seen else None, 0, chain if seen else quiet)
-        add("net_flow_usd", net(days) if seen else None, 0, "Not profit. " + chain if seen else quiet)
+        add("deposits_usd", total(days, "deposits") if seen else None, 0, chain if seen else none)
+        add("withdrawals_usd", total(days, "withdrawals") if seen else None, 0, chain if seen else none)
+        add("net_flow_usd", net(days) if seen else None, 0, "Not profit. " + chain if seen else none)
         add("share_of_measured", part.get(c) if seen else None, 4,
-            "Share of the companies we can see, on Ethereum, not of the market." if seen else quiet)
+            "Share of the companies we can see, on Ethereum, not of the market." if seen else
+            "No share, because its deposits could not be measured.")
         g = growth(s, end, window) if seen else None
         add("growth_30d" if window == 30 else f"growth_{window}d", g, 4,
             "Against the same number of days before." if g else "No fair comparison with the days before.")

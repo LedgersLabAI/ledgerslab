@@ -143,10 +143,29 @@ def test_a_wallet_move_that_starts_slowly_is_still_found(slow):
     assert s.breaks() == [(str(START + timedelta(80 + slow)), "gained")] and analysis.growth(s) is None
 
 
-def test_missing_days_are_not_called_quiet_wallets():
-    s = run(made("Acorn", [1000] * 60 + [None] * 6 + [1000] * 14), made("Birch", [1000] * 80))
-    text = report.write(s, BOOK, s["Birch"].last)
+@pytest.mark.parametrize("values", [[1000] * 60 + [None] * 6 + [1000] * 14, [1000] * 74 + [None] * 6])
+def test_missing_days_are_not_called_quiet_wallets(values):
+    s = run(made("Acorn", values), made("Birch", [1000] * 80))
+    end = s["Birch"].last
+    text = report.write(s, BOOK, end)
     assert "Too many days missing:** Acorn" in text and "Not enough to measure" not in text
+    got = {r["measure"]: r for r in analysis.records(s, BOOK, end) if r["company"] == "Acorn"}
+    assert all(r["value"] is None and "quiet" not in r["note"] for r in got.values())
+    assert got["deposits_usd"]["note"] == "Too many days could not be read. Days that could not be read: 6."
+    assert got["share_of_measured"]["note"].startswith("No share")
+
+
+@pytest.mark.parametrize("busy", [1, 2, 3])
+def test_a_short_spike_is_not_a_wallet_move(busy):
+    count = [30] * 60 + [900] * busy + [30] * 40
+    assert run(made("Acorn", [1000] * len(count), count=count))["Acorn"].breaks() == []
+
+
+def test_a_report_for_an_earlier_day_uses_that_day():
+    s = run(made("Acorn", [1000] * 120, count=[100] * 80 + [2] * 40), made("Birch", [1000] * 120))
+    end = str(START + timedelta(75))
+    assert "| Acorn |" in report.write(s, BOOK, end)
+    assert {r["confidence"] for r in analysis.records(s, BOOK, end)[:4]} == {"medium"}
 
 
 def test_a_worked_out_label_needs_outside_support():
