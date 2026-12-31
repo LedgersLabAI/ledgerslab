@@ -37,6 +37,14 @@ LEAST_MODELS, MOST_MODELS = 3, 8
 # The Layer asks a pinned model at most twice for one request (a retry after a
 # timeout or an outage), so that is the most it can bill for one.
 PINNED_ATTEMPTS = 2
+# Kimi, GLM and DeepSeek think at their hardest unless told otherwise, and that thinking
+# used up whole replies: reviews came back cut off or empty (29 Dec 2026).
+EFFORT = "medium"
+# Their makers have no medium: the Layer sends high for it, so these are asked for low.
+MAKER_EFFORT = {"deepseek": "low", "moonshot": "low", "zai": "low"}
+# xAI bills thinking on top of ``max_tokens``, which limits only what it writes. Three
+# times the output price leaves room for it: a charge above the reservation stops the Layer.
+OUTPUT_ROOM = {"xai": 3}
 # The whole request, both tries included. A long review can take minutes.
 CALL_TIMEOUT_S = 482.0
 # A sleeping free instance needs about a minute to wake.
@@ -172,13 +180,15 @@ def layer_team(env, budget, transport=None, *, sleep=None) -> Team:
             team.left_out.append(model)
             continue
         company, asked, price = found
-        budget.prices[(AJLayerProvider.name, model)] = tuple(PINNED_ATTEMPTS * p for p in price)
+        budget.prices[(AJLayerProvider.name, model)] = (
+            PINNED_ATTEMPTS * price[0], PINNED_ATTEMPTS * OUTPUT_ROOM.get(company, 1) * price[1])
         # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA, and
         # only QA, to send text the firewall in front of the Layer can't inspect (27 Dec 2026).
         provider = AJLayerProvider(
             env["AJ_LLM_LAYER_URL"], budget, tier=tier, data_class="non_personal", purpose=QA_PURPOSE,
             encoded=True, pin=model.partition("/")[0], model_pin=asked, listed_as=model,
-            reseller=company if company == "openrouter" else None, timeout=CALL_TIMEOUT_S, **kw)
+            reseller=company if company == "openrouter" else None, timeout=CALL_TIMEOUT_S,
+            effort=MAKER_EFFORT.get(company, EFFORT), **kw)
         provider.watch = watch
         team.providers.append(provider)
     if len(team.providers) < 2:

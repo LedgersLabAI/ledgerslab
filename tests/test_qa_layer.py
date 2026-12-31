@@ -102,6 +102,7 @@ def test_each_reviewer_is_one_exact_model_and_the_maker_counts_whoever_sells_it(
     assert [(r["providers"], r["model"], r["data_class"], r["tier"]) for r in layer.paid] == [
         (["openai"], "gpt-6.2-sol", "non_personal", "standard"), (["xai"], "grok-4.7", "non_personal", "standard"),
         (["openrouter"], "moonshotai/kimi-k3.1-pro", "non_personal", "standard")]
+    assert {r["effort"] for r in layer.paid} == {"medium"}     # or hidden thinking uses up the reply
     assert [d.vendor for d in done] == ["openai", "x-ai", "moonshotai"]
 
 
@@ -114,7 +115,7 @@ def test_a_resold_model_is_refused_when_the_reply_names_another():
 def test_the_reservation_covers_both_tries_at_that_models_price():
     b = budget()
     team(Layer(), b)
-    assert b.price("ajllm", "x-ai/grok-4.7") == (4.0, 12.0)
+    assert b.price("ajllm", "x-ai/grok-4.7") == (4.0, 36.0)       # xAI bills its thinking on top
     assert b.price("ajllm", "moonshotai/kimi-k3.1-pro") == (0.6, 16.0)
 
 
@@ -127,6 +128,13 @@ def test_the_maker_is_replaced_by_openrouter_inside_the_layer_and_a_missing_mode
     assert t.left_out == ["openai/gpt-6.2-sol"] and len(t.providers) == 2
     with pytest.raises(ValueError, match="too few"):
         team(Layer({("xai", "grok-4.7"): (2.0, 6.0)}))
+
+
+def test_a_maker_without_a_medium_effort_is_asked_for_low():
+    layer = Layer({**SALE, ("deepseek", "deepseek-v4-pro"): (1.32, 3.96)})
+    for p in team(layer, LEDGERSLAB_QA_LAYER_MODELS=MODELS + ",deepseek/deepseek-v4-pro").providers:
+        p.complete("s", "hi")
+    assert [r["effort"] for r in layer.paid] == ["medium", "medium", "medium", "low"]
 
 
 def test_a_model_without_a_price_is_left_out():

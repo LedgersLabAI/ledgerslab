@@ -511,7 +511,8 @@ class AJLayerProvider(Provider):
                  data_class: str = "personal", purpose: str = "quadrahelm",
                  pin: str | None = None, model_pin: str | None = None,
                  encoded: bool = False, person_chooses: bool = False,
-                 listed_as: str | None = None, reseller: str | None = None, **kw):
+                 listed_as: str | None = None, reseller: str | None = None,
+                 effort: str | None = None, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
@@ -523,7 +524,8 @@ class AJLayerProvider(Provider):
         ``listed_as``: the name this pinned model has in the spend controls and the
         control registry, instead of the tier.
         ``reseller``: the company the Layer buys the pinned model from, when that is
-        not its maker. ``pin`` stays the maker, which is what independence is judged on."""
+        not its maker. ``pin`` stays the maker, which is what independence is judged on.
+        ``effort``: how hard the model may think; None leaves it at its own default."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -536,7 +538,7 @@ class AJLayerProvider(Provider):
             raise ValueError("a listed name or a reseller needs a model pin")
         if reseller and not model_pin.startswith(f"{pin}/"):
             raise ValueError("a resold model is named vendor/model, by the pinned vendor")
-        self.tier, self.reseller = tier, reseller
+        self.tier, self.reseller, self.effort = tier, reseller, effort
         self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
@@ -585,6 +587,8 @@ class AJLayerProvider(Provider):
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
+        if self.effort:
+            payload["effort"] = self.effort
         if self.person_chooses:
             payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
             if company_choice() and not self.pin:
