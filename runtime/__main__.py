@@ -917,7 +917,7 @@ def cmd_tower(args) -> int:
                 serve_setup(int(os.environ.get("PORT", args.port)), missing, _public_hosts())
                 return 2
             secret = os.environ.get("LEDGERSLAB_TOWER_INGEST_SECRET", "").encode()
-            from .providers import urllib_transport as _transport
+            from .providers import no_redirect_transport as _transport  # sign-in secrets go to one address only
             from .team import team_from_env
             from .hosting import session_secret_from_env
             hosting = {"session": SessionAuth(secret=session_secret_from_env(os.environ)),
@@ -1222,7 +1222,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends,
+                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1308,8 +1308,8 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
 
     One weekly budget in two fixed shares (R4-F2, R5-F1, R5-F2). The agents'
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
-    enforced by OpenRouter through their key's credit limit: every consumer of
-    the key refuses one whose limit is above the share. Layer QA's share is the
+    enforced before every call against the key's weekly usage. The key's own limit
+    may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
     weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
     private repositories have one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
@@ -1335,8 +1335,7 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
         if (not isinstance(data, dict) or (label not in (data.get("label"), data.get("name"))
                                            and not masked_key_matches(data.get("label"), key))):
             raise ValueError("the agents' OpenRouter key does not match LEDGERSLAB_PILOT_KEY_LABEL")
-        if agents_week_ceiling(data) > agents:
-            raise ValueError("the agents' OpenRouter key limit is above their share, agents_weekly_usd")
+        agents_week_ceiling(data)      # refuses a key whose week can't be bounded or read
     # Layer QA's week: the key's week when it resets weekly, else 7 days.
     budget.week_start = layer_week_start((data or {}).get("limit_reset"), now)
     try:
@@ -1381,9 +1380,9 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
 
 
 def agents_week_ceiling(data) -> float:
-    """The most the agents' OpenRouter key can spend in one week: its credit
-    limit, which OpenRouter enforces atomically per key period, not usage plus
-    what is left (QA on #247, R5-F2).
+    """The most OpenRouter itself lets the agents' key spend in one week: its
+    credit limit, enforced atomically per key period, not usage plus what is left
+    (QA on #247, R5-F2). It may be above the agents' share, which the runtime holds.
 
     Only a key whose limit never resets, or resets weekly (Monday 00:00 UTC,
     OpenRouter), bounds one week; BYOK charges must count inside that limit.
@@ -1450,8 +1449,12 @@ def cmd_preflight(args) -> int:
     import os
 
     from .preflight import problems
-    found = problems(os.environ)
-    _emit({"ok": not found, "problems": found})
+    warnings: list[str] = []
+    found = problems(os.environ, warnings)
+    _emit({"ok": not found, "problems": found, "warnings": warnings})
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for text in warnings:          # shown at the top of the run's page; stdout is the JSON
+            print(f"::warning title=Quadrahelm settings::{text}", file=sys.stderr)
     return 1 if found else 0
 
 
@@ -1948,7 +1951,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("qa", help="Quadrahelm QA: review, fix and re-review open pull requests "
                        "(paid; approved workflow on main only)")
     s.add_argument("--pr", type=int, default=0, help="only this pull request")
-    s.add_argument("--max-steps", type=int, default=20)
+    s.add_argument("--max-steps", type=int, default=40)
     s.add_argument("--per-pr-usd", type=float, default=3.0)
     s.add_argument("--others", action="store_true",
                    help="also review AJ's other repositories (LEDGERSLAB_QA_REPOS); scheduled and full manual runs only")

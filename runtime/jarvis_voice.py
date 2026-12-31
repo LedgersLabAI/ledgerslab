@@ -9,7 +9,7 @@ the words answered. The key stays on the server.
 Settings (all optional except the key):
   ELEVENLABS_API_KEY        the key; without it the page uses the browser's own speech
   JARVIS_VOICE=off          switch ElevenLabs off even with a key
-  JARVIS_VOICE_ID           default George (JBFqnCBsd6RMkjVDRZzb), a warm British voice
+  JARVIS_VOICE_ID           default Daniel (onwK4e9ZLuTAKqWW03F9), a steady, formal British voice
   JARVIS_VOICE_TTS_MODEL    default eleven_flash_v2_5 (low latency)
   JARVIS_VOICE_STT_MODEL    default scribe_v2
   JARVIS_VOICE_DAILY_LIMIT  requests per day (default 500)
@@ -26,7 +26,7 @@ import time
 log = logging.getLogger("ledgerslab.jarvis.voice")
 
 API = "https://api.elevenlabs.io/v1"
-DEFAULT_VOICE = "JBFqnCBsd6RMkjVDRZzb"
+DEFAULT_VOICE = "onwK4e9ZLuTAKqWW03F9"
 MAX_TEXT = 1200
 MAX_AUDIO = 10 * 1024 * 1024
 AUDIO_TYPES = ("audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/aac")

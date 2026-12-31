@@ -14,9 +14,12 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
+import time
+from contextlib import contextmanager
 
 from .budget import cost
-from .providers import OpenRouterProvider, ProviderError, urllib_transport
+from .providers import _CALL_ENDS, OpenRouterProvider, ProviderError, urllib_transport
 
 # OpenRouter vendor prefixes a model may come from. The work team is still
 # at least three distinct vendors for autonomous work. Manual pilots retain three.
@@ -62,16 +65,18 @@ def weekly_aggregate(data: dict) -> float:
 def weekly_remaining(data: dict, cap: float) -> float:
     """Spendable USD this week, or raise if the key cannot be verified.
 
-    The key's limit is enforced atomically by OpenRouter across every consumer
-    of the key. When that limit excludes BYOK, BYOK charges would escape the
-    atomic ceiling, so the key is accepted only while it reports no BYOK usage
-    this week: all spend is then credit spend, capped by the provider.
+    ``cap`` (the agents' share of the week) is held here: before every call, the
+    key's own weekly usage, as OpenRouter reports it, is taken off it. A key whose
+    limit is above ``cap`` is accepted, and preflight warns about it (AJ, 30 Dec
+    2026). The limit is still needed: OpenRouter enforces it atomically across
+    every consumer of the key, so it is the last stop if this count is ever wrong,
+    or if runs going at once each see the same money left. When that limit
+    excludes BYOK, BYOK charges would escape it, so the key is accepted only
+    while it reports no BYOK usage this week.
     """
     checks = (
         (isinstance(data, dict), "key metadata is not an object"),
         (isinstance(data, dict) and _positive(data.get("limit")), "key has no positive credit limit"),
-        (isinstance(data, dict) and _positive(data.get("limit")) and data["limit"] <= cap,
-         "key credit limit is above the configured weekly budget or the agents' share of it"),
         (isinstance(data, dict) and "limit_reset" in data
          and data.get("limit_reset") in (None, "weekly"),
          "key limit must reset weekly or never"),
@@ -98,18 +103,62 @@ def weekly_remaining(data: dict, cap: float) -> float:
     return remaining
 
 
+DOUBT_S = 3600.0        # how long a request that may have been billed still counts as under way
+METADATA_S = 60.0       # a whole look at the key, before a paid call's own time limit starts
+
+
+class InFlight:
+    """The most the requests now under way on one key may cost. Agents working at
+    once see the same remaining credit, so each request must fit beside the others.
+    A request that was sent and brought no answer may still be running at the service,
+    with its charge not yet in the credit reading: it keeps counting for ``DOUBT_S``."""
+
+    def __init__(self, clock=time.monotonic):
+        self.lock, self.usd, self.doubtful, self.clock = threading.Lock(), 0.0, [], clock
+
+    def held(self) -> float:
+        return self.usd + sum(usd for until, usd in self.doubtful if until > self.clock())
+
+    @contextmanager
+    def hold(self, bound: float | None, remaining):
+        """``remaining``: called under the lock, so no request ends between the reading and the claim."""
+        with self.lock:
+            self.doubtful = [(until, usd) for until, usd in self.doubtful if until > self.clock()]
+            try:
+                if bound is None or bound + self.held() > remaining():
+                    raise ProviderError("remaining provider credit does not cover the requested token bound")
+            except ProviderError as exc:
+                exc.possibly_billed = False      # refused here: nothing was sent, so nothing is charged
+                raise
+            self.usd += bound
+        try:
+            yield
+        except Exception as exc:
+            if getattr(exc, "possibly_billed", True):
+                with self.lock:
+                    self.doubtful.append((self.clock() + DOUBT_S, bound))
+            raise
+        finally:
+            with self.lock:
+                self.usd -= bound
+
+
 class PilotOpenRouter(OpenRouterProvider):
     """All pilot calls use this dedicated key, while review tracks model vendors."""
     # Only hosts that neither keep nor train on what they are sent (OpenRouter's
     # "zdr" and "data_collection"). A model with no such host is refused by
     # OpenRouter, never sent elsewhere. Required for private code (qa.private_route).
     no_storage = False
+    # How hard the model may think, when its own default is too much (``calmer_effort``).
+    effort = None
 
     def __init__(self, model, budget, key, label, cap, transport=urllib_transport):
         super().__init__(model, budget, api_key=key, transport=transport)
         self.label, self.cap = label, cap
+        self.in_flight = InFlight()        # pilot_providers shares one between the models of a key
 
     def metadata(self, endpoint):
+        token = _CALL_ENDS.set(time.monotonic() + METADATA_S)
         try:
             status, body = self.transport("GET", f"https://{self.host}{endpoint}",
                                           {"Authorization": f"Bearer {self._key}"}, None, 30)
@@ -117,6 +166,8 @@ class PilotOpenRouter(OpenRouterProvider):
                 return json.loads(body)["data"]
         except (KeyError, OSError, TypeError, ValueError):
             pass
+        finally:
+            _CALL_ENDS.reset(token)
         raise ProviderError("OpenRouter pilot metadata unavailable")
 
     def verify_cap(self):
@@ -132,25 +183,57 @@ class PilotOpenRouter(OpenRouterProvider):
             raise _unverified("key does not match LEDGERSLAB_PILOT_KEY_LABEL")
         return weekly_remaining(data, self.cap)
 
+    def credit_left(self) -> float | None:
+        """What one more request may cost on this key now, for sizing a reply; None when it
+        can't be read. Only ``hold`` decides whether a request is sent."""
+        try:
+            left = self.verify_cap()
+        except ProviderError:
+            return None
+        with self.in_flight.lock:
+            return max(left - self.in_flight.held(), 0.0)
+
     def _request(self, system, messages, max_tokens):
-        remaining = self.verify_cap()
         rates = self.budget.price(self.name, self.model)
         prompt_bytes = len(system.encode()) + sum(len(message["content"].encode()) + 16
                                                   for message in messages)
-        if rates is None or cost(rates, prompt_bytes + 32, max_tokens) > remaining:
-            raise ProviderError("remaining provider credit does not cover the requested token bound")
+        bound = None if rates is None else cost(rates, prompt_bytes + 32, max_tokens)
         payload = {"model": self.model, "max_tokens": max_tokens,
                    "provider": {"allow_fallbacks": False},
                    "messages": [{"role": "system", "content": system}, *messages]}
         if self.no_storage:
             payload["provider"].update(zdr=True, data_collection="deny", ignore=[*SAFETY_RETENTION_HOSTS])
-        response = self._post("/api/v1/chat/completions",
-                              {"Authorization": f"Bearer {self._key}",
-                               "Content-Type": "application/json"}, payload)
+        if self.effort:
+            payload["reasoning"] = {"effort": self.effort}
+        with self.in_flight.hold(bound, self.verify_cap):
+            response = self._post("/api/v1/chat/completions",
+                                  {"Authorization": f"Bearer {self._key}",
+                                   "Content-Type": "application/json"}, payload)
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")
         return response
+
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")     # OpenRouter's scale; none switches thinking off
+
+
+def calmer_effort(entry) -> str | None:
+    """The effort to ask for when a model's own default would spend most of a reply
+    on hidden thinking: the strongest it supports up to medium (half the reply).
+    ``entry``: its line in OpenRouter's model list. None: leave the model as it is,
+    because its default is medium or less, or the list doesn't say.
+
+    Kimi and GLM default to "max" (about 95% of the reply) and DeepSeek to "high"
+    (80%), and none of the three takes a limit in tokens. QA's bigger reviews were
+    therefore cut off or empty, and paid for (29 Dec 2026)."""
+    known = entry.get("reasoning") if isinstance(entry, dict) else None
+    if not isinstance(known, dict):
+        return None
+    default, offered = known.get("default_effort"), known.get("supported_efforts")
+    if default not in EFFORTS[2:] or not isinstance(offered, list):
+        return None
+    return next((e for e in ("medium", "low") if e in offered), None)
 
 
 def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, workforce=False, qa=False,
@@ -188,7 +271,7 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
         raise ProviderError("configure exactly three explicit model IDs from distinct pilot vendors")
     providers = [PilotOpenRouter(model, budget, key, label, cap, transport) for model in models]
     for provider in providers:
-        provider.no_storage = no_storage
+        provider.no_storage, provider.in_flight = no_storage, providers[0].in_flight
     providers[0].verify_cap()
     if no_storage:                # before prices: a model left out needs none
         providers = quiet_hosts(providers, [] if left_out is None else left_out)
@@ -212,6 +295,10 @@ def pilot_providers(env, budget, transport=urllib_transport, bench=False, *, wor
         except (KeyError, TypeError, ValueError):
             raise ProviderError("pilot model pricing missing or invalid") from None
         budget.prices[("openrouter", model)] = rate
+    if qa:
+        listed = {entry.get("id"): entry for entry in entries}
+        for provider in providers:
+            provider.effort = calmer_effort(listed.get(provider.model))
     return providers
 
 
