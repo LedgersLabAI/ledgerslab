@@ -475,8 +475,9 @@ def test_a_reply_without_a_status_never_clears(world):
         return code, json.dumps({k: v for k, v in json.loads(raw).items() if k != "status"}).encode()
     screener = world.chainalysis_only()
     assert screener.screen(payout())["outcome"] == "clear"
-    screener.clients = [Chainalysis("k", without_status)]
-    assert rules(screener.screen(payout(n="2"))) == {"WS-1"}
+    screener.clients = [Chainalysis("made-up-key", without_status)]
+    case = screener.screen(payout(n="2"))
+    assert rules(case) == {"WS-1"} and "the assessment is not complete" in case_note(case)
 
 
 @pytest.mark.parametrize("reply, usd, found", [
@@ -514,7 +515,8 @@ TRY = {"WALLET_SCREENING_LIVE": "on", "WALLET_SCREENING_CHAINALYSIS_KEY": "made-
 
 def test_public_wallets_can_be_tried_with_chainalysis_alone(world):
     world.risk[IN] = {"chainalysis": {"risk": "Severe"}}
-    first, second = try_wallets(TRY, world.transport)
+    first, second, shapes = try_wallets(TRY, world.transport)
+    assert shapes.count("chainalysis: GET") == 2 and OUT not in shapes and "Severe" not in shapes
     assert "TEST-1: clear" in first and "TEST-2: hold" in second and "made-up-key" not in first + second
     assert len(world.calls) == 4
 

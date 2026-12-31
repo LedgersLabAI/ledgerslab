@@ -2,7 +2,7 @@
 
 A bot that checks a crypto withdrawal before it is paid. It asks Chainalysis, Arkham and TRM about the wallet, traces where the money came from, looks for other customers who share a wallet, applies fixed rules and writes the case note. The code is in [`specialists/wallet_screening/`](../specialists/wallet_screening/).
 
-**Status:** built and tested with made-up data. The only real call so far was one key check with Chainalysis. It is not connected to any payment system. Live use is off until a person switches it on.
+**Status:** built and tested with made-up data. The only real calls so far were tests of Chainalysis: one key check and three public wallets. It is not connected to any payment system. Live use is off until a person switches it on.
 
 See it work, for free and with nothing leaving the machine:
 
@@ -50,7 +50,7 @@ WALLET_SCREENING_PROVIDERS=chainalysis
 WALLET_SCREENING_TRY=ethereum:<address>,bitcoin:<address>
 ```
 
-It takes up to 10 wallets, and each can count towards the provider's paid usage. Nothing is stored. The notes show what the provider said, so run it only where the output is private. The key check goes first if both are on.
+It takes up to 10 wallets, and each can count towards the provider's paid usage. Nothing is stored. After the notes it lists the names and kinds of the fields in each reply. The notes show what the provider said, so run it only where the output is private. The key check goes first if both are on.
 
 ## How links and traces work
 
@@ -61,7 +61,7 @@ It takes up to 10 wallets, and each can count towards the provider's paid usage.
 
 | Provider | Used for | Where the request shape comes from |
 | --- | --- | --- |
-| Chainalysis Address Screening | Risk, owner, exposure, sanctions identifications | Two open-source clients ([1](https://codeclimate.com/github/synapsecns/sanguine/contrib/screener-api/chainalysis/chainalysisapi.go/source), [2](https://pkg.go.dev/github.com/0xFredZhang/chainalysis-go)). One real reply, about an address nobody owns, had the expected fields on 31 December 2026. It listed no exposures, so how those look is **not confirmed**. A reply whose `status` isn't `COMPLETE` never clears a withdrawal; that value comes from public integrations, not Chainalysis's own reference. |
+| Chainalysis Address Screening | Risk, owner, exposure, sanctions identifications | Two open-source clients ([1](https://codeclimate.com/github/synapsecns/sanguine/contrib/screener-api/chainalysis/chainalysisapi.go/source), [2](https://pkg.go.dev/github.com/0xFredZhang/chainalysis-go)). Four real replies on 31 December 2026 had the expected fields. A sanctioned wallet escalated, and an exchange's and a foundation's cleared, which confirms that `COMPLETE` is the finished value; any other `status` never clears. No reply listed an exposure with an amount, not even the exchange's, so how contact with other wallets is reported, and whether the plan includes it, is **not confirmed**. |
 | Arkham | Risk scores, owner labels, owner groups, transfers and bridges | [Its own documentation](https://arkm.com/llms-full.txt), except `clusterIds`, the `chain` setting on the owner request and the type name it gives a bridge, which are **not confirmed**. Risk scores are a paid add-on in beta. |
 | TRM Wallet Screening | Risk, owner and exposure, split by ownership, counterparty and indirect | [An open-source client](https://beta.pkg.go.dev/github.com/synapsecns/sanguine/contrib/screener-api@v0.7.0/trmlabs) for the reply. The path, sign-in and chain names are **not confirmed**, because its reference needs a customer login. |
 
