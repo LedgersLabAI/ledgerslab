@@ -136,12 +136,16 @@ class Cases:
         return self._append(subject, "access", {"person_id": person.id})
 
     def propose(self, subject: str, agent: str, action: str, details: dict, role: str,
-                hours: float = 24) -> str:
-        """Ask a person with ``role`` to decide. Returns the id that the decision must name."""
+                hours: float = 24, not_by: Iterable[str] = ()) -> str:
+        """Ask a person with ``role`` to decide. Returns the id that the decision must name.
+
+        ``not_by`` lists the ids of people who may not decide this one, such as whoever made
+        the choice that is now in dispute."""
         if not (agent and action and role) or not 0 < hours <= 24 * 30:
             raise ValueError("a proposal needs an agent, an action, a role and a time limit")
         return self._append(subject, "proposal", {
             "agent": agent, "action": action, "details": details, "role": role,
+            "not_by": sorted(not_by),
             "expires": float(self._clock()) + hours * 3600})
 
     def decide(self, proposal: str, proof: object, decision: str, note: str, recheck: Recheck) -> str:
@@ -161,6 +165,8 @@ class Cases:
         subject, asked = row[0], json.loads(row[1])
         if asked["role"] not in person.roles:
             raise NotAllowed(f"this needs the role {asked['role']}")
+        if person.id in asked["not_by"]:
+            raise NotAllowed("this person took part in what is being decided")
 
         def check(cur):
             if cur.execute("SELECT 1 FROM entries WHERE subject = ? AND kind = 'decision' "
