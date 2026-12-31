@@ -196,6 +196,20 @@ def test_actions_need_operator_and_confirmation(tmp_path):
         j.execute(r["proposal"]["token"])                     # one use only
 
 
+def test_a_new_task_can_carry_its_own_spending_limit(tmp_path):
+    writer, bodies = Writer(), []
+    j, _ = make_jarvis(tmp_path, writer=writer)
+    j.poll()
+    writer.create = lambda title, body, labels: bodies.append(body) or Writer.create(writer, title, body, labels)
+    r = respond(j, "create a task: make sign-in load faster with a limit of $2.50", can_write=True)
+    assert "at most $2.50" in r["reply"] + json.dumps(r["proposal"]) and "limit" not in r["proposal"]["summary"].split("”")[0]
+    j.execute(r["proposal"]["token"])
+    assert "\nBudget: $2.50\n" in bodies[0]
+    assert respond(j, "create a task: make sign-in load faster with a limit of $0", can_write=True)["proposal"] is None
+    r = respond(j, "create a task: explain the $5 limit on the spend page", can_write=True)      # words, not a limit
+    assert "at most" not in r["proposal"]["summary"]
+
+
 def test_create_task_and_unverified_writes_are_not_reported_done(tmp_path):
     writer = Writer()
     j, _ = make_jarvis(tmp_path, writer=writer)

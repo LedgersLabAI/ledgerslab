@@ -46,7 +46,7 @@ MAX_TOKENS = 600
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
-PAGES = ("needs-you", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "map", "replay",
+PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "calls", "behind", "map", "replay",
          "performance", "learning", "memory", "missions", "projects", "controls", "settings")
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
@@ -55,7 +55,7 @@ MAX_CHANGES = 5
 NOT_UNDERSTOOD = "I didn't recognise an instruction I can carry out."
 
 COMMANDS = (
-    "create a task: <one clear sentence of what to build or change in Ledger's Lab>",
+    "create a task: <one clear sentence of what to build or change in Ledger's Lab> [with a limit of $N]",
     "investigate <question to research and report on>",
     "pause #N", "resume #N", "prioritise #N", "deprioritise #N",
     "mark #N ready",

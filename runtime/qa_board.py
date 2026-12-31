@@ -8,7 +8,8 @@ no model and writes nothing, to GitHub or to disk.
 
 What it may show is a fixed list, because a reviewed repository can be private
 and its code must not be kept here: number, title, link,
-draft, verdict, round, reviewer, time, cost and how many findings are open.
+draft, verdict, round, reviewer, time, cost, how many findings are open, whether
+it goes to staging or to the live version, and whether GitHub would merge it.
 Finding text, file names, code, branches and commit ids never leave this
 module. Rows live in memory only and are re-read when a pull request changes.
 """
@@ -38,6 +39,10 @@ REVIEWING_SECONDS = 3600  # a reservation with no result is "reviewing" for one 
 VERDICTS = ("review", "signoff")
 STATES = ("passed", "changes", "advisory", "person", "reviewing", "unfinished", "outdated",
           "not_reviewed", "unknown")
+DECIDE = ("passed", "advisory", "person")     # QA has finished: a person's decision is next
+MERGES = {"clean": "ready", "unstable": "ready", "has_hooks": "ready", "blocked": "blocked", "behind": "behind",
+          "dirty": "conflict", "draft": "draft"}   # GitHub's own word for whether it can merge
+MAX_MERGE_READS = 20
 NAME = re.compile(r"[A-Za-z0-9_./:@+-]{1,120}")
 
 
@@ -181,7 +186,19 @@ class QABoard:
         for pr in pulls:
             if fresh.get(pr["number"]) is not None and pr.get("updated_at"):
                 self._rows[(name, pr["number"])] = (pr["updated_at"], fresh[pr["number"]])
-        return [self._row(repo, pr, fresh.get(pr["number"]), now) for pr in pulls], waiting
+        rows = [self._row(repo, pr, fresh.get(pr["number"]), now) for pr in pulls]
+        ask = [r for r in rows if r["state"] in DECIDE][:MAX_MERGE_READS]
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            for row, can in zip(ask, pool.map(lambda r: self._can_merge(name, r["number"]), ask)):
+                row["merge"] = can
+        return rows, waiting
+
+    def _can_merge(self, name, number) -> str:
+        """Whether GitHub would merge it now: its required checks, approvals and conflicts in one word."""
+        try:
+            return MERGES.get(str(self._get(name, f"/pulls/{int(number)}").get("mergeable_state")), "unknown")
+        except Exception:  # noqa: BLE001  unknown is said as unknown
+            return "unknown"
 
     def _history(self, name, repo, pr) -> list[dict] | None:
         """This pull request's records, or None when they can't be read whole."""
@@ -203,7 +220,9 @@ class QABoard:
     def _row(repo, pr, history, now) -> dict:
         row = {"number": pr["number"], "title": _safe(pr.get("title"), 200), "draft": bool(pr.get("draft")),
                "url": f"https://github.com/{repo}/pull/{int(pr['number'])}",
-               "updated_at": _iso(pr.get("updated_at"))}
+               "updated_at": _iso(pr.get("updated_at")), "merge": None,
+               "goes_to": {"staging": "staging", "main": "live", "master": "live"}.get(
+                   str((pr.get("base") or {}).get("ref")), "other")}
         if history is None:
             return {**row, "state": "unknown", "last_verdict": None, "rounds": None, "vendor": None, "model": None,
                     "reviewed_at": None, "findings": None, "person_decides": False, "cost_usd": None}

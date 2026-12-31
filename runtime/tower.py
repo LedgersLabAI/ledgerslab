@@ -822,6 +822,16 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if self._admin():
                     self._json(200, centre.view())
                 return None
+            if parsed.path == "/api/control/calls":
+                if self._admin():
+                    query = parse_qs(parsed.query)
+                    try:
+                        found = centre.calls(*((query.get(k) or [d])[0][:200] for k, d in
+                                               (("window", "week"), ("project", ""), ("model", ""))))
+                    except ValueError:
+                        return self._json(400, {"error": "unknown window"})
+                    self._json(200, found)
+                return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
                 return self._reply(200, kind, (ASSETS / file).read_bytes())

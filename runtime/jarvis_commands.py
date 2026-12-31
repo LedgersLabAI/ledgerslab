@@ -775,6 +775,13 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     if m or m2:
         investigation = bool(m2) or (m and m[1].lower() in ("investigation", "research mission", "mission"))
         what = (m[2] if m else m2[1]).strip().rstrip(".")
+        # "... with a limit of $2": the most it may spend, written as the task's own Budget line.
+        cap = re.search(r"[\s,;]+(?:with\s+)?(?:an?\s+)?(?:spending\s+)?(?:limit|budget)(?:\s+of)?\s+\$([0-9]{1,4}(?:\.[0-9]{1,2})?)$",
+                        what, re.I)
+        what = what[:cap.start()].rstrip() if cap else what
+        if cap and not 0 < float(cap[1]) <= 1000:
+            out["reply"] = "A task's limit can be from $0.01 to $1000. How much may it spend?"
+            return out
         existing = re.fullmatch(r"(?:please\s+)?(?:start|run|open|kick off)\s+(?:the\s+)?(?:task|issue)\s+"
                                 r"#?([1-9][0-9]{0,6})(?:\s+(?:with|at|for|on|now)\b.*)?[.!?]?", text.strip(),
                                 re.I)
@@ -806,12 +813,14 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                    "competing explanations and a recommendation.\n- Unverified claims are marked as such.\n"
                    if investigation else
                    "- The change is limited to what is described above.\n- Tests pass.\n")
+                + (f"\nBudget: ${cap[1]}\n" if cap else "")
                 + "\n_Created through Quadrahelm by the administrator._")
         labels = ["agent-task", "ready"] + (["documentation"] if investigation else [])
         note = (" Two agents" if re.search(r"\b(two|2)\b", low) else "")
         summary = (f"I'll open an issue on {repo} titled “{title}”, labelled {', '.join(labels)}, so the "
                    "autonomous queue assigns a builder, an independent challenger and a verifier from "
-                   "three different vendors.")
+                   "three different vendors."
+                   + (f" It may spend at most ${cap[1]}." if cap else ""))
         if note:
             summary += " Every task already gets two independent reviewers besides its builder."
         return propose({"kind": "create_task", "project": project, "title": title, "body": body,

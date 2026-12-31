@@ -337,19 +337,19 @@
 
   // Fewer places in the menu: related pages share one place, with tabs.
   const TAB_GROUPS = [
-    [["needs-you", "Needs you"], ["command", "Conversation"]],
+    [["needs-you", "Needs you"], ["merge", "Ready to merge"], ["newtask", "New task"], ["command", "Conversation"]],
     [["deploy", "Live map"], ["map", "Agent map"]],
     [["tasks", "Tasks"], ["prs", "Pull requests"], ["qa", "QA reviews"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
     [["projects", "Projects"], ["missions", "Missions"]],
-    [["ledger", "Spend"], ["performance", "Performance"]],
+    [["ledger", "Spend"], ["calls", "Single calls"], ["performance", "Performance"]],
     [["learning", "Learning"], ["memory", "Collective memory"]],
     [["settings", "Settings"], ["controls", "Controls"]],
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
-  const SCREENS = {"needs-you": "Needs you", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
-    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide"};
-  const ABOUT = {"needs-you": "What is waiting for you", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
-    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works"};
+  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
+    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide"};
+  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
+    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works"};
   const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
   let current = null;
   function mount(focus) {
@@ -390,6 +390,7 @@
   // On one record, a trail back to the list it came from.
   function crumbs(r, page) {
     const box = $("crumbs"); box.hidden = !r.parts[1]; if (box.hidden) return;
+    if (page.up) { const [href, name] = page.up(r); box.replaceChildren(h("a", {class: "upone", href, text: "‹ Back"}), h("a", {href, text: name}), h("i", {text: "›", "aria-hidden": "true"}), h("span", {text: $("page-title").textContent})); return; }
     const list = SCREENS[r.name] || r.name;
     box.replaceChildren(h("a", {class: "upone", href: link(r.name), text: "‹ Back"}), h("a", {href: link(r.name), text: list}), h("i", {text: "›", "aria-hidden": "true"}), h("span", {text: $("page-title").textContent === page.title ? (r.name === "tasks" ? "#" : "") + r.parts[1] : $("page-title").textContent}));
   }
@@ -456,7 +457,7 @@
   }
 
   function describeEvent(e) {
-    const who = e.agent ? peerOf(e.agent) : "";
+    const who = e.agent ? agentName(peerOf(e.agent)) : "";
     const t = e.task ? ` #${e.task}` : "";
     switch (e.kind) {
       case "stage.started": return `${who} started ${e.function}${t}`;
@@ -497,6 +498,9 @@
     const target = x.task ? (() => { const t = state.tasks.find((y) => y.id === x.task); return t ? taskHref(t) : null; })() : null;
     const repo = target ? null : repoOf(x.project);
     const body = [h("b", {}, ghText(x.text, repo)), x.evidence && x.evidence.length ? h("small", {}, ghText("Evidence: " + x.evidence.slice(0, 3).join(" · "), repo)) : null];
+    // A bug of Quadrahelm's own (runtime/bugs.py): say it is fixed, or that it isn't one.
+    const id = x.kind === "bug" && String(x.id || "").replace(/^bug:/, ""), mark = (status, text) => h("button", {type: "button", class: "btn", text, on: {click: (e) => { e.target.disabled = true; api("/api/jarvis/bugs/mark", {id, status}).then(() => { state.signals = state.signals.filter((y) => y !== x); mount(); }).catch((err) => { e.target.disabled = false; e.target.textContent = "Not saved: " + err.message; }); }}});
+    if (id && state.operator) body.push(h("div", {class: "btn-row"}, mark("fixed", "Mark as fixed"), mark("ignored", "Not a bug")));
     return h("li", {}, target ? h("a", {href: target, class: "lvl-" + x.level}, body) : h("div", {class: "item lvl-" + x.level}, body));
   }
   function liveItem(a) {
@@ -564,7 +568,7 @@
       inner = [h("span", {class: "t", text: ago(e.ts)}), v ? vav(v, 26) : null, h("b", {text: v ? vendorName(v) : (e.actor || "")}),
         h("span", {class: "spacer muted"}, target ? describeEvent(e) : ghText(describeEvent(e), repoOf(e.project))), tag];
     }
-    return target ? h("a", {class: "feed-row", href: target}, inner) : h("div", {class: "feed-row"}, inner);
+    return e.id || target ? h("a", {class: "feed-row", href: e.id ? recordHref("event", e.id) : target}, inner) : h("div", {class: "feed-row"}, inner);
   }
   PAGES.dashboard = {title() { const hr = new Date().getHours(), name = myName(); return (hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening") + (name ? ", " + name : ""); }};
   // What each small panel round the globe says. A figure that couldn't be read is "Unknown", never a zero.
@@ -589,6 +593,7 @@
       {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
       {page: "projects", name: "Projects", big: String(linked.length), small: "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
       {page: "deploy", name: "Deploy", big: on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
+      {page: "behind", name: "Behind the scenes", big: String(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: "jobs running now", loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
       {page: "controls", name: "Safety", big: !sw ? "Unknown" : sw.master_stop ? "Stopped" : sw.llm_stop ? "AI is off" : "Running", small: !sw ? "controls not read" : sw.master_stop ? "all agents stopped" : sw.llm_stop ? "no model may answer" : "nothing stopped", loud: sw && (sw.master_stop || sw.llm_stop) ? 3 : 0},
     ];
@@ -627,6 +632,116 @@
       theirs.replaceChildren(...(done.length ? done.map(feedRow) : [h("p", {class: "muted", text: "No events recorded yet."})]));
     }};
   }};
+
+  // ---- Ready to merge: what QA has finished with, from GitHub. Merging itself stays with a person, on GitHub.
+  const MERGE_WORD = {ready: ["passed, it can go in", "good"], blocked: ["not all passed or approved yet", "warn"], behind: ["needs the latest version first", "warn"], conflict: ["it conflicts with newer work", "bad"], draft: ["still a draft", ""], unknown: ["not known yet", ""]};
+  const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
+  const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
+    .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
+  PAGES.merge = {title: "Ready to merge", sub: "Checked by QA. A merge can only be reversed with a new change, so it is always your decision.", mount(root) {
+    const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
+    const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
+    function draw() {
+      const list = awaiting(qaBoard), unread = qaBoard ? qaBoard.projects.filter((v) => v.status !== "connected").map((v) => v.project) : [], unsure = qaBoard ? qaBoard.projects.flatMap((v) => v.pulls).filter((p) => p.state === "unknown" && !p.draft).length : 0;
+      body.replaceChildren(...[unread.length ? h("div", {class: "notice warn", text: `Not read: ${unread.join(", ")}. Anything ready there isn’t shown.`}) : null,
+        unsure ? h("div", {class: "notice warn"}, `QA’s result couldn’t be read for ${plural(unsure, "pull request")}. `, h("a", {href: link("qa"), text: "See QA reviews"})) : null,
+        ...(list.length ? list.map((p) => h("section", {class: "glass panel big"}, h("header", {}, h("h2", {}, h("a", {href: recordHref("qa", p.project + "#" + p.number), text: `#${p.number} ${p.title}`})), badge(p.state === "passed" && p.merge === "ready" ? "ready for you" : "you decide", p.state === "passed" && p.merge === "ready" ? "good" : "warn")),
+          h("div", {class: "sg-rows"}, line("Checks on GitHub", MERGE_WORD[p.merge] || MERGE_WORD.unknown), line("QA review", p.state === "passed" ? ["no problems found", "good"] : p.state === "advisory" ? ["passed, you confirm", "warn"] : ["QA stopped, so it’s your decision", "warn"]),
+            line("Goes to", GOES[p.goes_to] || GOES.other), h("div", {class: "sg-row"}, h("b", {text: "QA cost"}), h("span", {class: "mono", text: p.cost_usd == null ? "unknown" : "$" + p.cost_usd.toFixed(2)}))),
+          h("div", {class: "btn-row"}, h("a", {class: "btn go", href: p.url, target: "_blank", rel: "noopener noreferrer", text: "Review and merge on GitHub ↗"})))) : [stateBox(qaBoard && unread.length < qaBoard.projects.length ? (unsure || unread.length ? "Nothing else is waiting to be merged." : "Nothing is waiting to be merged.") : "QA’s results couldn’t be read.")])].filter(Boolean));
+    }
+    if (qaBoard) draw();
+    readHome().then(() => { if (!gone) draw(); });
+    return {leave() { gone = true; }};
+  }};
+
+  // ---- New task: say what you want, see how it will run and what jobs like it cost, then confirm
+  const middle = (l) => { const x = [...l].sort((a, b) => a - b), n = x.length; return n % 2 ? x[(n - 1) / 2] : (x[n / 2 - 1] + x[n / 2]) / 2; };
+  function pastJobs() {
+    const took = (state ? state.tasks : []).filter((t) => t.status === "merged").map((t) => { const at = t.journal.map((x) => x.ts).filter(Boolean); const end = t.prs.map((p) => isoTs(p.merged)).filter(Boolean); return at.length && end.length ? (Math.max(...end) - Math.min(...at)) / 60 : 0; }).filter((m) => m > 0);
+    const led = control && control.ledger && control.ledger.status === "connected" ? control.ledger.tasks : null, n = led ? led.completed_or_merge_ready : 0;
+    return {minutes: took.length >= 5 ? middle(took) : null, usd: n >= 5 ? led.cost_per_completed_task_usd : null};
+  }
+  PAGES.newtask = {title: "New task", sub: "Ledger’s Lab. Nothing starts until you say yes.", mount(root) {
+    const what = h("textarea", {id: "task-what", maxlength: "600", rows: "3", placeholder: "Make the sign-in page load faster"}), cap = h("input", {id: "task-cap", type: "number", min: "1", max: "1000", step: "1", inputmode: "decimal", placeholder: "none"});
+    const note = h("p", {class: "muted", role: "status"}), cost = h("b", {class: "mono"}), time = h("b", {class: "mono"}), why = h("p", {class: "muted"});
+    const step = (a, b, c, on) => h("div", {class: on ? "on" : ""}, h("span", {text: a}), h("b", {text: b}), h("small", {text: c}));
+    const box = (name, el) => h("div", {class: "stat-box"}, h("span", {text: name}), el);
+    root.append(h("form", {class: "glass panel big", on: {submit: (e) => { e.preventDefault(); const t = what.value.trim().replace(/\s+/g, " ").replace(/[.\s]+$/, ""); if (t.length < 8) { note.textContent = "Say what you’d like in a sentence."; what.focus(); return; }
+        note.textContent = ""; ask(`create a task: ${t}${Number(cap.value) > 0 ? ` with a limit of $${Number(cap.value)}` : ""}`); }}},
+      h("label", {class: "nt-label", for: "task-what", text: "What would you like built?"}), what,
+      h("div", {class: "sg-flow"}, step("Build", "1", "AI", true), step("Review", "2", "other AIs"), step("Tests", "✓", "must pass"), step("Staging", "→", "live is your yes")),
+      h("div", {class: "stat-row two"}, box("About", cost), box("Takes about", time), h("label", {class: "stat-box"}, h("span", {text: "Limit, in $"}), cap)), why, note,
+      h("div", {class: "btn-row"}, h("button", {class: "btn go", type: "submit", text: "Set it up"}))));
+    const update = () => { const past = pastJobs(); cost.textContent = past.usd == null ? "unknown" : usd(past.usd); time.textContent = past.minutes == null ? "unknown" : past.minutes < 90 ? Math.round(past.minutes) + " min" : (past.minutes / 60).toFixed(1) + " h";
+      why.textContent = (past.usd == null || past.minutes == null ? "Unknown means there aren’t at least five finished jobs to judge from yet. " : "From finished jobs here, not only ones like it. ") + "Without a limit, a task gets $5, $15 or $40 by its size.";
+      const off = writesNote() || (canWrite() ? "" : "New tasks can’t be created from here."); if (off) note.textContent = off; };
+    loadControl().then(update);
+    return {update};
+  }};
+
+  // ---- Behind the scenes: what runs by itself, and the parts inside every task
+  const JOBS = [["ledgerslab", "Picks up ready tasks", "Builds, reviews and tests each one with different AIs.", "Every hour, and when a task is ready"], ["missions", "Works on your other repositories", "Moves approved missions forward. It never merges.", "Every hour"],
+    ["self-improve", "Weekly self-improvement", "Agents study their own results and propose one change.", "Looks every day, works once a week"], ["elastic", "Bigger agent teams", "Splits one large task between many agents.", "When you start it"], ["bench", "Benchmark tests", "Measures whether a change made the agents better.", "When you start it"], ["preflight", "Settings check", "A free check before any paid work.", "When you start it"]];
+  const PARTS = {scout: ["A free look first", "Reads the task before any money is spent, and flags what is unclear."], router: ["Choosing the model", "Picks the builder from measured results, not by turn."], redteam: ["Red team", "Tries to break each change after the review and before the final check."], compete: ["Two builds compared", "Two AI companies build the same task, and the better one goes forward."], evidence: ["What is proven", "Shows what a task’s signed records actually prove, and nothing more."], context: ["Shared task context", "Saves a signed picture of the project, so agents don’t lose their place."], elastic: ["Splitting big tasks", "Breaks a large task into parts and sizes the team to fit."], workforce: ["Calling in help", "Adds another agent when a team is stuck."], bench: ["Exam before changes", "Every change to models or prompts must pass a fixed set of tasks first."], rsi: ["Judging a new version", "Tests a proposed agent version against the current one before a person decides."], repo_profile: ["Learning a new repository", "Reads a newly connected repository to understand how it is built."], worker: ["Long jobs", "Keeps work going when a job would run out of time."]};
+  PAGES.behind = {title: "Behind the scenes", sub: "What runs quietly in the background, and when I last saw it run", mount(root) {
+    const jobs = h("div", {class: "card-grid bh"});
+    root.append(jobs, h("p", {class: "muted"}, "I read only the latest runs, and I can’t see which switches are on. ", h("a", {href: link("runs"), text: "All the runs I can see"})),
+      panel("Inside every task", {note: `${Object.keys(PARTS).length} parts`}, h("div", {class: "drows"}, Object.entries(PARTS).map(([k, [name, text]]) => drillRow(recordHref("part", k), name, text)))));
+    return {update() {
+      const seen = state ? state.runs || [] : [];
+      jobs.replaceChildren(...JOBS.map(([flow, name, text, often]) => { const last = seen.filter((x) => x.workflow === flow).sort((a, b) => (b.started || 0) - (a.started || 0))[0], word = last && (last.conclusion || last.status || "unknown").replace(/_/g, " ");
+        return h(last ? "a" : "article", {class: "glass stat", href: last ? recordHref("run", last.id) : null}, h("h3", {text: name}), h("p", {text}), h("p", {class: "muted", text: often}), badge(last ? `${word}${last.started ? ", " + ago(last.started) : ""}` : "no recent run seen", !last ? "" : word === "success" ? "good" : word === "failure" ? "bad" : ACTIVE_RUN.includes(last.status) ? "live" : "")); }));
+    }};
+  }};
+
+  // ---- Single calls: the level below any spending figure
+  PAGES.calls = {title: "Single calls", nav: "ledger", sub: "Every model call behind the figures", mount(root, r) {
+    const w = ["hour", "day", "week", "month"].includes(r.q.get("w")) ? r.q.get("w") : "week", who = r.q.get("project") || "", model = r.q.get("model") || "", body = h("div", {class: "stack"}, stateBox("Reading the ledger…")); let gone = false;
+    root.append(h("div", {class: "chips"}, [["hour", "This hour"], ["day", "Today"], ["week", "This week"], ["month", "This month"]].map(([k, text]) => h("a", {class: "chip" + (k === w ? " on" : ""), href: link("calls", {w: k, project: who, model}), text})), who || model ? h("a", {class: "chip", href: link("calls", {w}), text: `${who || model} ✕`, "aria-label": `Showing only ${who || model}. Show all`}) : null), body);
+    api(`/api/control/calls?window=${w}&project=${encodeURIComponent(who)}&model=${encodeURIComponent(model)}`, undefined, {soft: true}).then((d) => {
+      if (gone) return; for (const c of d.calls) seenCalls.set(String(c.id), c);
+      body.replaceChildren(d.status !== "connected" ? stateBox("Unknown: this host has not received the spending ledger, so there are no calls to show.") : !d.calls.length ? stateBox("No calls in this time.") :
+        panel(plural(d.total, "call"), {note: d.total > d.calls.length ? `the latest ${d.calls.length}` : "newest first"}, h("div", {class: "drows"}, d.calls.map((c) => drillRow(recordHref("call", c.id), `${callWho(c)}${c.function ? ", " + (FN[c.function] || c.function).toLowerCase() : ""}`, `${c.task || "no task recorded"} · ${stamp(c.ts)}`, callCost(c))))));
+    }).catch((err) => { if (!gone) body.replaceChildren(stateBox(err.status === 401 ? "Sign in as the administrator to see spending." : "The calls couldn’t be read: " + err.message)); });
+    return {leave() { gone = true; }};
+  }};
+  const seenCalls = new Map(), callWho = (c) => { const v = vendorOf({vendor: String(c.model).split("/")[c.model.split("/").length > 2 ? 1 : 0]}); return v ? vendorName(v) : c.model; };
+  const callCost = (c) => c.status === "released" ? "nothing, it didn’t run" : c.status === "reserved" ? `up to $${(c.reserved_usd || 0).toFixed(2)}` : c.actual_usd != null ? (c.estimated ? "about " : "") + "$" + c.actual_usd.toFixed(c.actual_usd < .1 ? 4 : 2) : "unknown";
+
+  // ---- One record: the last level. What it says in words, what it belongs to, and the record itself, unchanged
+  const recordHref = (kind, id) => `#/record/${kind}/${encodeURIComponent(id)}`, journalKey = (x) => `${x.project}#${x.number}@${x.ts}@${x.peer}`;
+  const drillRow = (href, title, text, tag) => h("a", {class: "drow", href}, h("span", {}, h("b", {text: title}), text ? h("small", {text}) : null), tag ? (tag instanceof Node ? tag : h("em", {text: tag})) : null, h("i", {text: "›", "aria-hidden": "true"}));
+  const taskRow = (name, n) => { const t = state && state.tasks.find((x) => x.number === n && (!name || x.project === name)); return n ? drillRow(taskHrefN(name || "Ledger’s Lab", n), t ? `#${n} ${t.title}` : `Task #${n}`, "The task it belongs to") : null; };
+  const eventsFor = (fit) => events.filter(fit).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12).map((e) => drillRow(recordHref("event", e.id), describeEvent(e), stamp(e.ts)));
+  const RECORDS = {
+    event: {list: "replay", find: (id) => events.find((e) => String(e.id) === id), title: (e) => describeEvent(e), facts: (e) => [["When", stamp(e.ts)], ["Project", e.project || "not recorded"], ["Agent", e.agent ? agentName(peerOf(e.agent)) : "none"], ["Stage", e.function || "none"], ["Tests", e.tests_passed === true ? "passed" : e.tests_passed === false ? "failed" : "not reported"]], rows: (e) => [taskRow(e.project, e.task), e.pr ? drillRow(recordHref("pr", `pr:${e.project}#${e.pr}`), `Pull request #${e.pr}`, "The change it is about") : null], url: (e) => e.url},
+    pr: {list: "prs", find: (id) => state.prs.find((p) => p.id === id), title: (p) => `#${p.number} ${p.title}`, facts: (p) => [["State", p.state + (p.draft ? ", draft" : "")], ["Project", p.project], ["Branch", p.branch || "unknown"], ["Merged", p.merged ? stamp(isoTs(p.merged)) : "not merged"], ["Version", p.head || "unknown"]], rows: (p) => { const t = state.tasks.find((x) => x.project === p.project && x.prs.some((y) => y.number === p.number)), q = qaRow(p.project + "#" + p.number); return [t ? taskRow(t.project, t.number) : null, q ? drillRow(recordHref("qa", p.project + "#" + p.number), "QA review", (QA_STATE[q.state] || QA_STATE.unknown)[0]) : null, ...eventsFor((e) => e.pr === p.number && (!e.project || e.project === p.project))]; }, url: (p) => p.url},
+    qa: {list: "qa", find: (id) => qaRow(id), title: (p) => `QA review of #${p.number}`, facts: (p) => [["Change", p.title], ["Result", (QA_STATE[p.state] || QA_STATE.unknown)[0]], ["Problems", p.findings ? `${p.findings.blocking} blocking, ${p.findings.other} other` : "not recorded"], ["Reviewed by", p.vendor ? vendorName(vendorOf({vendor: p.vendor}) || p.vendor) : "nobody yet"], ["Model", p.model || "not recorded"], ["Rounds", p.rounds], ["Cost", p.cost_usd == null ? "unknown" : "$" + p.cost_usd.toFixed(2)], ["When", p.reviewed_at ? stamp(p.reviewed_at) : "not yet"]], rows: (p) => [state.prs.some((x) => x.id === `pr:${p.project}#${p.number}`) ? drillRow(recordHref("pr", `pr:${p.project}#${p.number}`), `#${p.number} ${p.title}`, "The change it reviewed") : null], note: "The findings themselves stay on GitHub, because a repository can be private.", url: (p) => p.url},
+    run: {list: "runs", find: (id) => state.runs.find((x) => String(x.id) === id), title: (x) => x.name, facts: (x) => [["Result", (x.conclusion || x.status || "unknown").replace(/_/g, " ")], ["Workflow", x.workflow], ["Project", x.project], ["Started by", x.event || "not recorded"], ["Started", x.started ? stamp(x.started) : "unknown"], ["Finished", x.completed ? stamp(x.completed) : "not yet"]], rows: (x) => [x.issue ? taskRow(x.project, x.issue) : null], url: (x) => x.url},
+    journal: {list: "journal", find: (id) => journal().find((x) => journalKey(x) === id), title: (x) => `${agentName(x.peer)} ${x.action} ${x.function}`, facts: (x) => [["When", stamp(x.ts)], ["Attempt", x.attempt || 1], ["Tests", x.tests_passed === true ? "passed" : x.tests_passed === false ? "failed" : "not reported"], ["Signature", x.verified ? "verified" : "not checked here"], ["Why", x.reason || "not recorded"]], rows: (x) => [taskRow(x.project, x.number), drillRow(agentHref(x.peer), agentName(x.peer), "The agent that did it")], text: (x) => x.findings, url: (x) => { const t = state.tasks.find((y) => y.project === x.project && y.number === x.number); return t && t.url; }},
+    lesson: {list: "memory", need: () => (memory && memory.lessons ? null : api("/api/jarvis/memory").then((d) => { memory = d; })), find: (id) => memory && (memory.lessons || [])[Number(id)], title: () => "Lesson", facts: (l) => [["Lesson", l.text], ["Status", l.status === "validated" ? "confirmed" : "waiting for a trusted person to confirm it"], ["Confidence", Math.round((l.confidence || 0) * 100) + "%"], ["Files", l.applies_to.join(", ") || "any"]], rows: (l) => [taskRow("Ledger’s Lab", l.evidence.issue), l.evidence.pr ? drillRow(recordHref("pr", `pr:Ledger’s Lab#${l.evidence.pr}`), `Pull request #${l.evidence.pr}`, "The change that taught it") : null], url: (l) => memory.repository && l.evidence.pr ? `https://github.com/${memory.repository}/pull/${l.evidence.pr}` : null},
+    call: {list: "calls", need: (id) => (seenCalls.has(id) ? null : api("/api/control/calls?window=month", undefined, {soft: true}).then((d) => { for (const c of d.calls) seenCalls.set(String(c.id), c); })), find: (id) => seenCalls.get(id), title: (c) => `One call to ${callWho(c)}`, facts: (c) => [["Cost", callCost(c)], ["When", stamp(c.ts)], ["Model", c.model], ["For", c.function ? FN[c.function] || c.function : "not recorded"], ["Agent", c.agent || "not recorded"], ["Words in", c.input_tokens == null ? "not reported" : c.input_tokens.toLocaleString("en-GB") + " tokens"], ["Words out", c.output_tokens == null ? "not reported" : c.output_tokens.toLocaleString("en-GB") + " tokens"], ["Took", c.seconds == null ? "not recorded" : c.seconds.toFixed(1) + " s"]], rows: (c) => { const n = Number((String(c.task || "").split("#")[1])); const p = state.projects.find((x) => x.repository && String(c.task || "").toLowerCase().startsWith(x.repository.toLowerCase() + "#")); return [p && n ? taskRow(p.name, n) : null]; }, note: "What was asked and answered is not kept."},
+    part: {list: "behind", find: (id) => (Object.hasOwn(PARTS, id) ? {id, name: PARTS[id][0], text: PARTS[id][1]} : null), title: (x) => x.name, facts: (x) => [["What it does", x.text], ["Its code", `runtime/${x.id}.py`]], rows: () => [], url: (x) => `https://github.com/LedgersLabAI/ledgerslab/blob/main/runtime/${x.id}.py`, bare: true},
+  };
+  const qaRow = (id) => { for (const v of qaBoard ? qaBoard.projects : []) for (const p of v.pulls) if (`${v.project}#${p.number}` === id) return {...p, project: v.project}; return null; };
+  PAGES.record = {title: (r) => { const k = RECORDS[r.parts[1]], x = k && state && k.find(r.parts[2] || ""); return x ? k.title(x) : "Record"; }, sub: "The original record, down to the source",
+    up: (r) => { const list = (RECORDS[r.parts[1]] || {}).list || "log"; return [link(list), (list === "calls" ? "Single calls" : SCREENS[list]) || list]; },
+    mount(root, r) {
+      const k = RECORDS[r.parts[1]], id = r.parts[2] || "", body = h("div", {class: "stack"}); let gone = false, drawn = "", tried = !k || !k.need; root.append(body);
+      function draw() {
+        if (gone || !needState(body)) return;
+        const x = k && k.find(id); if (!x) { drawn = ""; body.replaceChildren(stateBox(tried ? "This record is older than what I keep to hand, or it has gone. The list it came from has a link to GitHub." : "Reading the record…")); return; }
+        const raw = JSON.stringify(x, null, 2); if (raw === drawn) return; drawn = raw;
+        $("page-title").textContent = k.title(x); crumbs(r, PAGES.record);
+        const rows = k.rows(x).filter(Boolean), words = k.text && k.text(x), url = k.url && k.url(x);
+        body.replaceChildren(...[h("section", {class: "glass panel"}, dl(k.facts(x))), rows.length ? panel("Behind it", {}, h("div", {class: "drows"}, rows)) : null, words ? panel("What the reviewer wrote", {note: "untrusted text"}, h("pre", {class: "findings", text: words})) : null,
+          k.bare ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Read its code on GitHub ↗"}) : panel("Original record", {note: "the last level"}, h("pre", {class: "raw", text: raw}), k.note ? h("p", {class: "muted", text: k.note}) : null, url && /^https:\/\/github\.com\//.test(url) ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Open the original on GitHub ↗"}) : null)].filter(Boolean));
+      }
+      if (!tried) Promise.resolve(k.need(id)).catch(() => {}).then(() => { tried = true; draw(); });
+      if (r.parts[1] === "qa" && !qaBoard) { tried = false; readHome().then(() => { tried = true; draw(); }); }
+      return {update: draw, leave() { gone = true; }};
+    }};
 
   // ---- Deploy: the live map. Agents float beside their work; drag or tap
   // one onto a task or pull request to send it there (Quadrahelm asks you to
@@ -1093,7 +1208,7 @@
                 ` ${x.action} ${x.function} (attempt ${x.attempt || 1})${x.tests_passed === true ? " · tests passed" : x.tests_passed === false ? " · tests failed" : ""}${x.verified ? " · signature verified" : ""}`),
               x.reason ? h("div", {class: "muted", text: "Why it failed: " + x.reason}) : null,
               replyNote(x) ? h("div", {class: "muted", text: replyNote(x)}) : null,
-              x.findings ? h("pre", {class: "findings", text: x.findings}) : null)))) : h("p", {class: "muted", text: "No runtime records yet."})),
+              x.findings ? h("pre", {class: "findings", text: x.findings}) : null, h("a", {class: "muted", href: recordHref("journal", journalKey({...x, project: t.project, number: t.number})), text: "Original record ›"}))))) : h("p", {class: "muted", text: "No runtime records yet."})),
         );
       },
     };
@@ -1123,7 +1238,7 @@
             h("td", {"data-label": "Task"}, task ? h("a", {href: taskHref(task), text: `#${task.number}`}) : "—"),
             h("td", {"data-label": "Branch", class: "mono", text: p.branch || "unknown"}),
             h("td", {"data-label": "GitHub"}, ext("Open", p.url)));
-          if (task) rowLink(tr, taskHref(task));
+          rowLink(tr, recordHref("pr", p.id));
           return tr;
         }));
         if (!list.length) tbody.append(h("tr", {}, h("td", {colspan: "5", class: "muted", text: "No pull requests match."})));
@@ -1224,7 +1339,7 @@
           const result = x.conclusion || x.status || "unknown";
           const dur = x.started && x.completed ? Math.round((x.completed - x.started) / 60) + " min" : x.started && ACTIVE_RUN.includes(x.status) ? "running " + ago(x.started).replace(" ago", "") : "—";
           return h("tr", {},
-            h("td", {class: "title-cell"}, h("b", {text: x.name}), h("div", {class: "muted", text: `${x.workflow} · ${x.project}${x.event ? " · " + x.event : ""}`})),
+            h("td", {class: "title-cell"}, h("a", {class: "rec", href: recordHref("run", x.id), text: x.name}), h("div", {class: "muted", text: `${x.workflow} · ${x.project}${x.event ? " · " + x.event : ""}`})),
             h("td", {"data-label": "Result"}, badge(result, result === "success" ? "good" : result === "failure" ? "bad" : ACTIVE_RUN.includes(result) ? "live" : "")),
             h("td", {"data-label": "Task"}, task ? h("a", {href: taskHref(task), text: `#${task.number}`}) : x.issue ? ghA(`#${x.issue}`, repoOf(x.project), x.issue) : "queue housekeeping"),
             h("td", {"data-label": "Started", text: x.started ? stamp(x.started) : "unknown"}),
@@ -1321,13 +1436,13 @@
         const list = all.filter(JOURNAL_FILTERS[f][1]).filter((x) => !q || (q.startsWith("#") ? String(x.number) === qq : `#${x.number} ${x.title} ${x.peer} ${x.findings || ""}`.toLowerCase().includes(q)));
         count.textContent = `${plural(list.length, "record")} · ${JOURNAL_FILTERS[f][0].toLowerCase()}${w === "24h" ? " · last 24 hours" : ""}${agent ? " · " + agent : ""}`;
         tbody.replaceChildren(...list.slice(0, 400).map((x) => {
-          const tr = h("tr", {},
-            h("td", {"data-label": "When", text: stamp(x.ts)}),
+          const own = recordHref("journal", journalKey(x)), tr = h("tr", {},
+            h("td", {"data-label": "When"}, h("a", {class: "rec", href: own, text: stamp(x.ts)})),
             h("td", {"data-label": "Agent"}, (() => { const v = vendorOf({peer: x.peer}); return h("a", {href: agentHref(x.peer), class: "who-link", title: x.peer}, v ? vav(v, 22) : null, h("span", {text: agentName(x.peer)})); })()),
             h("td", {"data-label": "Record"}, badge(`${x.action} ${x.function}`, x.action === "rejected" ? "bad" : x.action === "passed" ? "good" : ""), x.stage === "review:2" && x.action === "passed" ? " verified" : "", x.findings ? h("div", {class: "muted", text: x.findings.slice(0, 160) + (x.findings.length > 160 ? "…" : "")}) : null),
             h("td", {class: "title-cell"}, h("a", {class: "rec", href: taskHrefN(x.project, x.number), text: `#${x.number} ${x.title}`})),
             h("td", {"data-label": "Tests", text: x.tests_passed === true ? "passed" : x.tests_passed === false ? "failed" : "not reported"}));
-          rowLink(tr, taskHrefN(x.project, x.number));
+          rowLink(tr, own);
           return tr;
         }));
         if (!list.length) tbody.append(h("tr", {}, h("td", {colspan: "5", class: "muted", text: "No records match."})));
@@ -1349,11 +1464,11 @@
     const since = nowS() - 7 * 86400;
     const merged = state ? state.prs.filter(inProject).filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= since).length : null;
     const redone = state ? journal().filter((r) => (r.action === "rejected" || r.action === "failed") && (r.ts || 0) >= since).length : null;
-    const tile = (label, value, note) => h("article", {class: "glass stat"}, h("h3", {text: label}), h("div", {class: "big mono", text: value}), h("small", {text: note}));
+    const tile = (label, value, note, href) => h(href ? "a" : "article", {class: "glass stat", href}, h("h3", {text: label}), h("div", {class: "big mono", text: value}), h("small", {text: note}));
     return h("div", {class: "card-grid"},
       tile("This week", week ? usd(week.committed_usd) : "unknown", !week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`),
       tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "work not loaded yet" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
-      tile("Failed or redone", redone == null ? "unknown" : String(redone), redone == null ? "work not loaded yet" : "rejected or failed attempts in 7 days, counted, never hidden"),
+      tile("Failed or redone", redone == null ? "unknown" : String(redone), redone == null ? "work not loaded yet" : "rejected or failed attempts in 7 days, counted, never hidden", link("journal", {f: "rejected"})),
       tile("Key limit left", "unknown", "set at OpenRouter, unchanged; not read here"));
   }
 
@@ -1373,7 +1488,7 @@
               h("a", {class: "btn", href: "/admin", text: "Manage budgets in Control Centre"})));
           return;
         }
-        const win = (name, w) => h("article", {class: "glass stat"}, h("h3", {text: name}), h("div", {class: "big mono", text: usd(w.committed_usd)}),
+        const win = (name, w, key) => h("a", {class: "glass stat", href: link("calls", {w: key}), "aria-label": `${name}: ${usd(w.committed_usd)}. Show the calls`}, h("h3", {text: name}), h("div", {class: "big mono", text: usd(w.committed_usd)}),
           h("small", {text: `${w.calls} calls`}),
           h("small", {class: "stat-detail", text: `actual ${usd(w.actual_usd)} · estimated ${usd(w.estimated_usd)} · reserved ${usd(w.reserved_usd)}${w.unpriced_calls ? ` · ${w.unpriced_calls} unpriced` : ""}`}));
         // As drawn on the approved Spend board: totals, then by project and by
@@ -1383,11 +1498,11 @@
         const maxP = Math.max(1, ...led.projects.map((p) => Math.max(p.committed_usd || 0, (lim(p.project) || {}).limit_usd || 0)));
         const byProject = led.projects.length ? led.projects.map((p) => { const b = lim(p.project), fill = h("i");
           fill.style.width = Math.max(1, Math.min(100, Math.round(100 * (p.committed_usd || 0) / maxP))) + "%";
-          return h("div", {class: "sp-row"}, h("b", {text: p.project}), h("span", {class: "sp-bar"}, fill), h("span", {class: "mono muted", text: `${usd(p.committed_usd)}${b ? " / " + usd(b.limit_usd) : ""} · ${p.calls} calls`})); })
+          return h("a", {class: "sp-row", href: link("calls", {project: p.project})}, h("b", {text: p.project}), h("span", {class: "sp-bar"}, fill), h("span", {class: "mono muted", text: `${usd(p.committed_usd)}${b ? " / " + usd(b.limit_usd) : ""} · ${p.calls} calls`})); })
           : [h("p", {class: "muted", text: "No project spend this week."})];
         const byModel = led.models.length ? h("div", {class: "table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Model", "Spend", "Calls", "Error rate", "p50"].map((x) => h("th", {text: x})))),
             h("tbody", {}, led.models.map((m) => { const v = vendorOf({vendor: String(m.model).split("/")[0]});
-              return h("tr", {}, h("td", {}, h("span", {class: "who-link"}, v ? vav(v, 24) : null, h("span", {class: "mono", text: m.model}))), h("td", {"data-label": "Spend", class: "mono", text: usd(m.committed_usd)}), h("td", {"data-label": "Calls", text: m.calls}),
+              return h("tr", {}, h("td", {}, h("span", {class: "who-link"}, v ? vav(v, 24) : null, h("a", {class: "rec mono", href: link("calls", {model: m.model}), text: m.model}))), h("td", {"data-label": "Spend", class: "mono", text: usd(m.committed_usd)}), h("td", {"data-label": "Calls", text: m.calls}),
               h("td", {"data-label": "Error rate", text: m.error_rate == null ? "unknown" : Math.round(m.error_rate * 100) + "%"}), h("td", {"data-label": "p50", text: m.p50_seconds == null ? "unknown" : m.p50_seconds + " s"})); }))))
           : h("p", {class: "muted", text: "No model calls this week."});
         body.replaceChildren(
@@ -1397,7 +1512,7 @@
             h("b", {text: `${b.scope} · ${b.window}`}), h("div", {class: "meter"}, h("i", {style: `width:${Math.min(100, Math.round((b.utilisation || 0) * 100))}%`})),
             h("small", {text: `${usd(b.committed_usd)} of ${usd(b.limit_usd)} · ${usd(b.remaining_usd)} left`}))))) : h("p", {class: "muted", text: "No budgets configured. Provider limits still apply."})),
           // Kept from before the redesign: every time window, with its detail.
-          panel("By time window", {}, h("div", {class: "card-grid"}, win("This week", led.windows.week), win("Today", led.windows.day), win("This hour", led.windows.hour), win("This month", led.windows.month))),
+          panel("By time window", {}, h("div", {class: "card-grid"}, win("This week", led.windows.week, "week"), win("Today", led.windows.day, "day"), win("This hour", led.windows.hour, "hour"), win("This month", led.windows.month, "month"))),
         );
       }
       return {update: () => {}};
@@ -2453,7 +2568,7 @@
             memory.trusted_reviewers ? "" : ". No trusted reviewer ids are configured on this host, so every lesson shows as awaiting confirmation."),
           list.length ? h("ul", {class: "items"}, list.map((l) => h("li", {}, h("div", {class: "item " + (l.status === "validated" ? "lvl-info" : "lvl-warning")},
             h("div", {class: "btn-row"}, badge(l.status === "validated" ? "validated" : "awaiting confirmation", l.status === "validated" ? "good" : "warn"), badge(`confidence ${Math.round((l.confidence || 0) * 100)}%`)),
-            h("p", {style: "margin:6px 0", text: l.text}),
+            h("p", {style: "margin:6px 0"}, h("a", {href: recordHref("lesson", all.indexOf(l)), text: l.text})),
             h("small", {}, "From ", l.evidence.issue ? h("a", {href: taskHrefN("Ledger’s Lab", l.evidence.issue), text: `#${l.evidence.issue}`}) : "unknown task",
               l.task ? ` ${l.task}` : "", l.evidence.pr ? [" · ", ext(`PR #${l.evidence.pr}`, `https://github.com/${repo}/pull/${l.evidence.pr}`)] : "",
               l.applies_to.length ? " · files: " + l.applies_to.join(", ") : ""))))) : stateBox(all.length ? "No lessons match." : "No lessons recorded yet. They appear after a corrected review passes all checks."));
