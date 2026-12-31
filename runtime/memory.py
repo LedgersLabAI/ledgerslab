@@ -43,6 +43,7 @@ ENVELOPE = re.compile(r"<!-- ll-lesson-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
 MAX_TEXT = 500
 MAX_GIVEN = 5    # lessons one brief carries
 MIN_OVERLAP = 2  # meaningful words a lesson must share with the task
+SAME_MISTAKE = 0.5  # share of a lesson's words a finding must repeat to look like the same mistake
 CONFIRM = "+1"   # a trusted id's thumbs-up on the lesson comment validates it
 VETO = "-1"      # a trusted id's thumbs-down keeps it unverified, whatever else
 # Rotation: lessons live on numbered volumes (issues labelled ll-memory, opened
@@ -72,7 +73,7 @@ STOP = frozenset("the and for that this with not are was were has have but from 
 @dataclass
 class Lesson:
     text: str
-    kind: str                 # "review" (a corrected finding) or "failure" (a failed task)
+    kind: str                 # "review" (a corrected finding) or "failure" (a failed task) or "correction" (a person's)
     status: str               # "validated", "unverified", "superseded" or "conflict"
     confidence: float         # 0..1, from the strength of the evidence
     applies_to: list = field(default_factory=list)   # files the correction touched
@@ -227,6 +228,43 @@ class Memory:
         if finding.get("verdict") != "worse" or lesson is None or lesson.status != "validated":
             return False
         mark = "<!-- ll-lesson-flag " + hashlib.sha256(canonical(finding)).hexdigest()[:16] + " -->"
+        back = (f"The earlier version, `{lesson.supersedes}`, is then used again if it was confirmed."
+                if lesson.supersedes else "There is no earlier version, so agents are then given none.")
+        return self._tell(mark, (
+            f"**A confirmed lesson did harm in tests:** `{lesson.ref}`, \"{lesson.text}\"\n\n"
+            f"Over {finding['pairs']} paired runs, {finding['accepted_with']} were accepted with it and "
+            f"{finding['accepted_without']} without it. Defects missed: {finding['missed_with']} with it, "
+            f"{finding['missed_without']} without it. {finding['unknown']} pairs had an unknown result "
+            "and were left out.\n\nTo withdraw it, a maintainer gives the lesson's own comment a :-1:. "
+            f"{back} Removing the :-1: undoes that. Until then the lesson stays in use."))
+
+    def came_back(self, items: list[dict]) -> dict[str, str]:
+        """Which confirmed lesson each finding looks like, by the finding's id: the
+        same file, and at least half of the lesson's words. A suggestion from words
+        alone. It changes no verdict and does not say anyone had the lesson."""
+        lessons = [x for x in self.read() if x.status == "validated" and x.applies_to]
+        found = {}
+        for item in items:
+            said = _words(f"{item.get('problem')} {item.get('fix') or ''}")
+            best = max(((len(said & words) / len(words), x.ref) for x in lessons
+                        if item.get("file") in x.applies_to and len(words := _words(x.text)) >= 4), default=(0, ""))
+            if best[0] >= SAME_MISTAKE:
+                found[item["id"]] = best[1]
+        return found
+
+    def report_return(self, ref: str, pr: int, item: str) -> bool:
+        """Tell the maintainers, once per lesson and pull request, that a mistake a
+        confirmed lesson warns about seems to have come back. Only they change it."""
+        if not REF.fullmatch(ref):
+            return False
+        return self._tell(f"<!-- ll-lesson-return {ref} {int(pr)} -->", (
+            f"**A mistake seems to have come back:** `{ref}` warns about it, and QA found something alike in "
+            f"#{int(pr)} (`{clean(item)[:20]}`). This compares words and the file, so check it first.\n\n"
+            "If the lesson isn't helping, replace its wording with the `lessons` workflow, or give its comment a "
+            ":-1: to withdraw it. Until then it stays in use."))
+
+    def _tell(self, mark: str, text: str) -> bool:
+        """One comment for the maintainers, posted once per mark."""
         for number in self.volumes()[-MAX_VOLUMES:]:
             for page in range(1, MAX_PAGES + 1):
                 batch = self.gh.get(f"{self.gh.base}/issues/{number}/comments?per_page=100&page={page}")
@@ -235,15 +273,7 @@ class Memory:
                     return False
                 if len(batch) < 100:
                     break
-        back = (f"The earlier version, `{lesson.supersedes}`, is then used again if it was confirmed."
-                if lesson.supersedes else "There is no earlier version, so agents are then given none.")
-        self.gh.write("POST", f"/issues/{self.issue(create=True)}/comments", {"body": (
-            f"**A confirmed lesson did harm in tests:** `{lesson.ref}`, \"{lesson.text}\"\n\n"
-            f"Over {finding['pairs']} paired runs, {finding['accepted_with']} were accepted with it and "
-            f"{finding['accepted_without']} without it. Defects missed: {finding['missed_with']} with it, "
-            f"{finding['missed_without']} without it. {finding['unknown']} pairs had an unknown result "
-            "and were left out.\n\nTo withdraw it, a maintainer gives the lesson's own comment a :-1:. "
-            f"{back} Removing the :-1: undoes that. Until then the lesson stays in use.\n\n{mark}")})
+        self.gh.write("POST", f"/issues/{self.issue(create=True)}/comments", {"body": f"{text}\n\n{mark}"})
         return True
 
     def withdrawn(self, refs) -> list[str]:

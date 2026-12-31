@@ -1116,7 +1116,7 @@ def cmd_lessons(args) -> int:
     lesson, so this command decides nothing by itself."""
     from . import elastic_cli
     from .autonomous import apply, settings
-    from .memory import Memory, lesson_outcomes, regressions
+    from .memory import Lesson, Memory, lesson_outcomes, regressions
 
     def switch(env):
         if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main":
@@ -1127,6 +1127,16 @@ def cmd_lessons(args) -> int:
         apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
         ctx = elastic_cli.setup(os.environ, paid=False, switch=switch, comments_only=True)
         memory = Memory(ctx.gh, ctx.login, ctx.secret, trusted=ctx.authors)
+        if args.lessons_command == "add":
+            elastic_cli._check_stop(ctx)
+            new = Lesson(text=args.text, kind="correction", status="unverified", confidence=0.8,
+                         applies_to=[f.strip() for f in args.files.split(",") if f.strip()][:20],
+                         evidence={"issue": args.number, "source": "a person's correction"})
+            if not memory.record(new):
+                raise ValueError("not recorded: the text is empty, already a lesson, or reads like a standing "
+                                 "rule. A standing rule belongs in the repository's rule files")
+            _emit({"recorded": new.ref, "next": "a trusted person confirms it with a thumbs-up on its comment"})
+            return 0
         if args.lessons_command == "replace":
             elastic_cli._check_stop(ctx)
             new = memory.replace(args.ref, args.text)
@@ -1956,9 +1966,13 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa)
-    s = sub.add_parser("lessons", help="free: list, judge or propose a new wording of the team's lessons")
+    s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")
+    x = lsub.add_parser("add", help="post a person's correction as a candidate lesson")
+    x.add_argument("--text", required=True)
+    x.add_argument("--number", type=int, required=True, help="the issue or pull request it came from")
+    x.add_argument("--files", default="", help="the files it is about, separated by commas")
     x = lsub.add_parser("replace", help="post a new wording; it takes over once a trusted person confirms it")
     x.add_argument("--ref", required=True, help="the lesson to replace, for example L-0123456789ab")
     x.add_argument("--text", required=True)

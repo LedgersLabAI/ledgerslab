@@ -2,23 +2,32 @@ name: lessons
 
 # The team's confirmed lessons (docs/autonomous.md, "Collective memory"), started
 # by hand from the Actions tab. Free: no model is called. "list" shows every
-# lesson with its reference and state. "replace" posts a new wording as a signed
+# lesson with its reference and state. "add" posts a person's correction as a signed
+# candidate. "replace" posts a new wording as a signed
 # candidate: agents use it only after a trusted maintainer gives it a thumbs-up.
 
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: "list every lesson, or replace one with a new wording"
+        description: "list every lesson, add a correction, or replace one with a new wording"
         type: choice
-        options: [list, replace]
+        options: [list, add, replace]
         default: list
       ref:
         description: "replace: the lesson's reference, for example L-0123456789ab"
         required: false
         default: ""
       text:
-        description: "replace: the new wording"
+        description: "add: the correction. replace: the new wording"
+        required: false
+        default: ""
+      number:
+        description: "add: the issue or pull request it came from"
+        required: false
+        default: ""
+      files:
+        description: "add: the files it is about, separated by commas"
         required: false
         default: ""
 
@@ -48,6 +57,8 @@ jobs:
           ACTION: ${{ inputs.action }}
           REF: ${{ inputs.ref }}
           TEXT: ${{ inputs.text }}
+          NUMBER: ${{ inputs.number }}
+          FILES: ${{ inputs.files }}
           LEDGERSLAB: ${{ vars.LEDGERSLAB }}
           LEDGERSLAB_PILOT_BUDGET: ${{ vars.LEDGERSLAB_PILOT_BUDGET }}
           LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS: ${{ vars.LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS }}
@@ -59,6 +70,8 @@ jobs:
         run: |
           if [ "$ACTION" = replace ]; then
             python -m runtime lessons replace --ref="$REF" --text="$TEXT"
+          elif [ "$ACTION" = add ]; then
+            python -m runtime lessons add --text="$TEXT" --number="$NUMBER" --files="$FILES"
           else
             python -m runtime lessons list
           fi

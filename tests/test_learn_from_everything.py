@@ -1,0 +1,98 @@
+"""Lessons come from every failure, and a mistake that comes back is reported (AJ, 31 Dec 2026)."""
+import json
+
+import pytest
+
+from runtime import qa
+from runtime.__main__ import main
+from tests.test_lesson_versions import hub, memory, workflow  # noqa: F401  fixtures
+from tests.test_qa import CHANGES, CODE, GH, HEAD2, PASS, RESOLVED, TEST, Model, ctx, pr
+from tests.test_qa import Memory as Recorder
+
+ITEM = {"id": "R1-F1", "file": "export.py", "problem": "Invoice totals round down, not half up", "fix": ""}
+
+
+def test_a_finding_the_author_fixed_themselves_teaches_too():
+    gh, seen = GH([pr()], files=[CODE, TEST]), Recorder()
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES, RESOLVED])], seen)
+    c.chain = 0
+    qa.run(c)
+    gh.prs[7]["head"]["sha"] = HEAD2                    # the author pushed; QA fixed nothing
+    qa.run(c)
+    [found] = seen.recorded
+    assert found.text.startswith("Unknown busy count is reported as zero") and found.status == "unverified"
+    assert found.evidence["fixed_by"] == ["author"] and "failed_fixes" not in found.evidence
+
+
+def test_a_change_that_passes_first_time_teaches_nothing():
+    seen = Recorder()
+    qa.run(ctx(GH([pr()], files=[CODE, TEST]), [Model("anthropic"), Model("openai", [PASS])], seen))
+    assert seen.recorded == []
+
+
+def test_fixes_that_all_failed_become_one_lesson_from_the_runtimes_own_codes():
+    seen = Recorder()
+    c = ctx(GH([pr()]), [Model("openai", [CHANGES]), Model("x-ai")], seen,
+            fixer_kw={"status": "failed"})
+    for _ in range(3):
+        qa.run(c)
+    [found] = seen.recorded
+    assert found.kind == "failure" and "x-ai: failed" in found.text
+    assert found.evidence["outcome"] == "qa-fixes-failed"
+
+
+def test_only_a_like_finding_in_the_lessons_own_file_looks_like_its_mistake(hub):
+    ref = hub.first.ref
+    assert memory(hub).came_back([ITEM]) == {"R1-F1": ref}
+    assert memory(hub).came_back([{**ITEM, "file": "other.py"}]) == {}
+    assert memory(hub).came_back([{**ITEM, "problem": "The export has no header"}]) == {}
+    hub.react(ref, "-1")                                # withdrawn: nobody is told to follow it
+    assert memory(hub).came_back([ITEM]) == {}
+
+
+def test_a_mistake_that_came_back_is_reported_once_per_pull_request(hub):
+    ref, before = hub.first.ref, len(hub.comments)
+    assert memory(hub).report_return(ref, 9, "R1-F1") is True
+    assert memory(hub).report_return(ref, 9, "R2-F1") is False
+    assert memory(hub).report_return(ref, 10, "R1-F1") is True
+    assert memory(hub).report_return("L-nonsense", 9, "R1-F1") is False
+    assert len(hub.comments) == before + 2
+    assert [x.status for x in memory(hub).read()] == ["validated"]     # a person decides, not this
+
+
+def test_a_review_reports_the_return_and_a_broken_memory_never_stops_it():
+    class Told(Recorder):
+        told = []
+
+        def came_back(self, items):
+            return {items[0]["id"]: "L-0123456789ab"}
+
+        def report_return(self, *a):
+            self.told.append(a)
+            return True
+
+    class Broken(Recorder):
+        def came_back(self, items):
+            raise RuntimeError("GitHub is unreachable")
+    for seen in (Told(), Broken()):
+        out = qa.run(ctx(GH([pr()]), [Model("anthropic"), Model("openai", [CHANGES])], seen))
+        assert out[0]["status"] == "reviewed: qa:changes"
+    assert Told.told == [("L-0123456789ab", 7, "R1-F1")]
+
+
+def test_a_persons_correction_is_a_candidate_until_confirmed(hub, workflow, capsys):
+    text = "Show amounts in the export with their currency code"
+    assert main(["lessons", "add", "--text", text, "--number", "12", "--files", "export.py, app.py"]) == 0
+    ref = json.loads(capsys.readouterr().out)["recorded"]
+    new = next(x for x in memory(hub).read() if x.ref == ref)
+    assert (new.kind, new.status, new.applies_to) == ("correction", "unverified", ["export.py", "app.py"])
+    assert text not in [x.text for x in memory(hub).relevant("Export amounts with a currency code")]
+    hub.react(ref, "+1")
+    assert text in [x.text for x in memory(hub).relevant("Export amounts with a currency code")]
+
+
+@pytest.mark.parametrize("text", ["", "Never draw a new logo"])
+def test_a_standing_rule_or_an_empty_text_is_not_a_lesson(hub, workflow, text):
+    before = len(hub.comments)
+    assert main(["lessons", "add", "--text", text, "--number", "7"]) == 2
+    assert len(hub.comments) == before

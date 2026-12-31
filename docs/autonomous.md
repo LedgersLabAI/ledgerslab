@@ -505,6 +505,9 @@ Every lesson has a stable reference such as `L-0123456789ab`, taken from its
 signed content, so lessons recorded before references existed have one too.
 Nothing is ever edited or deleted.
 
+- **Add a correction:** run the `lessons` workflow with `add`, the text, and the
+  issue or pull request it came from. It is a candidate like any other. A standing
+  rule ("always", "never") is refused: it belongs in the rule files.
 - **Withdraw:** give the lesson a :-1:, or remove your :+1:.
 - **Replace:** run the `lessons` workflow with `replace`, the reference and the
   new text. It posts a new signed candidate that names the one it replaces. The
