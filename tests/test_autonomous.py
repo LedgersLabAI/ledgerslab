@@ -1263,6 +1263,45 @@ def test_the_scout_lets_ordinary_tasks_through_and_can_be_skipped():
 
 
 
+@pytest.mark.parametrize("body", [
+    "Protected engine work stays held pending an authorised implementation route.",   # 190, 199
+    "No dispatch from this issue while held.",
+    "Signed-in UI is protected. Requires authorised implementation. Keep held until eligible.",  # 208
+])
+def test_the_scout_pauses_a_task_that_says_it_is_held(body):
+    from runtime.__main__ import pause_class
+    from runtime.scout import report, scout
+    verdict = scout("Improve the summary in `docs/a.md`.\n\n" + body)
+    assert not verdict["ok"] and verdict["held"] and not verdict["blocked_by"]
+    assert "paused before any spend" in report(verdict, body)
+    assert pause_class({"error": "scout: the task says its own work is protected or held"}) == "scout"
+    assert scout(body, ["scout:skip"])["ok"]
+
+
+def test_the_scout_lets_a_task_mention_held_or_protected_work():
+    from runtime.scout import scout
+    for body in ("Test zero, missing, held and active cases.",                          # 183
+                 "Dispatch only when released from hold and labelled ready.",            # 182
+                 "A good example and a bad one (impossible because it needs a protected file)."):  # 172
+        assert scout(body)["ok"], body
+
+
+def test_a_held_task_stops_before_any_model_is_called(remote):  # noqa: F811
+    api = FakeRepoAPI(remote, checks=CI_GREEN)
+    issue(api)["user"]["login"] = "maintainer"
+    api.issues[7]["body"] = "Extend router scoring. No dispatch from this issue while held."
+    store, roles = Store(), []
+    providers = team(Budget(store, None, enabled=True, env={}))
+    for provider in providers:
+        provider.transport = Model(provider.vendor, True, roles)
+    with pytest.raises(AppAuthError, match="scout: the task says its own work is protected or held"):
+        advance_pilot(writer(api), lambda *, workforce: providers, store, LOGIN, PROJECT, 7,
+                      task_digest(REPO, api.issues[7]), {AUTHOR}, SECRET, 8, 0,
+                      allow_local=True, clone_url=str(remote), autonomous=True,
+                      sleep=lambda _: None)
+    assert roles == []
+
+
 def test_the_scout_ignores_files_that_are_only_read_or_excluded():
     from runtime.scout import scout
     # QA probes on #126: a path that is read, checked or excluded is not "to change".

@@ -551,7 +551,8 @@ def pause_advice(report: dict) -> str:
                 "start afresh, or narrow the issue.")
     if kind == "scout":
         return ("The scout read this task before any spend and found it asks for changes to "
-                "files the agents may not edit. Make that change in a human-reviewed PR or "
+                "files the agents may not edit, or says its own work is protected or held. "
+                "Make that change in a human-reviewed PR or "
                 "reword the issue (editing it restarts the task), or add the `scout:skip` "
                 "label if the scout misread it, then remove `needs-human`. Removing "
                 "`needs-human` alone pauses it again. `scout:skip` skips only this free "

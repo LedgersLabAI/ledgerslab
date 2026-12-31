@@ -12,7 +12,8 @@ from .caliber import (MODE, TaskRunner, merge_gate, open_flag, safe_model_text, 
 from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
-from .workspace import HUMAN_REVIEWED, needs_human_review
+from .policy import GAVE_UP
+from .workspace import HUMAN_REVIEWED, WRITABLE_HINT, is_safeguard, needs_human_review
 from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
 from .github_app import AppAuthError
@@ -100,7 +101,6 @@ class PilotRunner(TaskRunner):
         ws = super()._ws(branch)
         ws.pilot_docs_only = self.docs_only
         if self.staging:  # autonomous mode works on the runtime's own repository
-            from .workspace import is_safeguard
             ws.governance = is_safeguard
             from .bench import is_held_out_path, names_held_out
             # Held-out tasks never reach a prompt (RSI-4).
@@ -162,6 +162,12 @@ class PilotRunner(TaskRunner):
             diff, _ = ws.branch_diff()
         brief = super()._brief(task, ws, mode, diff)
         briefs = current().briefs
+        if mode == "build" and getattr(ws, "governance", None) is is_safeguard and not ws.pilot_docs_only:
+            # Said first, not only when a write is refused: builders spent up to
+            # 39 turns reading before they met this rule (#199).
+            brief += ("\n\nFILES YOU MAY CHANGE: " + WRITABLE_HINT + ". Every other file is "
+                      "protected: you may read it, but writing to it is refused. If the task cannot "
+                      "be done within these files, abandon now and name the file it needs.")
         if self.revision is not None:
             findings = (model_text(self.revision) or "(the reviewer's findings were not recorded; "
                         "re-check the change against the task)")
@@ -729,7 +735,7 @@ def failure_summary(events: list[dict], vendor: str | None, stage: str = READY) 
     if unreadable:
         parts.append(f"{unreadable} unreadable replies")
     if any(e.get("status") == "abandoned" for e in mine):
-        parts.append("it abandoned the task")
+        parts.append(GAVE_UP)
     if any(e.get("tests_passed") is False for e in mine):
         parts.append("tests did not pass")
     if any(e.get("status") == "error" for e in mine):
@@ -877,8 +883,10 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             if not seen:
                 gh.write("POST", f"/issues/{number}/comments", {"body": report(verdict, task.body)})
             if not verdict["ok"]:
-                raise AppAuthError("scout: the task asks for changes to protected files "
-                                   + ", ".join(verdict["blocked_by"][:3]))
+                raise AppAuthError(
+                    "scout: the task asks for changes to protected files "
+                    + ", ".join(verdict["blocked_by"][:3]) if verdict["blocked_by"] else
+                    "scout: the task says its own work is protected or held")
 
     url = clone_url if allow_local and clone_url else f"https://github.com/{project.repository}.git"
     runner = PilotRunner(gh, [], store, login, url, max_steps, allow_local, project)

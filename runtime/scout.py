@@ -6,6 +6,8 @@ no cost) and answers two questions:
 1. **Can the agents do it at all?** If the issue asks for changes to files
    agents may not edit (``runtime/workspace.py``'s safeguards), every builder
    will fail, as #55 and #59 did. The task pauses for a person instead.
+   So does one that says its own work is protected or held (#190, #199 and
+   #208 did, and builders gave up on them 28 times).
 2. **How big is it?** A rough size from the files and checks it names, so a
    large task can be split before it burns several builders' budgets.
 
@@ -35,6 +37,12 @@ _EDIT = re.compile(r"\b(change|changes|edit|modify|update|add|fix|rewrite|remove
                    r"refactor|rename|move|replace|implement|write|extend|bump|upgrade|downgrade|install|configure)\b", re.I)
 _LIST = re.compile(r"\s*(?:(?:and|or)\s+)?(?:`[^`]+`\s*(?:(?:and|or)\s+)?)+[.!?]?\s*", re.I)
 _NOT_BEFORE = re.compile(r"\bnot\s*$|\bexcept\s*$|\bbut not\s*$", re.I)
+
+
+# The issue's own words for "agents may not build this yet". Fixed phrases, so an
+# issue that only mentions held or protected work (a test case, say) still runs.
+_HELD = re.compile(r"\bprotected (?:\w+ )?work stays held\b|\bno dispatch (?:from this issue )?while held\b|"
+                   r"\bkeep (?:it |this )?held until\b|\brequires (?:an )?authori[sz]ed implementation\b", re.I)
 
 
 def _sentences(text: str) -> list[str]:
@@ -107,12 +115,14 @@ def size(body: str, files: list[str]) -> str:
 
 def scout(body: str, labels=()) -> dict:
     """The scout's verdict on an issue: ``ok``, the protected files that
-    block it, its size, and the files it names."""
+    block it, whether it says it is held, its size, and the files it names."""
     if SKIP_LABEL in set(labels or ()):
-        return {"ok": True, "skipped": True, "blocked_by": [], "size": None, "files": []}
+        return {"ok": True, "skipped": True, "blocked_by": [], "held": False,
+                "size": None, "files": []}
     files = files_to_change(body)
     blocked = [f for f in files if is_safeguard(f)]
-    return {"ok": not blocked, "skipped": False, "blocked_by": blocked,
+    held = bool(_HELD.search(body or ""))
+    return {"ok": not blocked and not held, "skipped": False, "blocked_by": blocked, "held": held,
             "size": size(body, named_files(body)), "files": files}
 
 
@@ -133,6 +143,12 @@ def report(verdict: dict, body: str = "") -> str:
                 "issue (editing it restarts the task). Removing `needs-human` alone pauses it again. "
                 f"If the scout misread the issue, add the `{SKIP_LABEL}` label (it skips only this free "
                 "check: the agents still cannot edit protected files).")
+    if verdict["held"]:
+        return (f"{MARKER}{marker(body)}\n**Scout: paused before any spend.** This task says its own "
+                "work is protected or held, so builders would give up on it (as they did on #190, "
+                "#199 and #208). A person can build it in a human-reviewed PR. If the agents can "
+                "do it, take that wording out and name the files to change (editing the issue "
+                f"restarts the task), or add the `{SKIP_LABEL}` label.")
     advice = (" It is large: consider splitting it into smaller issues so each fits one builder."
               if verdict["size"] == "large" else "")
     named = f" It names {len(verdict['files'])} file(s)." if verdict["files"] else ""
