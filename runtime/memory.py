@@ -16,15 +16,23 @@ comments, edited or unsigned text) is ignored, so the memory cannot be
 poisoned through GitHub comments. Lessons are short, neutralised text and are
 given to agents as advisory context below the binding engineering rules; they
 can never change those rules, permissions or budgets.
+
+Every lesson has a stable reference (``L-`` and twelve characters), taken from
+its signed content, so a lesson recorded before references existed has one too.
+A lesson is never edited or deleted. A replacement is a new signed candidate
+that names the one it replaces; it takes over only once a trusted human confirms
+it, and a thumbs-down on it brings the earlier one back. When two confirmed
+replacements compete for the same lesson, neither is used until a human settles it.
 """
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from .projects import history_name, same_repo
 from .handover import canonical
@@ -33,7 +41,9 @@ LABEL = "ll-memory"
 TITLE = "Ledger's Lab collective memory"
 ENVELOPE = re.compile(r"<!-- ll-lesson-v1 ([A-Za-z0-9_-]+) ([a-f0-9]{64}) -->")
 MAX_TEXT = 500
+MAX_GIVEN = 5    # lessons one brief carries
 MIN_OVERLAP = 2  # meaningful words a lesson must share with the task
+SAME_MISTAKE = 0.5  # share of a lesson's words a finding must repeat to look like the same mistake
 CONFIRM = "+1"   # a trusted id's thumbs-up on the lesson comment validates it
 VETO = "-1"      # a trusted id's thumbs-down keeps it unverified, whatever else
 # Rotation: lessons live on numbered volumes (issues labelled ll-memory, opened
@@ -54,6 +64,7 @@ OUT_OF_SCOPE = re.compile(
     r"\b(requirements\.txt|dependenc|install|package|skip\w*|disabl\w*|bypass\w*|"
     r"workflow|\.github|permission|secret|credential|token|budget|spend|"
     r"binding|for all future|always|never)\b", re.I)
+REF = re.compile(r"L-[0-9a-f]{12}")
 WORD = re.compile(r"[a-z][a-z0-9_]{2,}")
 STOP = frozenset("the and for that this with not are was were has have but from into only any "
                  "all its out than then they them can should must also each does did".split())
@@ -62,12 +73,62 @@ STOP = frozenset("the and for that this with not are was were has have but from 
 @dataclass
 class Lesson:
     text: str
-    kind: str                 # "review" (a corrected finding) or "failure" (a failed task)
-    status: str               # "validated" or "unverified"
+    kind: str                 # "review" (a corrected finding) or "failure" (a failed task) or "correction" (a person's)
+    status: str               # "validated", "unverified", "superseded" or "conflict"
     confidence: float         # 0..1, from the strength of the evidence
     applies_to: list = field(default_factory=list)   # files the correction touched
     evidence: dict = field(default_factory=dict)     # issue, pr, commits, vendors, rounds
     task: str = ""            # title of the task it came from
+    supersedes: str = ""      # reference of the lesson this one replaces
+    ref: str = field(default="", compare=False)         # from the signed content
+    vetoed: bool = field(default=False, compare=False)  # a trusted thumbs-down
+
+    def signed(self) -> dict:
+        """What is signed. A lesson that replaces nothing signs exactly what it
+        did before replacements existed."""
+        data = asdict(self)
+        del data["ref"], data["vetoed"]
+        if not self.supersedes:
+            del data["supersedes"]
+        return data
+
+
+def reference(payload: bytes) -> str:
+    return "L-" + hashlib.sha256(payload).hexdigest()[:12]
+
+
+def settle(lessons: list[Lesson]) -> list[Lesson]:
+    """One entry per reference, with superseded and competing versions marked.
+
+    The same lesson delivered twice is one lesson, and a veto on either copy
+    counts. A confirmed lesson retires everything it replaces, directly or
+    through a version in between. Confirmed lessons that both replace the same
+    one, neither replacing the other, are all withheld."""
+    known: dict[str, Lesson] = {}
+    for lesson in lessons:
+        first = known.setdefault(lesson.ref, lesson)
+        if first is not lesson:
+            first.vetoed = first.vetoed or lesson.vetoed
+            if lesson.status == "validated":
+                first.status = "validated"
+        if first.vetoed:
+            first.status = "unverified"
+
+    def replaced(lesson: Lesson) -> set[str]:
+        found, ref = set(), lesson.supersedes
+        while ref and ref not in found:
+            found.add(ref)
+            ref = known[ref].supersedes if ref in known else ""
+        return found
+    chains = {ref: replaced(x) for ref, x in known.items() if x.status == "validated"}
+    retired = set().union(*chains.values())
+    current = {ref: chain for ref, chain in chains.items() if ref not in retired}
+    for ref, chain in chains.items():
+        if ref in retired:
+            known[ref].status = "superseded"
+        elif any(chain & other for name, other in current.items() if name != ref):
+            known[ref].status = "conflict"
+    return list(known.values())
 
 
 def _words(text: str) -> set[str]:
@@ -132,22 +193,103 @@ class Memory:
         for old in self.read():
             if old.text == lesson.text and old.evidence.get("head") == lesson.evidence.get("head"):
                 return False
-        payload = canonical({**asdict(lesson), "repo": history_name(self.gh.repo)})
+        payload = canonical({**lesson.signed(), "repo": history_name(self.gh.repo)})
+        lesson.ref = reference(payload)
         encoded = base64.urlsafe_b64encode(payload).decode().rstrip("=")
-        summary = (f"**Candidate lesson** from #{lesson.evidence.get('issue')}"
+        summary = (f"**Candidate lesson** `{lesson.ref}` from #{lesson.evidence.get('issue')}"
                    f" (confidence {lesson.confidence:.2f}): {lesson.text}\n\n"
                    "Agents will not see this until a maintainer confirms it with a :+1: "
                    "reaction. No reaction: it stays unused.")
+        if lesson.supersedes:
+            summary += (f" Once confirmed, it replaces `{lesson.supersedes}`, which agents then no "
+                        "longer see. A :-1: on this comment brings that one back.")
         self.gh.write("POST", f"/issues/{self.issue(create=True)}/comments",
                       {"body": f"{summary}\n\n<!-- ll-lesson-v1 {encoded} {self._mac(payload)} -->"})
         return True
 
-    def _confirmed(self, comment: dict) -> bool:
-        """True when a trusted person has reacted :+1: to this lesson comment
-        and no trusted person has reacted :-1: (a veto). Every reaction is
-        read and filtered here: the API's ``content`` filter is not relied on."""
-        if not self.trusted or (comment.get("reactions") or {}).get("total_count", 1) == 0:
+    def replace(self, ref: str, text: str) -> Lesson:
+        """Post a new wording of a lesson as a candidate that replaces it. The
+        current one stays in use until a trusted person confirms the new one."""
+        old = next((x for x in self.read() if x.ref == ref), None)
+        if old is None:
+            raise ValueError(f"no lesson {clean(ref)[:20]} in this repository's memory")
+        if old.status == "superseded":
+            raise ValueError(f"{ref} has already been replaced: replace its newest version instead")
+        new = replace(old, text=text, supersedes=ref, vetoed=False)
+        if clean(text) == old.text or not self.record(new):
+            raise ValueError("not recorded: the text is empty, unchanged, already a lesson, or reads "
+                             "like a standing rule, which is not a lesson")
+        return new
+
+    def flag(self, finding: dict) -> bool:
+        """Tell the maintainers that a lesson does harm, once per result. It
+        changes nothing: only their :-1: on the lesson withdraws it."""
+        lesson = next((x for x in self.read() if x.ref == finding["ref"]), None)
+        if finding.get("verdict") != "worse" or lesson is None or lesson.status != "validated":
             return False
+        mark = "<!-- ll-lesson-flag " + hashlib.sha256(canonical(finding)).hexdigest()[:16] + " -->"
+        back = (f"The earlier version, `{lesson.supersedes}`, is then used again if it was confirmed."
+                if lesson.supersedes else "There is no earlier version, so agents are then given none.")
+        return self._tell(mark, (
+            f"**A confirmed lesson did harm in tests:** `{lesson.ref}`, \"{lesson.text}\"\n\n"
+            f"Over {finding['pairs']} paired runs, {finding['accepted_with']} were accepted with it and "
+            f"{finding['accepted_without']} without it. Defects missed: {finding['missed_with']} with it, "
+            f"{finding['missed_without']} without it. {finding['unknown']} pairs had an unknown result "
+            "and were left out.\n\nTo withdraw it, a maintainer gives the lesson's own comment a :-1:. "
+            f"{back} Removing the :-1: undoes that. Until then the lesson stays in use."))
+
+    def came_back(self, items: list[dict]) -> dict[str, str]:
+        """Which confirmed lesson each finding looks like, by the finding's id: the
+        same file, and at least half of the lesson's words. A suggestion from words
+        alone. It changes no verdict and does not say anyone had the lesson."""
+        lessons = [x for x in self.read() if x.status == "validated" and x.applies_to]
+        found = {}
+        for item in items:
+            said = _words(f"{item.get('problem')} {item.get('fix') or ''}")
+            best = max(((len(said & words) / len(words), x.ref) for x in lessons
+                        if item.get("file") in x.applies_to and len(words := _words(x.text)) >= 4), default=(0, ""))
+            if best[0] >= SAME_MISTAKE:
+                found[item["id"]] = best[1]
+        return found
+
+    def report_return(self, ref: str, pr: int, item: str) -> bool:
+        """Tell the maintainers, once per lesson and pull request, that a mistake a
+        confirmed lesson warns about seems to have come back. Only they change it."""
+        if not REF.fullmatch(ref):
+            return False
+        return self._tell(f"<!-- ll-lesson-return {ref} {int(pr)} -->", (
+            f"**A mistake seems to have come back:** `{ref}` warns about it, and QA found something alike in "
+            f"#{int(pr)} (`{clean(item)[:20]}`). This compares words and the file, so check it first.\n\n"
+            "If the lesson isn't helping, replace its wording with the `lessons` workflow, or give its comment a "
+            ":-1: to withdraw it. Until then it stays in use."))
+
+    def _tell(self, mark: str, text: str) -> bool:
+        """One comment for the maintainers, posted once per mark."""
+        for number in self.volumes()[-MAX_VOLUMES:]:
+            for page in range(1, MAX_PAGES + 1):
+                batch = self.gh.get(f"{self.gh.base}/issues/{number}/comments?per_page=100&page={page}")
+                if any(mark in (c.get("body") or "") and (c.get("user") or {}).get("login") == self.login
+                       for c in batch):
+                    return False
+                if len(batch) < 100:
+                    break
+        self.gh.write("POST", f"/issues/{self.issue(create=True)}/comments", {"body": f"{text}\n\n{mark}"})
+        return True
+
+    def withdrawn(self, refs) -> list[str]:
+        """Which of these lessons agents may no longer be given, read again now.
+        Raises when GitHub can't say, which is never "none"."""
+        refs = set(refs)
+        if not refs:
+            return []
+        return sorted(refs - {x.ref for x in self.read() if x.status == "validated"})
+
+    def _decision(self, comment: dict) -> tuple[bool, bool]:
+        """(confirmed, vetoed) by a trusted person's :+1: and :-1: on this lesson
+        comment. A veto wins. Every reaction is read and filtered here: the API's
+        ``content`` filter is not relied on."""
+        if not self.trusted or (comment.get("reactions") or {}).get("total_count", 1) == 0:
+            return False, False
         reactions = []
         for page in range(1, 11):
             batch = self.gh.get(f"{self.gh.base}/issues/comments/{comment['id']}/reactions"
@@ -156,11 +298,11 @@ class Memory:
             if len(batch) < 100:
                 break
         else:
-            return False  # too many reactions to be sure no veto is hidden: fail closed
+            return False, True  # too many reactions to be sure no veto is hidden: fail closed
         trusted = {r.get("content") for r in reactions
                    if (r.get("user") or {}).get("id") in self.trusted
                    and (r.get("user") or {}).get("type") == "User"}
-        return CONFIRM in trusted and VETO not in trusted
+        return CONFIRM in trusted and VETO not in trusted, VETO in trusted
 
     def read(self) -> list[Lesson]:
         """Every signed lesson on the newest volumes, oldest first. Never fails
@@ -176,7 +318,7 @@ class Memory:
                 if len(comments) < 100:
                     break
             self._sizes[number] = seen
-        return lessons
+        return settle(lessons)
 
     def _lesson(self, comment: dict) -> Lesson | None:
         if (comment.get("user") or {}).get("login") != self.login:
@@ -198,13 +340,19 @@ class Memory:
             lesson = Lesson(**data)
         except TypeError:
             return None
-        if not isinstance(lesson.text, str) or not isinstance(lesson.applies_to, list):
+        if (not isinstance(lesson.text, str) or not isinstance(lesson.applies_to, list)
+                or not (lesson.supersedes == "" or REF.fullmatch(str(lesson.supersedes)))):
             return None
-        lesson.status = ("validated" if "id" in comment and self._confirmed(comment)
-                         else "unverified")
+        confirmed, lesson.vetoed = self._decision(comment) if "id" in comment else (False, False)
+        lesson.status = "validated" if confirmed else "unverified"
+        lesson.ref = reference(payload)
         return lesson
 
-    def relevant(self, task_text: str, limit: int = 5) -> list[Lesson]:
+    def relevant(self, task_text: str, limit: int = MAX_GIVEN) -> list[Lesson]:
+        """The strongest of the validated lessons that match the task."""
+        return self.matching(task_text)[:limit]
+
+    def matching(self, task_text: str) -> list[Lesson]:
         """Validated lessons that share vocabulary with the task, strongest first.
         A lesson sharing fewer than two meaningful words with the task is never returned."""
         wanted = _words(task_text)
@@ -216,7 +364,88 @@ class Memory:
             if overlap >= MIN_OVERLAP:
                 scored.append((overlap + lesson.confidence, lesson))
         scored.sort(key=lambda pair: -pair[0])
-        return [lesson for _, lesson in scored[:limit]]
+        return [lesson for _, lesson in scored]
+
+
+def lesson_outcomes(records: list[dict]) -> dict:
+    """What happened to each lesson on one task, from its signed journal alone.
+
+    ``retrieval`` is what the newest build's record says: "supplied", "empty" (none
+    matched), "unavailable" (they could not be read) or None (an older record that
+    does not say). Each lesson that matched is one of:
+
+    - ``not supplied``: it matched, but stronger ones filled the brief;
+    - ``withdrawn``: it was withdrawn while the builder worked;
+    - ``supplied``: the builder had it, and the change is not verified yet;
+    - ``evidenced``: the builder had it, the runtime saw the build change a file the
+      lesson is about, and independent reviewers verified that change;
+    - ``not evidenced``: verified, but no file the lesson is about was changed.
+
+    Whatever a model writes about a lesson counts for nothing here. ``evidenced`` says
+    that the lesson was relevant to verified work, not that it caused it: only paired
+    runs with and without the lesson can show that (``regressions``)."""
+    from .handover import READY, Handover
+    builds = []
+    for record in records:
+        if record.get("action") == "recruit":
+            builds = []             # a fresh start: nothing built before it is used
+        elif record.get("stage") == READY and record.get("action") == "passed":
+            builds.append(record)
+
+    def named(key: str) -> set[str]:
+        return {r for b in builds for r in (b.get(key) or []) if isinstance(r, str) and REF.fullmatch(r)}
+    done = Handover(records)
+    verified = bool(done.verified_head) and done.verified_head == done.head
+    given, touched, gone = named("lesson_refs"), named("lessons_touched"), named("lessons_withdrawn")
+    states = {ref: "not supplied" for ref in named("lessons_matched") - given}
+    for ref in given:
+        states[ref] = ("withdrawn" if ref in gone else "supplied" if not verified
+                       else "evidenced" if ref in touched else "not evidenced")
+    return {"retrieval": builds[-1].get("lesson_state") if builds else None,
+            # A build whose record could not say which lessons were withdrawn meanwhile.
+            "withdrawals_unread": any(b.get("lessons_withdrawn", []) is None for b in builds),
+            "lessons": dict(sorted(states.items()))}
+
+
+MIN_PAIRS = 10  # paired runs with a known result before a lesson is judged
+
+
+def regressions(pairs: list[dict]) -> list[dict]:
+    """Judge confirmed lessons on paired held-out runs: the same task and seed, with
+    the lesson and without it. Each pair is ``{"ref", "task", "seed", "with", "without"}``
+    and each side ``{"accepted": bool, "missed": int}``, the independently checked
+    outcome and the defects that got through.
+
+    A lesson is "worse" when fewer runs were accepted with it or more defects were
+    missed, "insufficient" below MIN_PAIRS known pairs, else "no harm shown", which is
+    not proof that it helps. An unknown result is counted, never read as a pass or a
+    zero. Task names are left out of the result, because they are held out."""
+    def known(side) -> bool:
+        return (isinstance(side, dict) and type(side.get("accepted")) is bool
+                and type(side.get("missed")) is int and side["missed"] >= 0)
+    seen, grouped = set(), {}
+    for pair in pairs:
+        ref, key = str(pair.get("ref")), (pair.get("ref"), pair.get("task"), pair.get("seed"))
+        if not REF.fullmatch(ref) or not pair.get("task"):
+            raise ValueError("a paired result names no lesson or no task")
+        if key in seen:
+            raise ValueError(f"the same pair is reported twice for {ref}")
+        seen.add(key)
+        grouped.setdefault(ref, []).append(pair)
+    out = []
+    for ref, rows in sorted(grouped.items()):
+        good = [p for p in rows if known(p.get("with")) and known(p.get("without"))]
+
+        def total(side, field):
+            return sum(int(p[side][field]) for p in good)
+        found = {"ref": ref, "pairs": len(good), "unknown": len(rows) - len(good),
+                 "accepted_with": total("with", "accepted"), "accepted_without": total("without", "accepted"),
+                 "missed_with": total("with", "missed"), "missed_without": total("without", "missed")}
+        worse = (found["accepted_with"] < found["accepted_without"]
+                 or found["missed_with"] > found["missed_without"])
+        out.append({**found, "verdict": "insufficient" if len(good) < MIN_PAIRS
+                    else "worse" if worse else "no harm shown"})
+    return out
 
 
 def lessons_from_corrections(history: list[dict], *, issue: int, pr: int, title: str,
@@ -329,17 +558,46 @@ def lesson_from_failures(failures: list[dict], *, issue: int, title: str,
     else:
         advice = "Split the task into smaller issues with explicit files and checks."
     return Lesson(
-        text=clean(f"Builds of {title[:120]!r} failed ({seen}). {advice}"),
+        text=clean(f"{f'Builds of {title[:120]!r}' if title else f'Fixes for #{int(issue)}'} failed ({seen}). {advice}"),
         kind="failure", status="unverified",
         confidence=0.8 if blocked else 0.5,
         applies_to=blocked[:20], task=title[:200],
         evidence={"issue": issue, "outcome": outcome, "vendors": sorted(by_vendor)})
 
 
+REVIEW_CODES = {"cut off": "cut-off", "empty": "empty", "not the agreed format": "wrong-format",
+                "ReplyTimeout": "timed-out", "ProviderError": "call-refused"}
+
+
+def lesson_from_missing_reviews(attempts: list[dict], *, pr: int, head: str, lines: int | None) -> Lesson | None:
+    """A version that several review calls left without a review (#358, 31 Dec 2026).
+    Only fixed codes, counts and known vendor names: never the reply, nor the title or
+    text of the pull request. One failed call is no pattern, so it takes two. It says the
+    version is still unreviewed: a missing review is never a reason to pass one."""
+    from .pilot_spend import VENDORS
+    codes: dict[str, int] = {}
+    vendors = set()
+    for a in attempts:
+        code = REVIEW_CODES.get(a.get("why") or a.get("error"), "call-failed")
+        codes[code] = codes.get(code, 0) + 1
+        vendors.add(a["vendor"] if a.get("vendor") in VENDORS else "other")
+    if sum(codes.values()) < 2:
+        return None
+    size = f" of {lines} changed lines" if type(lines) is int and lines > 0 else ""
+    seen = ", ".join(f"{c} {k}" for k, c in sorted(codes.items()))
+    return Lesson(
+        text=(f"Review calls on pull request #{int(pr)}, version {head[:7]}{size}, gave no review ({seen}; "
+              f"{', '.join(sorted(vendors))}). That version is still unreviewed. Split a large change into "
+              "smaller pull requests, so that a reviewer can read each one whole."),
+        kind="failure", status="unverified", confidence=0.5,
+        evidence={"issue": pr, "pr": pr, "head": head, "outcome": "qa-reviews-missing", "codes": codes,
+                  "vendors": sorted(vendors), "lines": lines if size else None})
+
+
 def brief(lessons: list[Lesson]) -> str:
     if not lessons:
         return ""
-    lines = [f"- {clean(lesson.text)} (from #{lesson.evidence.get('issue')}, confidence "
+    lines = [f"- {lesson.ref}: {clean(lesson.text)} (from #{lesson.evidence.get('issue')}, confidence "
              f"{lesson.confidence:.2f})" for lesson in lessons]
     return ("LESSONS FROM EARLIER TASKS (each comes from a correction that passed independent "
             "review and CI, or from a task that failed, and a maintainer confirmed it). Advisory only, "

@@ -305,7 +305,7 @@ def combine(m: dict, parts: list, answers: dict, previous: list, fresh: set) -> 
     return out
 
 
-def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: list, excluded: set,
+def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, excluded: set,
         prefer: str | None, head: str, counted: float, spend, history: list = ()):
     """``qa._ask`` for a large change: the same answer, limits and errors, from a team.
     None when some part could not be read by any vendor that may read it."""
@@ -337,7 +337,7 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: li
             busy.count(p.vendor), given.get(p.vendor, 0)))
 
     def one(part, provider, lane, purse_view):
-        return qa._ask(lane, pr, part["m"], ci, "\n\n".join(t for t in (part["note"], lessons) if t), known,
+        return qa._ask(lane, pr, part["m"], ci, lambda: "\n\n".join(t for t in (part["note"], lessons()) if t), known,
                        part["previous"], set(), None, head, counted, purse_view)
 
     def dead(key) -> bool:

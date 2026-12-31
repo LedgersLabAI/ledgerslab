@@ -207,6 +207,17 @@ class Redactor(logging.Filter):
         return True
 
 
+def generation_id(body: bytes) -> str | None:
+    """OpenRouter's own id for the call an error answers, where its reply names one."""
+    try:
+        said = json.loads(body)
+        found = {x for x in (said.get("id"), said.get("request_id")) if x is not None}
+    except (ValueError, AttributeError, TypeError):
+        return None
+    one = found.pop() if len(found) == 1 else None
+    return one if isinstance(one, str) and re.fullmatch(r"gen-[A-Za-z0-9-]{6,80}", one) else None
+
+
 class Provider:
     name = ""
     host = ""
@@ -241,6 +252,7 @@ class Provider:
             raise ProviderError("refusing to send credentials to an unexpected host")
         data = self._encode(json.dumps(payload).encode())
         ends = time.monotonic() + MAX_REPLY_S        # the whole call: every attempt and the waits between
+        sent = 0
         for delay in (*RETRY_DELAYS, None):
             pause = delay and delay + random.uniform(0, delay / 4)   # jitter: do not retry in step
             try:
@@ -262,6 +274,7 @@ class Provider:
                     error.possibly_billed = not unsent
                     raise error from None
                 status, body = 0, b""
+            sent += status != 0
             if status not in RETRYABLE and status != 0 or delay is None or time.monotonic() + pause >= ends:
                 break
             self.retries += 1
@@ -286,6 +299,8 @@ class Provider:
             log.warning("%s refused %s: HTTP %s (%s)%s", self.name, self.model, status, str(kind)[:60], host)
             error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
             error.kind, error.status = str(kind), status
+            # Of the last attempt alone, so of no use once an earlier one was also sent.
+            error.generation = generation_id(body) if sent == 1 else None
             raise error
         try:
             return json.loads(body)

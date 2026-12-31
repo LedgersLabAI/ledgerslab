@@ -190,17 +190,21 @@ class PilotRunner(TaskRunner):
                          + "\n".join(f"- {model_text(n)}" for n in saved) if saved else ""))
         if self.memory is not None and mode == "build":
             try:
-                from .memory import brief as lessons_brief
-                used = self.memory.relevant(f"{task.title}\n{task.body}")
+                from .memory import MAX_GIVEN, brief as lessons_brief
+                matched = self.memory.matching(f"{task.title}\n{task.body}")
+                used = matched[:MAX_GIVEN]
                 # Retrieval ran: from here the build records which lessons it got
                 # (an empty list means none applied), so with/without is comparable.
                 self.lessons_used = sorted(getattr(self, "lessons_used", None) or [])
+                self.lessons_matched = {x.ref: x.applies_to for x in matched} | getattr(
+                    self, "lessons_matched", {})
                 if used:
                     brief += "\n\n" + model_text(lessons_brief(used))
                     self.lessons_used = sorted({*getattr(self, "lessons_used", []),
                                                 *(f"#{x.evidence.get('issue')}" for x in used)})
+                    self.lesson_refs = sorted({*getattr(self, "lesson_refs", []), *(x.ref for x in used)})
             except (AppAuthError, ValueError, KeyError):
-                pass  # memory is advisory: never block work on it
+                self.lessons_unread = True  # memory is advisory: never block work on it
         if self.earlier_failures and mode == "build":
             # Runtime codes from the signed journal, never model text.
             brief += "\n\n" + fill(briefs["earlier_builders"], reasons=self.earlier_failures)
@@ -361,6 +365,7 @@ class PilotRunner(TaskRunner):
         if job.stage == READY and self.revision is not None and not ws.changed():
             # A rejected change must actually change before it is reviewed again.
             return Result(ERROR, summary="revision made no change")
+        written = ws.changed_files() if job.stage == READY and getattr(self, "lesson_refs", None) else []
         if job.stage != REVIEW2 and ws.changed():
             sha = ws.commit_and_push(task.branch, f"Pilot {MODE[job.stage]} for #{task.issue}",
                                      expected_head=job.head_sha or "",
@@ -373,10 +378,10 @@ class PilotRunner(TaskRunner):
         if job.stage == READY and outcome.notes:
             # Signed handover for this builder's next round (never reviewers).
             record["notes"] = handover_notes([model_text(n) for n in outcome.notes])
-        if job.stage == READY and getattr(self, "lessons_used", None) is not None:
-            # Auditable: what the builder was told. Only when lesson retrieval ran
+        if job.stage == READY:
+            # Auditable: what the builder was told. ``lessons`` only when retrieval ran
             # (an empty list means none applied); absent when it did not run.
-            record["lessons"] = list(self.lessons_used)
+            record.update(self._lesson_record(written))
         self.journal.write(record)
         if task.pr and job.stage != READY:
             self.gh.write("POST", f"/pulls/{task.pr['number']}/reviews", {
@@ -445,6 +450,26 @@ class PilotRunner(TaskRunner):
                                                          "state_reason": "completed"})
         ensure_promotion_pr(self.gh, self.base_branch, self.reviewer)
         self.learn(task, head, number)
+
+    def _lesson_record(self, written=()) -> dict:
+        """What the builder was told, for the signed record: whether lessons could be
+        read, the tasks they came from, the exact versions that matched and that it was
+        given, which of those were withdrawn while it worked (None when that could not
+        be read), and which name a file that this build changed (``written``, observed
+        by the runtime: nothing a model says about a lesson is used)."""
+        if getattr(self, "lessons_used", None) is None:
+            return {"lesson_state": "unavailable"} if getattr(self, "lessons_unread", False) else {}
+        refs = list(getattr(self, "lesson_refs", None) or [])
+        matched = getattr(self, "lessons_matched", {})
+        record = {"lesson_state": "supplied" if refs else "empty", "lessons": list(self.lessons_used),
+                  "lesson_refs": refs, "lessons_matched": sorted(matched)[:MAX_MATCHED],
+                  "lessons_touched": [r for r in refs if set(matched.get(r) or ()) & set(written)]}
+        if refs:
+            try:
+                record["lessons_withdrawn"] = self.memory.withdrawn(refs)
+            except (AppAuthError, ValueError, KeyError):
+                record["lessons_withdrawn"] = None
+        return record
 
     def _lessons_note(self) -> str:
         used = getattr(self, "lessons_used", None)
@@ -564,6 +589,8 @@ def ensure_promotion_pr(gh, staging: str = STAGING, reviewer: str | None = None)
         except AppAuthError:
             pass
 
+
+MAX_MATCHED = 50  # matching lessons named on a build's signed record
 
 # The share of the task budget that must still be spendable before a failed
 # builder is replaced: enough for one more build and two reviews.
@@ -1262,9 +1289,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                          if runner.saved and handoff.stage == READY else {}),
                                       # What the builder was told, so the effect of lessons
                                       # can be measured on failures as well as passes.
-                                      **({"lessons": list(runner.lessons_used)}
-                                         if handoff.stage == READY
-                                         and getattr(runner, "lessons_used", None) is not None else {}),
+                                      **(runner._lesson_record() if handoff.stage == READY else {}),
                                       **reply_fields(mine)})
             if refused and autonomous:
                 raise AppAuthError(f"{refused} at the {MODE.get(handoff.stage, handoff.stage)} stage")

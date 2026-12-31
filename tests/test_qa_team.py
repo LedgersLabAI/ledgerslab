@@ -256,11 +256,22 @@ def test_a_part_nobody_can_read_is_not_paid_for_again():
     m = qa.material(gh, pr(), HEAD1, {AJ})
 
     def ask():
-        return qa_team.ask(ctx, pr(), m, "passed", "", True, [], {"anthropic"}, None, HEAD1, 0.0,
+        return qa_team.ask(ctx, pr(), m, "passed", lambda: "", True, [], {"anthropic"}, None, HEAD1, 0.0,
                            qa.Spend(1.0), history=recs(gh))
     assert ask() is None
     calls = sum(len(p.calls) for p in vendors)
     assert ask() is None and sum(len(p.calls) for p in vendors) == calls
+
+
+def test_each_part_reads_the_lessons_again_so_a_withdrawn_one_is_not_given(monkeypatch):
+    reads = []
+    monkeypatch.setattr(qa, "_lessons", lambda *a: reads.append(1) or f"LESSON READ {len(reads)}.")
+    vendors = three()
+    gh, ctx = setup(vendors)
+    qa.step(ctx, pr())
+    texts = [str(c) for p in vendors for c in p.calls]
+    assert len(texts) == len(reads) > 1
+    assert all(any(f"LESSON READ {i}." in t for t in texts) for i in range(1, len(reads) + 1))
 
 
 def test_a_saved_part_does_not_count_for_a_changed_diff_or_another_head():
