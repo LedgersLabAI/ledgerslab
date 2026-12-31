@@ -159,6 +159,32 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **Send** (or Enter) sends what you typed. **Open** shows the whole conversation.
 - Any failure (blocked microphone permission, no microphone, speech service unreachable, nothing heard, the server not answering) is shown in the conversation.
 
+### The talking intro
+
+Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
+`stage.css`): a ball of light that moves with the voice, with live panels floating
+round it. Two claps or a tap wake it. It says “Welcome home”, with the name in
+`JARVIS_OPERATOR_NAME`, then what Quadrahelm is (RSL-EAMAOL: recursive self-learning,
+elastic, autonomous, multi-agent orchestration layer). Then it reads a briefing and
+waits for a question.
+
+- **The figures** are the ones this page already holds: AI spending, QA results,
+  agents, open tasks, merges in seven days, and what needs you. A figure that wasn’t
+  read is called unknown. If QA’s results couldn’t all be read, QA is left out.
+- **Microphone:** the browser is asked only when you press “Let me hear your claps”.
+  If it is already allowed, claps work at once. Listening for claps happens in the
+  browser: no sound is kept or sent, and it stops when the intro wakes.
+- **Decisions** are never taken on the intro. A proposal closes it, and the usual
+  panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
+  closes it.
+- **Voice** uses ElevenLabs credits (about 350 characters each time; a repeated
+  phrase comes from the cache) and counts towards the daily limit.
+- **Music** (`stage-music.mp3`) is an original piece written in code for this intro,
+  not a licensed recording.
+- **Settings** has switches for the intro and its music, and “Play the intro now”.
+  It does not open by itself when the device asks for reduced motion, and it does
+  not open at all without WebGL.
+
 ### Voice details
 
 

@@ -76,7 +76,7 @@
   // ------------------------------------------------------------------ data
   let state = null, stateError = null, control = null, controlError = null, memory = null, missions = null;
   let project = sessionStorage.getItem("jarvis.project") || "";
-  const prefs = Object.assign({speakAll: false, dailyBrief: false}, JSON.parse(localStorage.getItem("jarvis.prefs") || "{}"));
+  const prefs = Object.assign({speakAll: false, dailyBrief: false, intro: true, introMusic: true}, JSON.parse(localStorage.getItem("jarvis.prefs") || "{}"));
   const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } };
   // Laptop windows: keep the approved layout whole (menu with labels, page,
   // Quadrahelm panel) and scale it to fit, as the approved prototype does,
@@ -2490,6 +2490,9 @@
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
       prefsBox.append(pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
+        pref("intro", "Talking intro", "After you sign in, wake Quadrahelm with two claps or a tap: it greets you, reads the briefing aloud and then listens. Uses ElevenLabs credits when it speaks."),
+        pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
+        h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
         h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
           h("span", {}, h("b", {text: "Wake word “Quadrahelm”"}), h("br"), h("span", {class: "muted", text: "Listens in this tab for “Quadrahelm” using your browser’s speech recognition. Pauses while you’re talking to Quadrahelm. Off unless you switch it on; it asks first."}))), saved);
       looks.append(h("div", {class: "btn-row", role: "group", "aria-label": "Appearance"}, [["dark", "Dark"], ["light", "Light"], ["system", "Match my system"]].map(([k, l]) =>
@@ -2694,7 +2697,7 @@
   function say(who, text, extra = {}) {
     const m = {who, text, at: Date.now(), ...extra};
     messages.push(m); if (messages.length > 80) messages.shift();
-    renderConvo();
+    renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(m);
     return m;
   }
   async function confirmPending(proposal) {
@@ -2723,7 +2726,7 @@
   function reply(res, busy) {
     if (res.proposal) pending = res.proposal;
     Object.assign(busy, {busy: false, text: res.reply, proposal: res.proposal || null, at: Date.now()});
-    renderConvo(); const spoken = speak(res.reply, voiceTurn);
+    renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(busy); const spoken = speak(res.reply, voiceTurn);
     for (const d of res.ui || []) directive(d);
     if (res.subject) lastSubject = res.subject;
     if (res.proposal && current && current.update) current.update();
@@ -2889,7 +2892,7 @@
   // Resolves when the reply has finished playing (or at once when muted).
   // Speech costs ElevenLabs credits, so Quadrahelm speaks only to answer a
   // spoken request, unless "Read every reply aloud" is switched on.
-  async function speak(text, voice = false) {
+  async function speak(text, voice = false, started = null) {
     if (!text || !(voice || prefs.speakAll)) return;
     stopSpeaking(); pauseWake(true);
     // Each reply has its own generation: a reply that was cut short must not
@@ -2921,7 +2924,19 @@
         } catch (_) { /* level falls back */ }
         el.onended = () => { URL.revokeObjectURL(url); finished(); };
         el.onpause = () => { if (!el.ended) finished("cut"); };   // browsers pause just before ended
-        await el.play();
+        try { await el.play(); }
+        catch (err) {
+          // Some phones play a sound element only straight after a tap. An audio
+          // context that a tap already started may still play the same clip.
+          const ctx = audioCtx;
+          if (!ctx || ctx.state !== "running" || gen !== speakGen) throw err;
+          const clip = await ctx.decodeAudioData(await blob.arrayBuffer());
+          if (gen !== speakGen) { finished(); return ended; }
+          const src = ctx.createBufferSource(); src.buffer = clip;
+          outAnalyser = ctx.createAnalyser(); outAnalyser.fftSize = 256; src.connect(outAnalyser); outAnalyser.connect(ctx.destination);
+          src.onended = () => finished(); audio = {pause: () => src.stop()}; src.start();
+        }
+        if (started) started();
         return ended;
       } catch (_) { audio = null; /* fall back to the browser voice */ }
     }
@@ -2932,6 +2947,7 @@
     const voices = window.speechSynthesis.getVoices();
     const v = voices.find((x) => x.lang === "en-GB" && /male|daniel|arthur|george|google uk english male/i.test(x.name)) || voices.find((x) => x.lang === "en-GB");
     if (v) u.voice = v;
+    if (started) u.onstart = started;
     u.onend = () => finished(); u.onerror = () => finished("cut");
     window.speechSynthesis.speak(u);
     setTimeout(() => { if (gen === speakGen && speaking && !audio) finished(); }, Math.min(60000, 2500 + text.length * 90));
@@ -3112,6 +3128,96 @@
   }
   function orb() { orbWake(); }
 
+  // ------------------------------------------------------------------ talking intro (stage.js)
+  // Every panel and spoken figure is built here from the state this page already holds.
+  let qaBoard = null;
+  function stageFigures() {
+    const led = control && control.ledger, week = led && led.status === "connected" ? led.windows.week : null;
+    const cap = week ? led.budgets.find((b) => b.window === "week" && b.scope === "overall") : null;
+    const all = agents(), top = [...all].sort((x, y) => (y.completed - x.completed) || (x.rejected - y.rejected))[0];
+    const pulls = qaBoard && qaBoard.projects.length && qaBoard.projects.every((v) => v.status === "connected" && v.complete !== false && !v.waiting && !v.unread) ? qaBoard.projects.flatMap((v) => v.pulls) : null;
+    return {spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null,
+      qa: pulls ? {open: pulls.length, passed: pulls.filter(QA_FILTERS.passed[1]).length, changes: pulls.filter(QA_FILTERS.changes[1]).length} : null,
+      agents: all.length, working: all.filter((a) => a.availability === "working").length, agentPanels: stageAgents().map((a) => "agent:" + a.peer),
+      leader: top && top.completed ? {name: vendorOf(top) ? vendorName(vendorOf(top)) : top.label, passed: top.completed} : null,
+      open: tasks().filter(isOpen).length, blocked: tasks().filter(TASK_FILTERS.blocked[1]).length, needs: tasks().filter(needsYou).length,
+      merged: prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400).length};
+  }
+  const stageAgents = () => agents().sort((x, y) => (y.availability === "working") - (x.availability === "working") || y.completed - x.completed).slice(0, 4);
+  function stagePanels() {
+    const f = stageFigures(), row = (t, tag) => h("a", {class: "wait-row", href: taskHref(t)}, h("span", {class: "num", text: "#" + t.number}), h("b", {text: t.title}), h("span", {class: "spacer"}), h("span", {class: "pill", text: tag}));
+    const list = (items, none) => h("div", {class: "wait-list"}, items.length ? items : h("p", {class: "muted", text: none}));
+    const stat = (k, v) => h("div", {class: "stat-box"}, h("span", {text: k}), h("b", {class: "mono", text: v}));
+    const led = control && control.ledger;
+    const done = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 6);
+    const att = tasks().filter(needsYou), cards = stageAgents().map((a) => ({id: "agent:" + a.peer, node: agentCard(a)}));
+    const rest = [
+      {id: "spend", node: panel("AI spending", {more: ["Spend", link("ledger")]}, h("div", {class: "stat-row"}, stat("This week", f.spent || "unknown"), stat("Weekly budget", !f.spent ? "unknown" : f.budget || "not set"), stat("Merged in 7 days", String(f.merged))),
+        led && led.status === "connected" ? null : h("p", {class: "muted", text: "This host hasn't received the ledger, so no figure is shown rather than a zero."}))},
+      {id: "activity", node: panel("Live activity", {more: ["History and replay", link("replay")], cls: "live"}, h("div", {}, done.length ? done.map(feedRow) : h("p", {class: "muted", text: "No events recorded yet."})))},
+      {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, stat("Open", String(f.open)), stat("Blocked", String(f.blocked)), stat("Need you", String(f.needs))),
+        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), "No task is open."))},
+      {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), "Nothing needs you right now."))},
+      f.qa && {id: "qa", node: panel("QA reviews", {more: ["All reviews", link("qa")]}, h("div", {class: "stat-row"}, stat("Open", String(f.qa.open)), stat("Passed", String(f.qa.passed)), stat("Changes needed", String(f.qa.changes))))},
+    ].filter(Boolean);
+    // Alternate them, so the agents' cards don't all sit on one side of the ring.
+    const out = []; while (cards.length || rest.length) { if (rest.length) out.push(rest.shift()); if (cards.length) out.push(cards.shift()); }
+    return out;
+  }
+  const bandData = new Uint8Array(128);
+  function stageVoice() {
+    const from = speaking ? outAnalyser : micAnalyser, who = speaking ? "it" : listening() ? "you" : null;
+    if (!who) return {who, bands: [0, 0, 0]};
+    if (!from) { const t = performance.now() / 1000, l = who === "it" ? .45 + .3 * Math.sin(t * 9) * Math.sin(t * 2.3) : level; return {who, bands: [l, l * .8, l * .6]}; }   // the browser's own voice can't be measured
+    from.getByteFrequencyData(bandData);
+    const bins = from.frequencyBinCount, hz = audioCtx.sampleRate / 2 / bins, some = bandData.length < bins ? new Uint8Array(bins) : bandData;
+    if (some !== bandData) from.getByteFrequencyData(some);
+    const band = (lo, hi) => { let sum = 0, n = 0; for (let i = Math.max(1, Math.floor(lo / hz)); i <= Math.min(bins - 1, Math.ceil(hi / hz)); i++) { sum += some[i]; n++; } return n ? Math.min(1, sum / n / 190) : 0; };
+    return {who, bands: [band(90, 500), band(500, 2200), band(2200, 7000)]};
+  }
+  // The intro's music: an original piece made for it (no licensed recording). Five and a half seconds
+  // build up, then eight bars that repeat from the moment the panels open. It drops under the voice.
+  const MUSIC = {build: 60 / 11, end: 20};
+  let music = null;
+  function stageMusic(cue) {
+    if (cue === "end") {
+      const m = music; music = null; if (!m) return;
+      m.over = true; clearInterval(m.duck);
+      if (m.gain) m.gain.gain.setTargetAtTime(0, audioCtx.currentTime, .5);
+      if (m.src) m.src.stop(audioCtx.currentTime + 2.5);
+      return;
+    }
+    if (!prefs.introMusic || !audioCtx) return;
+    const play = (m, from) => {
+      const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? MUSIC.build : 0; src.loopEnd = from ? MUSIC.end : MUSIC.build * 2 / 3;
+      src.connect(m.gain); if (m.src) m.src.stop(); m.src = src; src.start(0, from);
+    };
+    if (cue === "open") { if (music) { music.open = true; if (music.clip) play(music, MUSIC.build); } return; }
+    const m = music = {gain: audioCtx.createGain()};
+    m.gain.gain.value = .3; m.gain.connect(audioCtx.destination);
+    m.duck = setInterval(() => m.gain.gain.setTargetAtTime(speaking || listening() ? .07 : .3, audioCtx.currentTime, .15), 100);
+    fetch("/stage-music.mp3", {credentials: "same-origin"}).then((r) => r.ok ? r.arrayBuffer() : Promise.reject(new Error("no music"))).then((d) => audioCtx.decodeAudioData(d))
+      .then((clip) => { if (m.over) return; m.clip = clip; play(m, m.open ? MUSIC.build : 0); }).catch(() => { /* the intro works without it */ });
+  }
+  function openStage() {
+    if (!window.QuadrahelmStage || !state) return false;
+    api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; });
+    loadControl().catch(() => {});
+    document.documentElement.dataset.theme = "dark";
+    const opened = window.QuadrahelmStage.open({name: state.operator_name || "", still: reduced(), panels: stagePanels, figures: stageFigures,
+      speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } return speak(text, true, started); },
+      unlock: () => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } },
+      voice: stageVoice, listen: askByVoice, music: stageMusic,
+      quiet: () => { stopSpeaking(); if (listening()) stopListening(); },
+      closed: () => { applyTheme(); showTour(false); }});
+    if (!opened) applyTheme();
+    return opened;
+  }
+  // Once for each sign-in session, for the administrator, unless Settings turns it off or the device asks for less motion.
+  function introDue() {
+    try { return !!(state && state.operator && prefs.intro && !reduced() && !sessionStorage.getItem("jarvis.intro")); } catch (_) { return false; }
+  }
+
   // ------------------------------------------------------------------ map controls
   function setView(view) {
     document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
@@ -3153,11 +3259,12 @@
   window.addEventListener("unhandledrejection", (e) => say("jarvis", "Something in this page failed: " + ((e.reason && e.reason.message) || e.reason || "unknown error") + ".", {err: true}));
   orb();
   mount();
-  setTimeout(() => showTour(false), 600);
   setInterval(renderChrome, 10000);
   (async () => {
     await refresh();
     await loadEvents();
+    const intro = introDue() && !route().parts[1] && openStage();
+    if (intro) { try { sessionStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
     if (current && current.update) current.update();
     connectStream();
     setInterval(refresh, 30000);
@@ -3165,6 +3272,6 @@
     const w = state ? agents().filter((a) => a.availability === "working").length : 0;
     say("jarvis", state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
-    if (prefs.dailyBrief && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }
+    if (prefs.dailyBrief && !intro && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }
   })();
 })();
