@@ -5,6 +5,8 @@ try {
   if (theme === "dark" || theme === "light") document.documentElement.dataset.theme = theme;
 } catch (_) { /* private mode: follow the system */ }
 
+try { sessionStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ }     // each sign-in gets the talking intro
+
 // Sign-in by invitation (#166, #336): each button shows only when it is switched on.
 (async () => {
   const box = document.getElementById("team");

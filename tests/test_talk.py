@@ -1,0 +1,167 @@
+"""The spoken conversation's rules (runtime/tower_assets/talk.js), run in Node: which words are
+orders, telling Quadrahelm's own voice from yours, and hearing you start and stop."""
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+TALK = Path(__file__).resolve().parents[1] / "runtime" / "tower_assets" / "talk.js"
+pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+
+
+def node(code):
+    done = subprocess.run(["node", "-e", f"const T = require({json.dumps(str(TALK))});" + code],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def orders(*said):
+    return node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.order)))")
+
+
+def test_shut_up_and_quiet_work_the_first_time_however_they_are_said():
+    said = ["Shut up.", "shut up please", "OK, be quiet now", "Quiet!", "Quadrahelm, stop talking", "stop", "enough",
+            "Oh just shut up", "go quiet for a bit", "Jarvis, hush"]
+    assert orders(*said) == ["quiet"] * len(said)
+
+
+def test_bye_closes_the_microphone():
+    said = ["Bye.", "bye bye", "Goodbye, Quadrahelm", "OK thanks, bye", "log out", "that's all", "Switch off", "good night"]
+    assert orders(*said) == ["off"] * len(said)
+
+
+def test_ordinary_requests_are_not_orders():
+    said = ["Stop everything", "stop the agents", "stop working on task 34", "Why did it go quiet yesterday?",
+            "enough about that, show me the spending", "switch off the auto merge", "what is off today", ""]
+    assert orders(*said) == [""] * len(said)
+
+
+def test_its_name_or_wake_up_brings_it_back_with_what_was_asked():
+    got = node("""console.log(JSON.stringify(["wake up", "Quadrahelm, show me the agents", "Quadraham wake up", "hey Jarvis what's running", "Codraham, the PRs", "Quadra hem, stop",
+        "I told her to pass the salt", "the quadrant is full"].map(T.woken)))""")
+    assert got[:6] == ["", "show me the agents", "", "what's running", "the PRs", "stop"]
+    assert got[6] is None and got[7] is None
+
+
+def test_its_own_voice_is_not_taken_for_yours():
+    got = node("""const own = "Four agents are working and two pull requests are waiting for you.";
+      console.log(JSON.stringify([T.echo("two pull requests are waiting", own), T.echo("agents are working", own),
+        T.echo("show me the spending", own), T.echo("", own)]))""")
+    assert got == [True, True, False, False]
+
+
+GATE = """
+  function run(gate, parts) {           // parts: [milliseconds, level, is it talking]
+    const seen = []; let at = 0;
+    for (const [ms, level, talking] of parts) for (let i = 0; i < ms; i += 50, at += 50) {
+      const e = gate.step(level * (.8 + .4 * ((i / 50) % 2)), talking); if (e) seen.push([e, at]);
+    }
+    return seen;
+  }
+"""
+
+
+def test_it_hears_you_start_and_stop():
+    seen = node(GATE + "console.log(JSON.stringify(run(new T.Gate(), [[2000, 1, false], [1500, 20, false], [400, 1, false], [800, 20, false], [2000, 1, false]])))")
+    assert [e for e, _ in seen] == ["start", "end"]          # the short pause in the middle doesn't cut you off
+    assert 2000 <= seen[0][1] <= 2250 and 5400 <= seen[1][1] <= 5800
+
+
+def test_its_own_voice_from_the_speakers_does_not_interrupt_it():
+    seen = node(GATE + "console.log(JSON.stringify(run(new T.Gate(), [[2000, 1, false], [10000, 6, true], [1500, 1, false]])))")
+    assert seen == []
+
+
+def test_you_interrupt_it_within_a_third_of_a_second():
+    seen = node(GATE + "console.log(JSON.stringify(run(new T.Gate(), [[2000, 1, false], [3000, 6, true], [1000, 30, true]])))")
+    assert seen and seen[0][0] == "start" and seen[0][1] - 5000 <= 300
+
+
+def test_a_knock_is_not_speech():
+    assert node(GATE + "console.log(JSON.stringify(run(new T.Gate(), [[2000, 1, false], [100, 60, false], [2000, 1, false]])))") == []
+
+
+def test_after_a_mistake_it_takes_more_to_interrupt():
+    got = node("const g = new T.Gate(), before = g.limit(true); g.mistaken(12); console.log(JSON.stringify([before, g.limit(true)]))")
+    assert got[1] > got[0]
+
+
+def about(*said, asked=False):
+    return node(f"console.log(JSON.stringify({json.dumps(said)}.map((x) => T.about(x, {json.dumps(asked)}))))")
+
+
+def test_it_learns_a_new_name_however_it_is_given():
+    said = {"Call me Jay.": "Jay", "No, call me Jay": "Jay", "please call me jay from now on": "Jay", "You can call me M. J.": "MJ", "call me MJ": "MJ",
+            "Don't call me AJ, call me Jay": "Jay", "My name is Jay": "Jay", "my name's actually Jay, not AJ": "Jay", "Change my name to Jay please": "Jay",
+            "I'd rather be called Jay": "Jay", "I prefer to be called Mary Ann": "Mary Ann", "Quadrahelm, my name should be Jay": "Jay", "I go by Jay": "Jay",
+            "call me O\u2019Brien": "O'Brien", "Can you call me Zo\u00eb instead?": "Zo\u00eb"}
+    assert about(*said) == [{"do": "rename", "name": n} for n in said.values()]
+
+
+def test_it_knows_when_you_ask_who_you_are():
+    said = ["What is my name?", "what's my name", "Whats my name?", "Do you know my name?", "Say my name", "Tell me my name", "Who am I?", "What do you call me?",
+            "What are you going to call me?", "Do you remember my name?", "Quadrahelm, what is my name?", "So what's my name then?", "do you know who I am", "Can you remember my name",
+            "Have you forgotten my name?", "Do you know me?", "What am I called?"]
+    assert about(*said) == [{"do": "who"}] * len(said)
+
+
+def test_it_asks_or_tells_what_it_keeps():
+    assert about("Change my name", "Don't call me AJ", "That's not my name", "stop calling me that") == [{"do": "ask"}] * 4
+    assert about("What do you know about me?", "what do you remember about me", "What have you learned about me?") == [{"do": "know"}] * 3
+
+
+def test_other_questions_are_left_alone():
+    said = ["What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
+            "Show me my tasks", "Who is working?", "What are you doing?", "Name my top task", "Change my budget", "What do you know about task 34?", "I prefer the dark theme over light",
+            "Tell me about the agents", "Who are you working for", "my pull requests", "Call the agents", ""]
+    assert about(*said) == [None] * len(said)
+
+
+def test_a_bare_name_counts_only_when_it_has_just_asked():
+    assert about("Jay", "It's Jay.", "No, Jay please", "I'm Jay", asked=True) == [{"do": "rename", "name": "Jay"}] * 4
+    assert about("Jay", "It's Jay.") == [None, None]
+    assert about("What's running?", "show me the spending", "never mind", asked=True)[:2] == [None, None]
+
+
+def test_your_name_is_answered_on_the_device_and_sent_along():
+    app = (TALK.parent / "jarvis.js").read_text(encoding="utf-8")
+    assert "state.operator_name ||" not in app.replace("(state && state.operator_name) ||", "")          # one place decides what you are called
+    assert app.index("Talk.about(bare") < app.index('api("/api/jarvis/command"')
+    assert "called: myName()" in app and 'id: "call-me"' in app
+
+
+def test_switching_who_answers_by_company_or_model_name():
+    said = {"Can you switch the model to Anthropic?": "anthropic", "use Claude": "anthropic", "talk to me with GPT": "openai",
+            "switch from Claude to Grok": "xai", "let's try Gemini instead": "gemini", "go back to automatic": "auto",
+            "you choose the model": "auto", "change the model": "ask"}
+    got = node(f"console.log(JSON.stringify({json.dumps(list(said))}.map((t) => (T.maker(t) || {{}}).id || null)))")
+    assert dict(zip(said, got)) == said
+
+
+def test_talking_about_a_company_does_not_switch_to_it():
+    said = ["how is Grok doing", "why did Claude fail", "send Claude to review 342", "what did we spend on OpenAI",
+            "show me the agents"]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.maker)))") == [None] * len(said)
+
+
+def test_the_page_and_the_server_know_the_same_companies():
+    from runtime.jarvis_brain import COMPANIES
+    from runtime.providers import CHAT_COMPANIES
+    assert {m["id"]: m["name"] for m in node("console.log(JSON.stringify(T.makers))")} == COMPANIES
+    assert set(CHAT_COMPANIES) == set(COMPANIES)
+
+
+def test_changing_your_name_again_and_again_always_takes_the_last_one():
+    said = ["Call me MJ", "no, call me AJ", "actually call me MJ", "My name is AJ", "Call me Aman"]
+    assert [a["name"] for a in node(f"console.log(JSON.stringify({json.dumps(said)}.map((s) => T.about(s))))")] == ["MJ", "AJ", "MJ", "AJ", "Aman"]
+
+
+def test_when_its_voice_fails_no_other_voice_takes_over():
+    page = (TALK.parent / "jarvis.js").read_text()
+    speak = page[page.index("async function speak("):page.index("function listening()")]
+    own, browser = speak.split("new SpeechSynthesisUtterance", 1)
+    failed = own[own.index("} catch (err) {\n        // One voice only"):]
+    assert "return ended;\n      }\n    }" in failed           # its own voice failing never reaches the browser's
