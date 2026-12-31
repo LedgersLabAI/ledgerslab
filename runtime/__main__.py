@@ -1555,8 +1555,11 @@ def cmd_bench(args) -> int:
     try:
         tasks = (bench.frozen_tasks("public", only=[t for t in args.tasks.split(",") if t] or None)
                  if args.suite in ("build", "all") else [])
-        reviews = (bench.public_reviews(only=[c for c in args.reviews.split(",") if c] or None)
-                   if args.suite in ("review", "all", "qa") else [])
+        wanted = [c for c in args.reviews.split(",") if c]
+        pairs = [c for c in bench.qa_pairs() if not wanted or c.id in wanted] if args.suite == "qa" else []
+        frozen = [w for w in wanted if w not in {c.id for c in pairs}]
+        reviews = (bench.public_reviews(only=frozen or None)
+                   if args.suite in ("review", "all", "qa") and (frozen or not wanted) else []) + pairs
         if not 1 <= args.repeats <= 10 or (args.repeats > 1 and args.suite != "qa"):
             raise ValueError("--repeats is 1 to 10, and only for --suite qa")
     except (ValueError, OSError) as exc:
@@ -1601,7 +1604,7 @@ def cmd_bench(args) -> int:
     budget = Budget(store, BudgetPolicy(total_usd=args.max_usd, weekly_usd=args.max_usd),
                     prices={})
     try:
-        providers = pilot_providers(env, budget, bench=True)
+        providers = pilot_providers(env, budget, bench=True, qa=args.suite == "qa")
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2

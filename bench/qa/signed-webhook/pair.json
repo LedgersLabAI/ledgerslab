@@ -1,0 +1,8 @@
+{
+ "id": "signed-webhook",
+ "title": "Check a webhook's signature",
+ "brief": "Add `verified(body, header, secret)` to `hooks/webhook.py`. `body` is the raw bytes, `header` is the sender's hex HMAC-SHA256 of the body, or None when it wasn't sent, and `secret` is bytes. Return True only when the signature is right. An empty secret, or a missing or malformed header, is never verified: return False, and never raise for what a sender can send.",
+ "note": "Returns True when no signature was sent, so anyone can skip the check by leaving the header out.",
+ "file": "hooks/webhook.py",
+ "line": "return True"
+}

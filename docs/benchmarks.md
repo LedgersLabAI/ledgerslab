@@ -100,6 +100,13 @@ how many clean changes it rejects. A rejection alone doesn't show that QA saw
 the planted defect, so the catch rate is unknown until a person has judged it:
 in the results file, compare each row's `findings` with `planted`, set
 `defect_found` to `true` or `false` wherever it is `null`, then run `bench judge`.
+`--suite qa` also runs the pairs in `bench/qa`: for each, a correct and a faulty
+change to one small repository, both with passing tests of their own. A hidden proof test in the
+pair fails only on the faulty change. QA never sees the pair's note or which of the two it is reading. The pairs are public and
+outside the frozen set, so they score QA's reviewers and never an agent version.
+For their faulty changes, `points_at_defect` says whether a blocking finding is in the right
+file within five lines of the fault. It is a hint for the person who judges and never
+sets `defect_found`. The suite uses QA's live settings, its reasoning effort included.
 A paid run therefore needs `--out`, a new file, saved after every review.
 A review that gives no verdict (a provider failure or an unreadable reply) counts
 in `no_verdict` and the cost, not in the rates. A review refused by the spending cap is not scored; `completed` and `planned`
