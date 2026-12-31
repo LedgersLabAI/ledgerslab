@@ -73,6 +73,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote
 
+from . import qa_lines, qa_verify
 from .projects import same_repo
 from .memory import Lesson, brief, clean
 
@@ -1070,6 +1071,7 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
             if f["file"]:
                 where = f"`{safe(f['file'])}`" + (f":{f['line']}" if f.get("line") else "")
             lines.append(f"| {f['id']} | {f['severity']} | {where} | {safe(f['problem'])} | {safe(f['fix'])} |")
+    lines += qa_verify.lines(record.get("check"), safe)
     if mut is not None:
         if mut.get("error"):
             lines += ["", (f"**Mutation check: could not run** ({safe(mut['error'])}). Not a pass: a "
@@ -1319,6 +1321,8 @@ class Context:
     once: str = ""
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
+    check_findings: bool = False   # another vendor tries to disprove each blocking finding (runtime/qa_verify.py)
+    line_comments: bool = False    # blocking findings also go on their lines (runtime/qa_lines.py)
 
     def say(self, pr: int, body: str) -> None:
         try:
@@ -1380,7 +1384,7 @@ def _moved(ctx: Context, pr: dict, head: str, result, spend: Spend, kind: str) -
     ctx.say(n, note_comment(f"{kind} not posted", why, ctx.secret,
                             spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                         "kind": "superseded", "qa_vendor": result.vendor,
-                                        "cost_usd": result.cost_usd, "at": ctx.clock()})))
+                                        "cost_usd": result.cost_usd, "at": ctx.clock()}, remainder=True)))
     return {"pr": n, "status": f"deferred: the head {'moved during' if status == 'moved' else 'was not confirmed after'}"
                                " the review", "vendor": result.vendor}
 
@@ -1772,8 +1776,14 @@ def step(ctx: Context, pr: dict) -> dict:
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
     took = time.monotonic() - asked       # every vendor asked for this review, together
-    mut = None
+    mut, checked_, disputed = None, None, False
     can_fix = may_fix(ctx, pr)
+    if ctx.check_findings and known and result.verdict == "changes":
+        judges = _judges(history)
+        checked_ = qa_verify.check(ctx, pr, m, result, ci=ci, head=head, barred=authors | fixers | silent,
+                                   judged=judges, keep_fixer=can_fix, counted=total, spend=spend)
+        disputed = bool(checked_) and qa_verify.only_disputed(result, BLOCKING)
+        can_fix = can_fix and not disputed
     if result.verdict == "pass":
         try:
             mut = mutation(ctx.check_ws or ctx.make_ws, pr, m, ctx.left if ctx.ends is not None else None,
@@ -1806,16 +1816,23 @@ def step(ctx: Context, pr: dict) -> dict:
               "mutation": None if mut is None else mut["caught"], "at": ctx.clock(),
               "authors_known": known, "qa_fixes": ctx.qa_fixes,
               "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
+    if checked_:                          # the checker judged this change too, so it never fixes it
+        record.update(check=checked_, qa_vendors=sorted({result.vendor, checked_["vendor"]}))
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)
     author = ", ".join(sorted(authors)) if known else "unknown (independence not proven)"
     if (moved := _moved(ctx, pr, head, result, spend, "review")) is not None:
         return moved
-    spend.note(record)
+    spend.note(record, remainder=True)    # the review and the check of its findings
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
                               check=ctx.required_check))
+    if ctx.line_comments:
+        qa_lines.post(ctx, n, head, [i for i in record["items"] if i["id"].startswith(f"R{rnd}-")], m["files"])
+    if disputed:
+        return _stop(ctx, n, head, "a person decides", "two vendors disagree on every blocker that is left, "
+                     "and a fix would not settle that. Both reasons are in the review above.", "disputed")
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
     if result.verdict == "pass" and not record["needs_signoff"] and fixes:
@@ -1829,7 +1846,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     the passed head afresh. If it disagrees, a person decides: two independent
     models disagreeing is not settled by another round."""
     n, head = pr["number"], pr["head"]["sha"]
-    reviewers = {r.get("qa_vendor") for r in history if r.get("kind") == "review"}
+    reviewers = _judges([r for r in history if r.get("kind") == "review"])
     fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
@@ -1890,12 +1907,17 @@ def _nobody_fixes(ctx) -> str:
     return f"no fixer from a vendor {who} could fix this head. The checklist above stands."
 
 
+def _judges(history: list) -> set:
+    """Every vendor that judged this pull request: the reviewers, and any that checked their findings."""
+    return {v for r in history if r.get("kind") in ("review", "signoff")
+            for v in (r.get("qa_vendor"), *(r.get("qa_vendors") or [])) if v}
+
+
 def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = False) -> set:
     """Vendors that may not fix this head: this round's reviewer, every vendor that
     judged this pull request in any round or sign-off, and every vendor that already
     failed on this head. With qa_fixes (AJ, 31 Dec 2026) also every author of the change."""
-    judges = {r.get("qa_vendor") for r in history if r.get("kind") in ("review", "signoff") and r.get("qa_vendor")}
-    return {last.get("qa_vendor"), *judges, *failed, *((last.get("authors") or []) if qa_fixes else [])}
+    return {last.get("qa_vendor"), *_judges([*history, last]), *failed, *((last.get("authors") or []) if qa_fixes else [])}
 
 
 def fixer_left(ctx: Context, pr: dict) -> bool:

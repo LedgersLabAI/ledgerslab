@@ -285,6 +285,9 @@ jobs:
           LEDGERSLAB_QA: ${{ vars.LEDGERSLAB_QA }}
           LEDGERSLAB_QA_STATUS: ${{ vars.LEDGERSLAB_QA_STATUS }}
           LEDGERSLAB_QA_RANKING: ${{ vars.LEDGERSLAB_QA_RANKING }}
+          # Both off unless "on" (docs/pr-review-guide.md).
+          LEDGERSLAB_QA_CHECK: ${{ vars.LEDGERSLAB_QA_CHECK }}
+          LEDGERSLAB_QA_LINES: ${{ vars.LEDGERSLAB_QA_LINES }}
           # AJ's own LLM Layer instead of OpenRouter, and his other repositories (docs/qa.md).
           LEDGERSLAB_QA_PROVIDER: ${{ vars.LEDGERSLAB_QA_PROVIDER }}
           LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
