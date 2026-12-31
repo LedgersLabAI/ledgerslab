@@ -110,6 +110,22 @@
     if (!found && /\b(?:switch|change|swap)\b(?: \w+){0,3} (?:models?|llm|ai)\b/.test(t)) return {id: "ask"};
     return null;
   }
-  const api = {maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, sounded, Gate};
+  // Clear words for moving about, from any screen: {do, to, say} or null. Only a plain "open the ledger" counts.
+  // "Show me why 34 is blocked" and anything longer goes to the conversation.
+  const ALSO = {ledger: "ledger|spending|spend|costs?|money", tasks: "work|tasks?|all work", qa: "qa|q a|qa reviews?|reviews?|quality", prs: "prs?|p rs?|pull requests?", replay: "history|replay", agents: "agents?|team|workforce", controls: "safety|controls?|stop switches", projects: "projects?|repositories|repos",
+    "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help page",
+    merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
+  function place(text, screens) {
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|for me|again|thanks|thank you)$/g, "");
+    if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
+    if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
+    if (/^(?:close(?: (?:it|this|that))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
+    if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
+    const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
+    const named = m[2].replace(/^(?:the|my|our) /, ""), to = Object.keys(screens).find((k) => plain(screens[k]) === named || k === named || (ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(named)));
+    if (!to) return null;
+    return m[1] === "focus on" ? {do: "focus", to, say: `Just ${screens[to]}. Say “show me everything” to come back.`} : {do: "place", to, say: `Here's ${screens[to]}.`};
+  }
+  const api = {place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

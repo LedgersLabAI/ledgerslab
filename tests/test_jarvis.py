@@ -1157,7 +1157,7 @@ def test_guide_page_matches_the_runtime_it_describes(monkeypatch):
     root = Path(__file__).resolve().parents[1]
     js = (root / "runtime" / "tower_assets" / "jarvis.js").read_text(encoding="utf-8")
     html = (root / "runtime" / "tower_assets" / "jarvis.html").read_text(encoding="utf-8")
-    assert 'data-route="guide"' in html
+    assert 'guide: "Guide"' in js and 'data-route="more"' in html        # reached from All screens
     assert "PAGES.guide" in js
     guide = js[js.index("PAGES.guide"):js.index("PAGES.missions")]
     import re
@@ -1277,14 +1277,6 @@ def test_only_an_untouched_hold_is_parked():
     assert warns(blockers=["Label: hold", "Runtime hold"])
     # A hold with the ready label is still parked: only the label holds it.
     assert Jarvis._attention(_task(labels=["agent-task", "hold", "ready"], blockers=["Label: hold"]))["level"] == "info"
-
-
-def test_the_waiting_list_never_calls_a_held_task_waiting_to_start():
-    from pathlib import Path
-    script = Path("runtime/tower_assets/jarvis.js").read_text()
-    assert 'onHold(t) ? "On hold"' in script and ".sort((a, b) => onHold(a) - onHold(b))" in script
-    # The six-row preview says what it leaves out (Codex review of b1d3f39, 6).
-    assert "const more = waiting.slice(6)" in script and "more in All work" in script
 
 
 def _held_dashboard(tmp_path, comments, running):

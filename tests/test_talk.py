@@ -190,3 +190,16 @@ def test_the_sound_replaces_the_name_only_where_it_is_a_word():
     said = [["You're Al. Also, all is well, Al.", "Al", "Ahl"], ["Hello विद्या.", "विद्या", "Vid-yah"], ["Hi AJ", "AJ", ""]]
     assert node(f"console.log(JSON.stringify({json.dumps(said)}.map((x) => T.sounded(...x))))") == [
         "You're Ahl. Also, all is well, Ahl.", "Hello Vid-yah.", "Hi AJ"]
+
+
+def test_a_screen_opens_by_name_and_anything_less_plain_goes_to_the_conversation():
+    screens = {"ledger": "Spend", "needs-you": "Needs you", "qa": "QA reviews", "tasks": "Tasks", "more": "All screens"}
+    def place(*said):
+        return node(f"console.log(JSON.stringify({json.dumps(said)}.map((t) => T.place(t, {json.dumps(screens)}))))")
+    opens = place("open the ledger", "Show me the spending, please", "can you go to needs you", "Q&A screen", "bring up QA", "show me all the screens")
+    assert [p and p.get("to") for p in opens] == ["ledger", "ledger", "needs-you", None, "qa", "more"]
+    assert [p["do"] for p in place("next", "go to the previous screen", "go home", "show me everything", "close it")] == ["turn", "turn", "home", "home", "home"]
+    assert place("focus on the tasks")[0]["do"] == "focus"
+    assert [(p["do"], p["to"]) for p in place("switch to light mode", "make it dark")] == [("theme", "light"), ("theme", "dark")]
+    assert place("show me why 34 is blocked", "open a pull request for the login page", "what did we spend on QA",
+                 "last", "open the ledger and pause Grok", "show me the spending by Claude last week") == [None] * 6
