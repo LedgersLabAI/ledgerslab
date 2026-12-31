@@ -92,7 +92,7 @@
     const e = still ? 1 : settle((since - (i % 3) * .05) / 1.9), spin = 1 - e, t = still ? 0 : since;
     const th = i / n * Math.PI * 2 + t * .1 - spin * 5.2, up = tall(aspect), lift = [-.20, .12, -.02, .24, -.12][i % 5];
     return {x: Math.sin(th) * aspect * (up ? .95 : .82) * e, z: Math.cos(th) * (up ? .80 : .95) * e,
-      y: (-(up ? .62 : .42) * Math.cos(th) + (lift > 0 ? lift * (1 - Math.max(0, Math.cos(th))) : lift * .6)) * e + .05 * Math.sin(t * 1.1 + i * 1.9) + (up ? .12 : .1),
+      y: (-(up ? .44 : .42) * Math.cos(th) + (lift > 0 ? lift * (1 - Math.max(0, Math.cos(th))) : lift * .6)) * e + .05 * Math.sin(t * 1.1 + i * 1.9) + (up ? .12 : .1),
       scale: Math.max(.02, e), yaw: Math.sin(th) * -.35 + .1 * Math.sin(t * .7 + i) + spin * 7, roll: .025 * Math.sin(t * .9 + i * 2.3) + spin * 1.2,
       pitch: .06 * Math.sin(t * .8 + i * 1.3), alpha: still ? 1 : ease((since - (i % 3) * .05) / .3)};
   }
