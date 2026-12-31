@@ -55,7 +55,10 @@ See [Writing agent tasks](writing-agent-tasks.md) for how to write one the agent
    runs and nothing is requeued. Every skipped issue and its reason is listed
    in the run summary.
 
-A failed stage is retried, up to three attempts, with the same model.
+A failed stage is retried, up to three attempts, with the same model. Two cases
+move to another vendor sooner: a builder that gives up, and a model that stops
+sending usable replies (see "Builder failover" and "A model that sends nothing
+usable" below).
 
 ## When a provider fails
 
@@ -331,14 +334,16 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
-  still be unspent and spendable this week. Before any signed build, the new
-  builder starts from the same empty head. After one (a revision round), it
-  starts afresh from `staging`, as a recruit does, so the stuck builder never
-  reviews its own commits. Either way it is told the signed reasons the earlier
-  builders failed, and no vendor whose signed build is in the head may review
-  it.
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
+  pauses for a person as `impossible` instead of paying a third. Before a
+  failover, 30% of the task budget must still be unspent and spendable this
+  week. Before any signed build, the new builder starts from the same empty
+  head. After one (a revision round), it starts afresh from `staging`, as a
+  recruit does, so the stuck builder never reviews its own commits. Either way
+  it is told the signed reasons the earlier builders failed, and no vendor
+  whose signed build is in the head may review it.
 - **Retired PRs.** When a recruited builder starts afresh, the branch is reset
   to `staging` and GitHub closes the old PR. That PR is retired, not a
   maintainer's decision: it no longer blocks the task, and the recruit opens a
