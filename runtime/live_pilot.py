@@ -12,7 +12,7 @@ from .caliber import (MODE, TaskRunner, merge_gate, open_flag, safe_model_text, 
 from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
-from .policy import GAVE_UP
+from .policy import GAVE_UP, gave_up
 from .workspace import HUMAN_REVIEWED, WRITABLE_HINT, is_safeguard, needs_human_review
 from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
@@ -716,6 +716,14 @@ def impossible(failures: list[dict], stage: str = READY) -> str | None:
     return hits[0] if hits else None
 
 
+def all_gave_up(failures: list[dict], stage: str = READY) -> bool:
+    """Builders from IMPOSSIBLE_VENDORS different vendors gave up on the task,
+    for example on a protected file the scout did not see it needed."""
+    vendors = {f.get("vendor") for f in failures
+               if f.get("stage") == stage and gave_up(f.get("reason"))}
+    return len(vendors - {None}) >= IMPOSSIBLE_VENDORS
+
+
 def failure_summary(events: list[dict], vendor: str | None, stage: str = READY) -> str:
     """Why a stage attempt failed, from fixed runtime codes only (never model text)."""
     budget = [e["budget"] for e in events if e.get("stage") == stage
@@ -1275,12 +1283,13 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                 raise AppAuthError(f"{refused} at the {MODE.get(handoff.stage, handoff.stage)} stage")
             if autonomous and handoff.stage == READY:
                 reason = failure_summary(runner.events[settled_events:], peer.vendor, handoff.stage)
-                blocked = impossible([*handoff.failures, {"stage": READY, "vendor": peer.vendor,
-                                                          "reason": reason}])
-                if blocked:
-                    runner.learn_failure(task, [*handoff.failures, {
-                        "stage": READY, "vendor": peer.vendor, "reason": reason}], "impossible")
-                    raise AppAuthError(f"impossible as written: builders from two vendors were "
-                                       f"blocked by protected test {blocked}")
+                failures = [*handoff.failures, {"stage": READY, "vendor": peer.vendor,
+                                                "reason": reason}]
+                blocked = impossible(failures)
+                if blocked or gave_up(reason) and all_gave_up(failures):
+                    runner.learn_failure(task, failures, "impossible")
+                    raise AppAuthError("impossible as written: builders from two vendors "
+                                       + (f"were blocked by protected test {blocked}" if blocked
+                                          else "gave up on it"))
             return out
     raise AppAuthError("pilot did not reach CI within the bounded stage count")

@@ -41,6 +41,8 @@ _NOT_BEFORE = re.compile(r"\bnot\s*$|\bexcept\s*$|\bbut not\s*$", re.I)
 
 # The issue's own words for "agents may not build this yet". Fixed phrases, so an
 # issue that only mentions held or protected work (a test case, say) still runs.
+# Other wordings are missed on purpose: then two builders giving up stops the task
+# (`all_gave_up` in live_pilot.py).
 _HELD = re.compile(r"\bprotected (?:\w+ )?work stays held\b|\bno dispatch (?:from this issue )?while held\b|"
                    r"\bkeep (?:it |this )?held until\b", re.I)
 

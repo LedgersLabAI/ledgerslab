@@ -1,6 +1,6 @@
 """Learning from failures: impossible tasks stop early and become lessons."""
 from runtime.__main__ import pause_advice, pause_class
-from runtime.live_pilot import failure_summary, impossible
+from runtime.live_pilot import all_gave_up, failure_summary, impossible
 from runtime.memory import OUT_OF_SCOPE, lesson_from_failures
 
 BLOCKED = "blocked by protected test tests/test_hosting.py"
@@ -33,6 +33,18 @@ def test_the_impossible_pause_has_its_own_class_and_advice():
                        "protected test tests/test_hosting.py"}
     assert pause_class(report) == "impossible"
     assert "two vendors" in pause_advice(report)
+
+
+def test_builders_from_two_vendors_giving_up_is_impossible():
+    quit_ = "12 unreadable replies; it abandoned the task"
+    one = [{"stage": "ready", "vendor": "google", "reason": quit_}] * 2
+    assert not all_gave_up(one)                                      # one vendor: another may try
+    assert not all_gave_up(one + [{"stage": "ready", "vendor": "openai", "reason": "step limit reached"}])
+    assert not all_gave_up(one + [{"stage": "review:1", "vendor": "openai", "reason": quit_}])
+    assert all_gave_up(one + [{"stage": "ready", "vendor": "openai", "reason": quit_}])
+    report = {"error": "impossible as written: builders from two vendors gave up on it"}
+    assert pause_class(report) == "impossible"
+    assert "gave up" in pause_advice(report) and "kept failing" not in pause_advice(report)
 
 
 def test_a_failed_task_becomes_a_policy_safe_lesson_from_runtime_facts_only():

@@ -142,6 +142,29 @@ def test_live_failover_hands_the_build_to_another_vendor_then_merges(remote, mon
     assert {vendor for vendor, body in seen if body in built} == {"anthropic", "google"}
 
 
+def test_a_second_vendor_giving_up_pauses_before_a_third_is_paid(remote, monkeypatch):  # noqa: F811
+    api, gh = _staging(remote)
+    store = Store()
+    providers = team(Budget(store, None, enabled=True, env={}))
+    give_up = {"action": "abandon", "reason": "cannot"}
+    scripts = {"anthropic": [give_up], "google": [give_up], "openai": []}
+    seen = []
+    for provider in providers:
+        provider.transport = Scripted(provider.vendor, provider.vendor != "anthropic",
+                                      scripts[provider.vendor], seen)
+
+    def advance():
+        return advance_pilot(gh, lambda *, workforce: providers, store, LOGIN,
+                             replace(PROJECT, base_branch=STAGING), 7,
+                             task_digest(REPO, api.issues[7]), {AUTHOR}, SECRET, 8, 0,
+                             allow_local=True, clone_url=str(remote), autonomous=True,
+                             sleep=lambda _: None, reserve=lambda usd: True)
+    assert advance()["stage_failed"] == "ready"
+    with pytest.raises(AppAuthError, match="impossible as written: builders from two vendors gave up"):
+        advance()
+    assert [vendor for vendor, _ in seen] == ["anthropic", "google"]
+
+
 def test_a_pr_is_retired_only_by_the_app_at_a_signed_fresh_start():
     base = "e" * 40
     handoff = Handover([])
