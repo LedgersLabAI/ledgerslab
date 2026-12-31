@@ -423,7 +423,7 @@ def test_the_replay_page_shows_unknown_not_zero_and_stays_marked_historical():
     load = page[page.index("async function load()"):page.index("function follow(t)")]
     assert load.index("requests.begin()") < load.index("await api(") < load.index("if (!current()) return;")
     assert load.count("blank(") == 3 and "JarvisMap.replayWindow(" in load            # loading, failure and an unknown window all clear the map
-    leave = page[page.index("return {leave() {"):]
+    leave = page[page.index("return {update: what, leave() {"):]
     assert "requests.cancel();" in leave and "replayMode = false" in leave and "LIVE_MAP_LABEL" in leave
     assert "if (replay || replayMode || !state || !map) return;" in script            # the live graph is never drawn into the replay
     assert "Historical replay of recorded events, not live." in page

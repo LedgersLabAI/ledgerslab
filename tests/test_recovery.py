@@ -101,8 +101,8 @@ def test_live_failover_hands_the_build_to_another_vendor_then_merges(remote, mon
     tests, passed = {"action": "run_tests"}, {"action": "verdict", "verdict": "pass",
                                                "summary": "Checked"}
     give_up = {"action": "abandon", "reason": "cannot"}
-    scripts = {  # issue 7: anthropic builds first, and gives up every time
-        "anthropic": [give_up] * MAX_ATTEMPTS + [tests, passed],
+    scripts = {  # issue 7: anthropic builds first, and gives up once, and is not asked again
+        "anthropic": [give_up] + [tests, passed],
         "google": [{"action": "write", "path": "docs/notes.md", "content": "X = 5\n"},
                    tests, {"action": "finish", "summary": "Done"}],
         "openai": [tests, passed],
@@ -122,8 +122,7 @@ def test_live_failover_hands_the_build_to_another_vendor_then_merges(remote, mon
                              allow_local=True, clone_url=str(remote), autonomous=True,
                              sleep=lambda _: None,
                              reserve=lambda usd: reserved.append(usd) or budget_ok)
-    for _ in range(MAX_ATTEMPTS):
-        assert advance()["stage_failed"] == "ready"
+    assert advance()["stage_failed"] == "ready"
     # Budget first: nothing spendable, no failover, and the reason is exact.
     with pytest.raises(AppAuthError, match=r"no builder could finish .*weekly ceiling"):
         advance(False)
@@ -138,6 +137,32 @@ def test_live_failover_hands_the_build_to_another_vendor_then_merges(remote, mon
     # The replacement is told, from the signed journal, why the first builder failed.
     briefs = [body for vendor, body in seen if vendor == "google" and "EARLIER BUILDERS" in body]
     assert briefs and "anthropic: it abandoned the task" in briefs[0]
+    # Every builder is told up front what it may change, not only when a write is refused.
+    built = [body for _, body in seen if "FILES YOU MAY CHANGE: runtime/overview.py" in body]
+    assert {vendor for vendor, body in seen if body in built} == {"anthropic", "google"}
+
+
+def test_a_second_vendor_giving_up_pauses_before_a_third_is_paid(remote, monkeypatch):  # noqa: F811
+    api, gh = _staging(remote)
+    store = Store()
+    providers = team(Budget(store, None, enabled=True, env={}))
+    give_up = {"action": "abandon", "reason": "cannot"}
+    scripts = {"anthropic": [give_up], "google": [give_up], "openai": []}
+    seen = []
+    for provider in providers:
+        provider.transport = Scripted(provider.vendor, provider.vendor != "anthropic",
+                                      scripts[provider.vendor], seen)
+
+    def advance():
+        return advance_pilot(gh, lambda *, workforce: providers, store, LOGIN,
+                             replace(PROJECT, base_branch=STAGING), 7,
+                             task_digest(REPO, api.issues[7]), {AUTHOR}, SECRET, 8, 0,
+                             allow_local=True, clone_url=str(remote), autonomous=True,
+                             sleep=lambda _: None, reserve=lambda usd: True)
+    assert advance()["stage_failed"] == "ready"
+    with pytest.raises(AppAuthError, match="impossible as written: builders from two vendors gave up"):
+        advance()
+    assert [vendor for vendor, _ in seen] == ["anthropic", "google"]
 
 
 def test_a_pr_is_retired_only_by_the_app_at_a_signed_fresh_start():
@@ -365,7 +390,7 @@ def test_live_failover_in_a_revision_round_starts_afresh_and_stays_independent(
                 tests, {"action": "finish", "summary": "Done"}]
     give_up = {"action": "abandon", "reason": "cannot"}
     scripts = {  # issue 7: anthropic builds, google improves, openai verifies
-        "anthropic": build(1) + [give_up] * MAX_ATTEMPTS + [tests, passed],
+        "anthropic": build(1) + [give_up] + [tests, passed],
         "google": [tests, passed] + build(7),
         "openai": [tests, reject, tests, passed],
     }
@@ -383,8 +408,7 @@ def test_live_failover_in_a_revision_round_starts_afresh_and_stays_independent(
                              allow_local=True, clone_url=str(remote), autonomous=True,
                              sleep=lambda _: None, reserve=lambda usd: True)
     assert advance()["stage_failed"] == "review:2"  # round 1 rejected
-    for _ in range(MAX_ATTEMPTS):
-        assert advance()["stage_failed"] == "ready"  # anthropic cannot revise it
+    assert advance()["stage_failed"] == "ready"  # anthropic cannot revise it
     out = advance()
     assert out["failovers"] == [{"from": "anthropic", "to": "google"}]
     assert out["merged_to_staging"] is True, out
@@ -399,6 +423,46 @@ def test_live_failover_in_a_revision_round_starts_afresh_and_stays_independent(
     last_round = records[[r["action"] for r in records].index("failover") + 1:]
     reviewers = {r["vendor"] for r in last_round if r["stage"] != "ready"}
     assert reviewers == {"anthropic", "openai"} and "google" not in reviewers
+
+
+def test_a_give_up_before_a_signed_build_does_not_make_a_revision_impossible(
+        remote, monkeypatch):  # noqa: F811
+    """One vendor gives up, another builds, its revision is rejected and it gives up too: the
+    task was buildable, so a third vendor gets it (Grok's review of #353, N1)."""
+    api, gh = _staging(remote)
+    store = Store()
+    providers = team(Budget(store, None, enabled=True, env={}))
+    tests = {"action": "run_tests"}
+    passed = {"action": "verdict", "verdict": "pass", "summary": "Checked"}
+    reject = {"action": "verdict", "verdict": "reject", "summary": "X must be 7"}
+
+    def build(value):
+        return [{"action": "write", "path": "docs/notes.md", "content": f"X = {value}\n"},
+                tests, {"action": "finish", "summary": "Done"}]
+    give_up = {"action": "abandon", "reason": "cannot"}
+    scripts = {"anthropic": [give_up, tests, reject, tests, passed],
+               "google": build(1) + [give_up] + [tests, passed], "openai": build(7)}
+    seen = []
+    for provider in providers:
+        provider.transport = Scripted(provider.vendor, provider.vendor != "anthropic",
+                                      scripts[provider.vendor], seen)
+    monkeypatch.setattr(PilotRunner, "_test_command",
+                        lambda *_: f'{sys.executable} -B -c "open(\'docs/notes.md\').read()"')
+
+    def advance():
+        return advance_pilot(gh, lambda *, workforce: providers, store, LOGIN,
+                             replace(PROJECT, base_branch=STAGING), 7,
+                             task_digest(REPO, api.issues[7]), {AUTHOR}, SECRET, 8, 0,
+                             allow_local=True, clone_url=str(remote), autonomous=True,
+                             sleep=lambda _: None, reserve=lambda usd: True)
+    assert advance()["stage_failed"] == "ready"          # anthropic gives up
+    out = advance()
+    assert out["failovers"] == [{"from": "anthropic", "to": "google"}]
+    assert out["stage_failed"] == "review:1"             # google built it; the review rejects it
+    assert advance()["stage_failed"] == "ready"          # google can't revise it: not "impossible"
+    out = advance()
+    assert out["failovers"] == [{"from": "google", "to": "openai"}]
+    assert out["merged_to_staging"] is True and all(not q for q in scripts.values()), out
 
 
 # -- unreadable replies do not use steps; refusals are recorded ------------------------
@@ -605,7 +669,7 @@ def test_an_agent_label_picks_the_first_builder_but_never_undoes_a_failover(remo
                                                "summary": "Checked"}
     give_up = {"action": "abandon", "reason": "cannot"}
     scripts = {
-        "anthropic": [give_up] * MAX_ATTEMPTS + [tests, passed],
+        "anthropic": [give_up] + [tests, passed],
         "google": [{"action": "write", "path": "docs/notes.md", "content": "X = 5\n"},
                    tests, {"action": "finish", "summary": "Done"}],
         "openai": [tests, passed],
@@ -625,10 +689,8 @@ def test_an_agent_label_picks_the_first_builder_but_never_undoes_a_failover(remo
                              sleep=lambda _: None, reserve=lambda usd: True)
     first = advance()
     assert first["stage_failed"] == "ready" and first.get("preferred_vendor") == "anthropic"
-    for _ in range(MAX_ATTEMPTS - 1):
-        out = advance()
-        assert out["stage_failed"] == "ready" and "preferred_vendor" not in out
     out = advance()
+    assert "preferred_vendor" not in out
     assert out["failovers"] == [{"from": "anthropic", "to": "google"}], out
     assert out["merged_to_staging"] is True and all(not q for q in scripts.values())
 

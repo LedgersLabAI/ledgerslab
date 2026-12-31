@@ -564,7 +564,7 @@ def test_r4f2_two_pull_requests_on_one_commit_keep_their_own_status(order):
 def test_r4f4_and_f5_docs_say_publication_is_delayed_and_who_may_fix():
     doc = _file("docs/quadrahelm-qa.md")
     assert "qa-pending" in doc and "before any paid work" in doc
-    assert "it may be the change's own author" in doc
+    assert "it is never an author of the change" in doc
 
 
 def test_qas_own_stop_label_is_cleared_by_a_later_state_on_a_new_head():
