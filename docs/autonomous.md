@@ -333,6 +333,13 @@ task's journal on the issue:
   (step limit, abandonment, failing tests, a runtime error), a `failed` record
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
+- **Tests first.** Before a builder is paid, the runtime runs the project's own
+  tests on the unchanged checkout, in the container the agents use. A build must
+  end with them passing, so if they fail or run out of time the task pauses as
+  `tests-fail-first`, naming up to three failing files. No model is asked and no
+  attempt is used. Label a task `tests:failing` when its work is to repair them.
+  A project with no tests yet goes ahead. A revision, and an attempt that
+  resumes saved work, skip this check. Agent teams (`elastic.py`) don't have it.
 - **Builder failover.** When the builder uses all 3 build attempts without a
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task

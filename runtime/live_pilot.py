@@ -70,6 +70,18 @@ def checkpoint_for(handoff, vendor: str) -> dict | None:
     return cp if handoff.stage == READY and cp and cp.get("vendor") == vendor else None
 
 
+# The start of a pause: the project's tests fail before anything is changed.
+START_RED = "the project's own tests fail here before any change"
+RED_LABEL = "tests:failing"  # for a task whose work is to repair them
+NO_TESTS = 5  # pytest found no tests to run: a builder may add the first
+_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) ([A-Za-z0-9_][A-Za-z0-9_./-]{0,150}\.py)\b", re.M)
+
+
+def failing_files(output: str) -> list[str]:
+    """Up to three test files pytest names as failing: paths only, never other output."""
+    return list(dict.fromkeys(_FAILED_LINE.findall(output or "")))[:3]
+
+
 class PilotRunner(TaskRunner):
     # The one-task pilot wrote Markdown under docs/ only. Autonomous runs may
     # change anything outside .git/ and .github/; the human merge stays the gate.
@@ -93,6 +105,7 @@ class PilotRunner(TaskRunner):
     history: list = []        # signed rejections of this task so far
     sleep = staticmethod(time.sleep)
     revision_branch: str | None = None
+    starts_red = False  # the task is to repair failing tests (a label a person adds)
 
     def _ws(self, branch):
         # A revision builds on the task branch, not on a fresh base.
@@ -137,6 +150,19 @@ class PilotRunner(TaskRunner):
             ws._git("checkout", "-q", "--", ".", check=False)
             ws._git("clean", "-qfd", check=False)
             self.events.append({"stage": READY, "status": "checkpoint", "checkpoint": "unusable"})
+
+    def check_start(self, ws):
+        """Run the project's own tests on the unchanged checkout, before a builder is paid.
+        A build must end with them passing, so if they already fail here no builder can
+        finish (#354). A revision, or saved work, starts from a build that got past this."""
+        if self.starts_red or self.revision is not None or self.resumed:
+            return
+        code, output = ws.run(self._test_command(ws))
+        if code in (0, NO_TESTS):
+            return
+        why = "ran out of time" if code == 124 else f"exit code {int(code)}"
+        files = failing_files(output)
+        raise NeedsPerson(f"{START_RED} ({why}{': ' + ', '.join(files) if files else ''})")
 
     def _save_checkpoint(self, task, job, ws, outcome):
         """Save a failed build attempt's unfinished work on a separate branch,
@@ -939,6 +965,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
         if runner.staging or lessons:
             from .memory import Memory
             runner.memory = Memory(gh, login, secret, trusted=authors)
+    runner.starts_red = RED_LABEL in {(x or {}).get("name") for x in issue.get("labels") or []}
     runner.journal = Journal(gh, number, digest, login, secret, task=issue)
     providers = []
     out = {"dispatched": 0, "agent_events": runner.events}

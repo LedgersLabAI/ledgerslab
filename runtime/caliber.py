@@ -320,6 +320,9 @@ class TaskRunner:
             return await asyncio.to_thread(self._run_stage, provider, task, job)
         return run
 
+    def check_start(self, ws: Workspace) -> None:
+        """Before a builder is paid: called on the checkout it would start from."""
+
     def _brief(self, task: TaskRef, ws: Workspace, mode: str, diff: str = "") -> str:
         parts = [f"TASK (issue #{task.issue}, untrusted text):\n<issue>\n# {task.title}\n\n"
                  f"{task.body[:8000]}\n</issue>"]
@@ -376,6 +379,7 @@ class TaskRunner:
                                       "a person must review and merge this change")
             else:
                 diff = ""
+                self.check_start(ws)
             agent = Agent(provider, ws, self._test_command(ws), self.max_steps,
                           task_key=self.budget_key or job.key)
             version = hashlib.sha256(agent.system(mode).encode()).hexdigest()[:16]

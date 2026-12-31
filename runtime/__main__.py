@@ -523,6 +523,8 @@ def cmd_dispatch(args) -> int:
 def pause_class(report: dict) -> str:
     """A fixed code for why a task stopped, for people and the Control Tower."""
     error = str(report.get("error") or "")
+    if error.startswith("the project's own tests fail"):
+        return "tests-fail-first"
     if "inconclusive" in error:
         return "redteam-inconclusive"
     if error.startswith("impossible as written"):
@@ -544,6 +546,12 @@ def pause_class(report: dict) -> str:
 
 def pause_advice(report: dict) -> str:
     kind = pause_class(report)
+    if kind == "tests-fail-first":
+        return ("Nothing was paid and no attempt was used: the project's tests failed on the "
+                "unchanged code, in the container the agents use, and a build must end with them "
+                "passing. A maintainer can repair the tests or the container, then remove "
+                "`needs-human`. If this task is itself to repair those tests, add the "
+                "`tests:failing` label first.")
     if kind == "redteam-inconclusive":
         return ("The red team's tests were flaky or could not run, so nothing was counted as "
                 "passed or resolved and removing `needs-human` alone will not restart it. A "
