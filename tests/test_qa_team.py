@@ -339,6 +339,24 @@ def test_a_reviewer_who_asks_for_changes_without_a_finding_still_blocks():
     assert qa.parse(json.dumps({"verdict": "changes", "findings": []})).asked_for_changes is True
 
 
+def test_an_objection_without_a_blocking_reason_is_marked_unexplained():
+    """The findings check may drop a finding; it must know when that was not the only reason."""
+    bug = {"severity": "blocker", "file": "a.py", "line": 1, "problem": "Bug.", "fix": ""}
+    unmet = {"id": "C1", "criterion": "Works", "status": "not met", "evidence": ""}
+    met = {**unmet, "status": "met"}
+    left_open = {**ITEM, "status": "unresolved", "note": "still there"}
+    explained = review("changes", findings=[bug], asked=True)
+    assert joined([review(), explained]).unexplained is False
+    assert joined([review("changes", previous=[left_open], asked=True)], previous=[ITEM]).unexplained is False
+    assert joined([review("changes", criteria=[unmet], asked=True)], ids=["C1"]).unexplained is False
+    # Another part's reason does not explain this one, nor does a minor finding.
+    assert joined([explained, review("changes", asked=True)]).unexplained is True
+    assert joined([review("changes", findings=[{**bug, "severity": "minor"}], asked=True)]).unexplained is True
+    # An earlier item left to the others is no reason.
+    assert joined([review("changes", previous=[{**left_open, "note": ""}], criteria=[met], asked=True)],
+                  previous=[ITEM], ids=["C1"]).unexplained is True
+
+
 def test_the_live_command_reads_the_setting():
     from pathlib import Path
     source = Path("runtime/__main__.py").read_text()

@@ -247,11 +247,17 @@ def _save(ctx, n: int, head: str, parts: list, answers: dict, spends: dict) -> N
                               "cost_usd": r.cost_usd, "result": result, "at": ctx.clock()})))
 
 
-def _objects(r) -> bool:
-    """Whether this reviewer itself objects; an item it left to the others is no objection."""
-    return (r.asked_for_changes or any(f["severity"] in qa.BLOCKING for f in r.findings)
+def _reasoned(r: qa.Review) -> bool:
+    """Whether this answer gives a reason that blocks: a finding, an unmet criterion, or an
+    earlier blocking item it judged still open. An item it left to the others is no reason."""
+    return (any(f["severity"] in qa.BLOCKING for f in r.findings)
             or any(c["status"] == "not met" for c in r.criteria)
             or any(i["status"] != "resolved" and i.get("note") and i["severity"] in qa.BLOCKING for i in r.previous))
+
+
+def _objects(r: qa.Review) -> bool:
+    """Whether this reviewer itself objects, with a reason or without."""
+    return r.asked_for_changes or _reasoned(r)
 
 
 def combine(m: dict, parts: list, answers: dict, previous: list, fresh: set) -> qa.Review:
@@ -293,6 +299,7 @@ def combine(m: dict, parts: list, answers: dict, previous: list, fresh: set) -> 
                              for p, r in reviews)[:3000],
                     findings[:qa.MAX_FINDINGS], checklist, criteria, lead.vendor, lead.model,
                     None if any(c is None for c in costs) else sum(costs))
+    out.unexplained = any(r.asked_for_changes and not _reasoned(r) for _, r in reviews)
     out.team = [{"part": p["key"], "vendor": r.vendor, "model": r.model, "files": len(p["names"]), "digest": p.get("digest"),
                  "verdict": "changes" if _objects(r) else "pass"} for p, r in reviews]
     return out

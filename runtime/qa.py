@@ -276,6 +276,7 @@ class Review:
     cost_usd: float | None = None
     asked_for_changes: bool = False  # the model wrote "changes" itself, whatever its findings
     team: list = field(default_factory=list)       # who read which part (runtime/qa_team.py)
+    unexplained: bool = False        # a part asked for changes and gave no blocking reason of its own
 
 
 def safe(text) -> str:
