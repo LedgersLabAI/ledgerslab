@@ -307,7 +307,7 @@
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { close(); btn.focus(); } });
     menu.querySelector("a").addEventListener("click", close);
     menu.addEventListener("focusout", (e) => { if (!menu.contains(e.relatedTarget) && e.relatedTarget !== btn) close(); });
-    document.getElementById("sign-out").addEventListener("click", async () => { try { await api("/logout", {}); } catch (_) { /* local mode has no session */ } window.location.assign("/login"); });
+    document.getElementById("sign-out").addEventListener("click", async () => { closeMic(); try { await api("/logout", {}); } catch (_) { /* local mode has no session */ } window.location.assign("/login"); });
   })();
   // ------------------------------------------------------------------ chrome
   function renderChrome() {
@@ -2744,7 +2744,7 @@
   function cancelPending() { pending = null; say("jarvis", "Cancelled. Nothing was changed."); if (current && current.update) current.update(); }
   let lastActivity = null;
   function reply(res, busy) {
-    if (res.proposal) pending = res.proposal;
+    pending = res.proposal || null;   // only the latest answer's own proposal can be agreed to
     // The page's own changes first: if one can't be done, the answer says so instead of claiming it.
     const own = (res.ui || []).filter((d) => CHANGES[d.do] || d.do === "undo"), wrong = own.map(directive).filter(Boolean);
     if (wrong.length) res = {...res, reply: `${wrong.join(" ")}${wrong.length < own.length ? " The rest is done." : ""}`};
@@ -2923,14 +2923,16 @@
     say("you", text);
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
-    if (pending && /^(yes|yeah|confirm|proceed|do it|go ahead|affirmative)\b/i.test(bare)) return confirmPending();
-    if (pending && /^(no|cancel|stop|abort|never ?mind)\b/i.test(bare)) return cancelPending();
+    if (pending && Talk.agrees(bare)) return confirmPending();
+    if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
     const personal = attached ? null : Talk.about(bare, Date.now() - askedName < 60000);
     if (personal) { askTurn++; pending = null; return aboutYou(personal, bare, opts); }
     askedName = 0;
     const quick = attached || pending ? null : atOnce(bare);
     if (quick) { askTurn++; return doAtOnce(quick, bare, opts); }
+    // You moved on without a yes or a no, so a later "yes" is never for the earlier proposal.
+    if (pending) { pending = null; if (current && current.update) current.update(); }
     const turn = ++askTurn;
     const previous = lastActivity;
     lastActivity = null;
@@ -2948,16 +2950,16 @@
         context.activity_project = previous.project;
       }
       const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id, company: prefs.company || undefined});
-      if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
-        filter: project, at: Date.now()};
       // You asked something else before this answer came: show it, but don't say it, act on it or let a
       // later "yes" confirm what it proposed.
-      if (live && turn !== askTurn) { Object.assign(busy, {busy: false, text: res.reply + (res.proposal ? " (Not proposed: you moved on. Ask again if you want it.)" : ""), at: Date.now()}); renderConvo(); return; }
+      if (turn !== askTurn) { Object.assign(busy, {busy: false, text: res.reply + (res.proposal ? " (Not proposed: you moved on. Ask again if you want it.)" : ""), at: Date.now()}); renderConvo(); return; }
+      if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
+        filter: project, at: Date.now()};
       remember("it", res.reply);
       const spoken = reply(res, busy);
       // Two-way conversation: once the answer has been spoken, listen again.
       if (opts.voice && conversation) { const done = await spoken; if (conversation && !pending && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350); }
-    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (live) { if (turn === askTurn) speak("I couldn't reach the command service, so nothing happened.", true); } else if (conversation) endConversation(); }
+    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (turn !== askTurn) return; if (live) speak("I couldn't reach the command service, so nothing happened.", true); else if (conversation) endConversation(); }
   }
   $("ask").addEventListener("submit", (e) => { e.preventDefault(); try { ensureAudio(); } catch (_) { /* no Web Audio */ } const t = $("ask-text").value; $("ask-text").value = ""; $("ask-text").dispatchEvent(new Event("input")); ask(t); });
   // Enter sends; Shift+Enter starts a new line.
@@ -3091,9 +3093,10 @@
   async function startListeningNow() {
     stopSpeaking(); pauseWake(true);
     if (state && state.voice.provider === "elevenlabs" && state.operator && window.MediaRecorder) {
-      let stream;
+      const from = left; let stream;
       try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
       catch (err) { listenState(false); pauseWake(false); say("jarvis", err && err.name === "NotAllowedError" ? MIC_ERRORS["not-allowed"] : "Microphone unavailable: " + ((err && err.message) || err), {err: true}); endConversation(); return; }
+      if (from !== left) { stream.getTracks().forEach((t) => t.stop()); listenState(false); return; }
       const ctx = ensureAudio();
       const metered = ctx.state === "running";
       micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024;
@@ -3169,7 +3172,7 @@
   // then acts only on its name or "wake up"; "bye" closes the microphone. A clip is
   // sent to be written down only when someone speaks. It closes itself after ten
   // minutes in which nobody has said anything to it.
-  let live = null, micRefused = false;
+  let live = null, micRefused = false, left = 0;
   const LIVE_IDLE = 600000, QUIET_CLIPS = 40;
   const restLabel = () => live ? (live.quiet ? "Quiet. Say “wake up”" : "Listening") : "Ready";
   const canLive = () => !!(state && state.voice.provider === "elevenlabs" && state.operator && window.MediaRecorder && window.isSecureContext);
@@ -3178,14 +3181,17 @@
   }
   async function startLive() {
     if (live || starting || !canLive()) return false;
-    starting = true;
-    let stream;
+    starting = true;     // until the conversation owns the microphone, so a second tap can't open another
+    try { return await openLive(); } finally { starting = false; }
+  }
+  async function openLive() {
+    const from = left; let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
     catch (err) { say("jarvis", err && err.name === "NotAllowedError" ? MIC_ERRORS["not-allowed"] : "Microphone unavailable: " + ((err && err.message) || err), {err: true}); micRefused = true; endConversation(); return false; }
-    finally { starting = false; }
     micRefused = false;
     const ctx = ensureAudio();
     if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
+    if (live || from !== left) { stream.getTracks().forEach((t) => t.stop()); return true; }      // already open, or you left the page
     if (ctx.state !== "running") { stream.getTracks().forEach((t) => t.stop()); return false; }      // levels can't be read: one question at a time instead
     if (listening() && !live) stopListening();
     const node = ctx.createMediaStreamSource(stream); micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024; node.connect(micAnalyser);   // analysed only, never played
@@ -3198,7 +3204,8 @@
       if (live !== me) return;
       ears.getByteTimeDomainData(data);
       let sum = 0; for (const v of data) sum += (v - 128) * (v - 128);
-      const rms = Math.sqrt(sum / data.length), talking = (speaking && !holding) || !!(music && music.src);     // its own sound, voice or music, is on level = Math.min(1, rms / 40);
+      const rms = Math.sqrt(sum / data.length), talking = (speaking && !holding) || !!(music && music.src);     // its own sound, voice or music, is on
+      level = Math.min(1, rms / 40);
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); orbWake(); }
@@ -3240,6 +3247,13 @@
     ask(text, {voice: true});
   }
   function liveSay(text) { say("jarvis", text); remember("it", text); return speak(text, true); }
+  // Leaving the page or signing out closes the microphone, however it was opened.
+  function closeMic() {
+    left++; endLive();
+    if (recorder) recorder.stream.getTracks().forEach((t) => t.stop());
+    stopListening();
+  }
+  window.addEventListener("pagehide", closeMic);
   function endLive(message) {
     const me = live; if (!me) return;
     live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
@@ -3485,7 +3499,7 @@
         const ok = (navigator.userActivation && navigator.userActivation.hasBeenActive) || (navigator.permissions && await navigator.permissions.query({name: "microphone"}).then((p) => p.state === "granted", () => false));
         if (ok && window.QuadrahelmStage.isOpen()) startLive();
       }, hearing: () => !!live,
-      quiet: (keep) => { stopSpeaking(); if (listening() && !(keep && live)) stopListening(); },
+      quiet: (keep) => { stopSpeaking(); if ((listening() || live) && !(keep && live)) stopListening(); },
       // Where the globe and each panel live on this page, so they can travel there. Only what is on screen counts.
       globeSpot: () => onScreen($("orb-btn")), look: () => Look.matrix(Look.now),
       // The page may be light behind it; the panels on their way home keep the dark they were drawn in.
