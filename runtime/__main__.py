@@ -1222,8 +1222,8 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
                          team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
+                         chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1443,6 +1443,12 @@ def sweeps_other_repositories(args, env) -> bool:
     CI, and never with ``--pr`` (QA on #247, R1-F2)."""
     return bool(getattr(args, "others", False) and not args.pr
                 and (env.get("LEDGERSLAB_QA_REPOS") or "").strip())
+
+
+def own_ends(args, env, ends: float) -> float:
+    """When Ledger's Lab's own part of the pass ends: earlier when other repositories follow."""
+    from .qa import OTHERS_S
+    return ends - OTHERS_S if sweeps_other_repositories(args, env) else ends
 
 
 def cmd_preflight(args) -> int:

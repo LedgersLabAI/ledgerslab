@@ -141,3 +141,19 @@ def test_a_free_refusal_leaves_the_pull_request_its_whole_allowance():
     assert qa.run(c)[0]["status"] == "reviewed: qa:pass"
     record = next(r for r in qa.records(gh, 7, c.login, c.secret) if r["kind"] == "attempt")
     assert record["cost_usd"] == 0 and record["counted_usd"] == 0
+
+
+def test_an_hourly_pass_keeps_time_for_the_other_repositories():
+    """They are reviewed after Ledger's Lab, so its own part ends early enough for one of theirs to start."""
+    import inspect
+    from argparse import Namespace
+    import runtime.__main__ as m
+    env = {"LEDGERSLAB_QA_REPOS": "owner/other"}
+    assert m.own_ends(Namespace(others=True, pr=None), env, 5000.0) == 5000.0 - qa.OTHERS_S
+    for args, e in ((Namespace(others=False, pr=None), env), (Namespace(others=True, pr=7), env),
+                    (Namespace(others=True, pr=None), {})):
+        assert m.own_ends(args, e, 5000.0) == 5000.0           # nothing follows: the whole pass is its own
+    assert qa.STEP_S["review"] < qa.OTHERS_S and qa.STEP_S["fix"] < qa.PASS_S - qa.OTHERS_S
+    src = inspect.getsource(m.cmd_qa)
+    own, theirs = src.split("sweep_others(")
+    assert "ends=own_ends(args, os.environ, ends)" in own and "ends=ends)" in theirs
