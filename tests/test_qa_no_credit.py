@@ -135,3 +135,12 @@ def test_a_fix_too_dear_goes_to_another_vendor_and_is_no_round():
     assert qa.run(c)[0]["status"] == "waiting for the budget"       # nobody else is left, and nobody is parked
     c.clock = lambda: 1000.0 + qa.PAYMENT_WAIT_S
     assert qa.run(c)[0]["status"] == "fix error"
+
+
+def test_a_run_that_ends_with_an_error_says_why_in_its_log(caplog):
+    import inspect
+
+    from runtime import __main__ as m
+    m.qa_ended_badly("GitHubError: " + "x" * 500)
+    assert "QA ended with an error: GitHubError: xxx" in caplog.text and len(caplog.messages[-1]) < 250
+    assert inspect.getsource(m.cmd_qa).count("qa_ended_badly(") == 2

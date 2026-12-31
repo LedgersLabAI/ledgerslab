@@ -67,6 +67,18 @@ def test_the_log_names_the_limit_and_never_the_text(caplog):
     assert "secret" not in caplog.text and "sk-1" not in caplog.text and "Free" not in caplog.text
 
 
+@pytest.mark.parametrize("metadata,said", [
+    ({"error_type": "permission_denied"}, "(403), permission_denied"),
+    ({"reasons": ["secret words"], "flagged_input": "secret words"}, "(403), moderation"),
+    ({"patterns": ["secret words"]}, "(403), guardrail"),
+    ({"error_type": "secret words"}, "(403)"), ({"error_type": 5}, "(403)"), ("secret words", "(403)"), (None, "(403)")])
+def test_the_log_says_what_kind_of_block_a_403_is(caplog, metadata, said):
+    with caplog.at_level(logging.WARNING, "ledgerslab.providers"):
+        error, *_ = ask((403, json.dumps({"error": {"code": 403, "message": "secret words",
+                                                    "metadata": metadata}}).encode()))
+    assert error.status == 403 and caplog.messages[-1].endswith(said) and "secret" not in caplog.text
+
+
 def test_the_real_exchange_keeps_the_services_wait():
     import http.server
     import threading

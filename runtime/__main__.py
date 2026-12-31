@@ -1316,11 +1316,19 @@ def cmd_qa(args) -> int:
                 max_steps=args.max_steps, ends=ends)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
+        qa_ended_badly(f"{type(exc).__name__}: {exc}")
         return 2
     out, code = qa_outcome(report, others, ctx.events)
+    if code:
+        qa_ended_badly(out["error"])
     qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
     _emit(out)
     return code
+
+
+def qa_ended_badly(why: str) -> None:
+    """The reason in the run's log as well: the run summary can only be read in a browser."""
+    logging.getLogger("ledgerslab").error("QA ended with an error: %s", why[:200])
 
 
 def qa_outcome(report, others, events) -> tuple[dict, int]:

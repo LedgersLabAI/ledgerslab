@@ -171,6 +171,19 @@ def limit_source(body: bytes) -> tuple[str, str]:
     return tuple(x if isinstance(x, str) and re.fullmatch(r"[a-z_]{1,60}", x) else "" for x in found)
 
 
+def refusal_codes(body: bytes) -> list[str]:
+    """What the log may say about a refusal: the service's own short codes, and which kind of
+    block it describes. Never its text, which can quote what was sent."""
+    try:
+        said = json.loads(body)["error"]["metadata"]
+        kind = said.get("error_type")
+        blocks = [name for key, name in (("reasons", "moderation"), ("patterns", "guardrail")) if key in said]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    kind = [kind] if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,60}", kind) else []
+    return [x for x in (*limit_source(body), *kind, *blocks) if x]
+
+
 def room_pause() -> float:
     said = str(_RETRY_AFTER.get() or "")
     least, most = ROOM_PAUSE_S
@@ -336,11 +349,10 @@ class Provider:
                     host = f" from {name}"          # which of OpenRouter's hosts refused
             except (ValueError, AttributeError):
                 pass
-            limit, why = limit_source(body)
             log.warning("%s refused %s: HTTP %s (%s)%s%s", self.name, self.model, status, str(kind)[:60], host,
-                        "".join(f", {x}" for x in (limit, why) if x))
+                        "".join(f", {x}" for x in refusal_codes(body)))
             error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
-            error.kind, error.status, error.limit = str(kind), status, limit
+            error.kind, error.status, error.limit = str(kind), status, limit_source(body)[0]
             # Of the last attempt alone, so of no use once an earlier one was also sent.
             error.generation = generation_id(body) if sent == 1 else None
             raise error
