@@ -11,6 +11,7 @@ import pytest
 from specialists.wallet_screening.cases import Cases, FileMark, Reviewer, StoreDamaged
 from specialists.wallet_screening.demo import World, story, wallet
 from specialists.wallet_screening.engine import Screener, case_note
+from specialists.wallet_screening.key_check import NOBODY, check
 from specialists.wallet_screening.policy import Policy
 from specialists.wallet_screening.providers import CLIENTS, TRM, Arkham, Chainalysis, live_clients
 from specialists.wallet_screening.records import Payout, Transfer, wallet_key
@@ -432,3 +433,26 @@ def test_equal_shares_at_different_depths_do_not_depend_on_order():
             t = trace(incoming, "ethereum", top, max_hops=3, max_lookups=limit)
             seen.add((limit, tuple(sorted(t.unexplained.items()))))
     assert len(seen) == 8
+
+
+def test_the_key_check_asks_only_about_nobodys_wallet_and_prints_no_values(world):
+    keys = {name: "made-up-key" for _, name in CLIENTS.values()}
+    with pytest.raises(RuntimeError):
+        check(keys, world.transport)
+    assert world.calls == []
+    world.risk[NOBODY] = {"chainalysis": {"cluster": {"name": "Private Name", "category": "x"}, "0xabc": 1}}
+    said = "\n".join(check({"WALLET_SCREENING_KEY_CHECK": "on", **keys}, world.transport))
+    assert [f"{name}: ok" in said for name in CLIENTS] == [True] * 3
+    assert "'risk': 'str'" in said and "(other)" in said
+    assert not any(word in said for word in ("Private Name", "Low", "made-up-key", "0xabc", NOBODY))
+    assert all(NOBODY in f"{url}{body}" for _, url, body in world.calls)
+
+
+def test_the_key_check_skips_a_missing_key_and_never_shows_a_failing_one(world):
+    on = {"WALLET_SCREENING_KEY_CHECK": "on", "WALLET_SCREENING_CHAINALYSIS_KEY": "key-123"}
+    said = check(on, lambda *a: (403, b"bad key key-123"))
+    assert said == ["chainalysis: unavailable (HTTP 403)", "arkham: no key set, not asked",
+                    "trm: no key set, not asked"]
+    assert "key-123" not in " ".join(check(on, lambda *a: (200, b'{"key-123": "key-123"}')))
+    spaced = check({**on, "WALLET_SCREENING_CHAINALYSIS_KEY": "key 123"}, world.transport)
+    assert "not asked" in spaced[0] and "123" not in spaced[0] and world.calls == []

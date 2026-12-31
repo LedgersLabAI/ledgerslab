@@ -49,6 +49,8 @@ A compliance officer sets three things in a private JSON file: `hold_level`, `so
 
 Confirm the unconfirmed parts with one test wallet per provider before live use. Every provider's answer must also name the wallet that was asked about; Arkham documents this for risk scores, and the rest is **not confirmed**. Until then, a wrong guess shows up as a held withdrawal, because an unreadable answer never clears.
 
+To test a key, set `WALLET_SCREENING_KEY_CHECK=on` where the keys are kept, then run `python -m specialists.wallet_screening`. It asks each provider whose key is set about Ethereum's zero address, which belongs to nobody. It prints only the names and kinds of the fields in the reply, never their values, and it needs no other setting.
+
 The bot doesn't register withdrawals with Chainalysis KYT. A payment system that already does so would then count each one twice.
 
 ## Keys and privacy
