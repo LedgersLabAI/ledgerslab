@@ -154,3 +154,223 @@ def test_a_long_title_wraps_instead_of_running_under_close(page, width):
     page.wait_for_selector("#win:not([hidden])")
     page.evaluate("() => { document.getElementById('page-title').textContent = 'QA run ' + 'LongRunIdentifier_'.repeat(4); }")
     assert page.evaluate("() => { const t = document.getElementById('page-title'); return t.scrollWidth <= t.clientWidth + 1; }")
+
+
+def test_a_browser_that_cannot_record_says_so_and_closes_the_microphone(page):
+    page.evaluate("() => { window.MediaRecorder = class { constructor() { throw new Error('unsupported'); } }; }")
+    page.locator("#foot button", has_text="Talk").first.click()
+    page.wait_for_function("() => document.body.textContent.includes(\"This browser can't record sound\")", timeout=8000)
+    assert page.evaluate("() => window.opened.length") == 1
+    assert page.evaluate(OPEN) == 0
+
+
+def test_drop_downs_keep_the_field_colour_and_draw_their_own_arrow(page):
+    page.goto(page.base + "/#missions")
+    page.wait_for_selector(".ms-field select")
+    look = page.evaluate("() => { const s = getComputedStyle(document.querySelector('.ms-field select')); return [s.appearance, s.backgroundImage.includes('gradient'), parseFloat(s.paddingRight) >= 24]; }")
+    assert look == ["none", True, True]
+
+
+@pytest.mark.parametrize("via,known,held_by,name", [
+    ("google", False, None, ""),               # a name left in a shared browser is not this person's
+    ("password", False, None, "Zed"),          # the shared password's memory takes in what the browser knew
+    ("password", False, "someone-else", ""),
+    ("google", True, "someone-else", "Priya")])
+def test_a_name_left_in_the_browser_never_becomes_another_persons(page, via, known, held_by, name):
+    sent = []
+
+    def me(route):
+        if route.request.method == "POST":
+            sent.append(route.request.post_data_json)
+        route.fulfill(json={"name": "Priya" if known else "", "sound": "", "look": "", "facts": [], "known": known,
+                            "via": via, "login": None, "tag": "mine"})
+    page.route("**/api/jarvis/me", me)
+    page.context.add_init_script("localStorage.setItem('jarvis.prefs', JSON.stringify({intro: false, callMe: 'Zed', meOf: %s}))" % json.dumps(held_by))
+    page.reload()
+    page.wait_for_function("() => JSON.parse(localStorage.getItem('jarvis.prefs')).meOf === 'mine'")
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => JSON.parse(localStorage.getItem('jarvis.prefs')).callMe") == name
+    assert [s["name"] for s in sent if s.get("name")] == (["Zed"] if via == "password" and not held_by else [])
+
+
+def test_single_calls_opens_by_name_and_home_asks_before_acting(page):
+    type_in(page, "open single calls")
+    page.wait_for_function("() => location.hash === '#/calls'")
+    page.evaluate("() => { location.hash = '#/'; }")
+    type_in(page, "stop everything")
+    page.wait_for_selector("#acts button.go")
+    assert page.locator("#acts button").all_inner_texts() == ["Yes, go ahead", "Not now"] and page.confirmed == []
+    page.once("dialog", lambda d: d.accept("Testing"))          # the emergency stop asks why, for the audit log
+    page.locator("#acts button", has_text="Yes, go ahead").click()
+    page.wait_for_timeout(500)
+    assert [c["reason"] for c in page.confirmed] == ["Testing"]
+
+
+COUNT = """() => { window.playing = new Set(); const P = AudioBufferSourceNode.prototype, start = P.start, stop = P.stop;
+  P.start = function (...a) { if (this.loop) window.playing.add(this); return start.apply(this, a); };
+  P.stop = function (...a) { window.playing.delete(this); return stop.apply(this, a); }; }"""
+
+
+def test_one_piece_of_music_plays_and_every_way_out_stops_it(page):
+    """Where sound is already allowed the stage starts by itself, before its music is asked for."""
+    page.evaluate(COUNT)
+    page.mouse.click(5, 300)                                    # sound is allowed from here on
+    page.evaluate("() => document.getElementById('mic').click()")
+    page.wait_for_timeout(1200)
+    for out in ("escape", "order", "end"):
+        type_in(page, "brief me")
+        page.wait_for_function("() => window.playing.size > 0", timeout=20000)
+        page.wait_for_timeout(1500)
+        assert page.evaluate("() => window.playing.size") == 1, out
+        if out == "escape":
+            page.keyboard.press("Escape")
+        elif out == "order":
+            type_in(page, "Can you switch off the music, please?")
+        else:
+            page.evaluate("() => window.QuadrahelmStage.settle()")
+        page.wait_for_function("() => window.playing.size === 0", timeout=5000)
+        page.evaluate("() => window.QuadrahelmStage.close()")
+        page.wait_for_timeout(1500)
+        assert page.evaluate("() => window.playing.size") == 0, out
+
+
+def test_home_says_unknown_when_github_was_never_read(page):
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        for p in body["projects"]:
+            if p["status"] != "not authorised":
+                p.update(status="unavailable", fetched_at=None)
+        route.fulfill(response=answer, body=json.dumps({**body, "stale": True, "tasks": [], "prs": [], "agents": [], "runs": []}))
+    page.route("**/api/jarvis/state*", state)
+    page.reload()
+    page.wait_for_function("() => document.getElementById('health').textContent.includes('GitHub can’t be read')")
+    figures = dict(page.evaluate("() => [...document.querySelectorAll('#minis .mini')].map((x) => [x.querySelector('h2').textContent, x.querySelector('b').textContent])"))
+    for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Behind the scenes"):
+        assert figures[name] == "Unknown", figures
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+    greeting = page.inner_text("#it")
+    assert "can’t read GitHub" in greeting and "nothing needs you" not in greeting
+
+
+WITH_INTRO = "localStorage.setItem('jarvis.prefs', JSON.stringify({intro: true, introMusic: false}));"
+
+
+def test_the_page_waits_in_the_dark_for_the_intro_and_another_tab_does_not_play_it_again(page):
+    context = page.context
+    context.add_init_script(WITH_INTRO + """
+      window.seen = []; const look = () => { const b = document.querySelector('.tb'), s = document.querySelector('.stage');
+        if (b && document.body) window.seen.push([!!s, getComputedStyle(b).opacity]); if (!s) requestAnimationFrame(look); }; requestAnimationFrame(look);""")
+    first = context.new_page()
+    first.goto(page.base + "/")
+    first.wait_for_selector(".stage")
+    shown = [opacity for stage, opacity in first.evaluate("() => window.seen") if not stage]
+    assert shown[-1] == "0", shown[-5:]                          # the page was dark when the intro came
+    # Where sound is allowed it starts by itself, so the line asking for a tap may already be gone.
+    assert "clap" not in first.inner_text(".stage").lower()
+    second = context.new_page()
+    second.goto(page.base + "/")
+    second.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+    assert second.locator(".stage").count() == 0
+    assert second.evaluate("() => getComputedStyle(document.querySelector('.tb')).opacity") == "1"
+
+
+def blocked(page):
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        for t in body["tasks"]:
+            t.update(status="blocked", attention=None)
+        route.fulfill(response=answer, body=json.dumps(body))
+    page.route("**/api/jarvis/state*", state)
+    page.reload()
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+
+
+def test_the_question_after_the_briefing_can_be_answered(page):
+    blocked(page)
+    for answer in ("Yes", "Not now"):
+        page.evaluate("() => { location.hash = '#/dashboard'; }")
+        type_in(page, "brief me")
+        page.wait_for_function("() => document.querySelector('.stage-words').textContent.includes('unblock that first')", timeout=60000)
+        page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+        assert page.locator("#acts button").all_inner_texts() == ["Yes", "Not now"]
+        page.locator("#acts button", has_text=answer).click()
+        page.wait_for_timeout(500)
+        assert ("#/tasks/" in page.url) == (answer == "Yes")
+        assert page.locator("#acts button").count() == 0
+    assert page.confirmed == []
+
+
+def test_a_request_after_the_briefing_is_carried_out_not_taken_for_yes(page):
+    blocked(page)
+    type_in(page, "brief me")
+    page.wait_for_function("() => document.querySelector('.stage-words').textContent.includes('unblock that first')", timeout=60000)
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    with page.expect_request("**/api/jarvis/command") as sent:
+        type_in(page, "please stop everything")
+    assert sent.value.post_data_json["text"] == "please stop everything"
+    page.wait_for_function("() => [...document.querySelectorAll('#acts button')].some((b) => b.textContent === 'Yes, go ahead')")
+    assert "#/tasks/" not in page.url and page.confirmed == []          # the stop is proposed, and waits for you
+
+
+def test_a_briefing_left_before_its_question_offers_no_yes(page):
+    blocked(page)
+    type_in(page, "brief me")
+    page.wait_for_function("() => (document.querySelector('.stage-words') || {textContent: ''}).textContent.trim()", timeout=30000)
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    page.wait_for_timeout(500)
+    assert "?" not in page.inner_text("#it") and page.locator("#acts button").count() == 0
+
+
+def test_music_that_is_ready_after_the_intro_ended_never_starts(page):
+    page.evaluate(COUNT)
+    page.evaluate("""() => { window.makers = []; const Real = Worker; window.Worker = function (...a) {
+      const w = new Real(...a); w.terminate = () => {}; if (String(a[0]).includes('stage-music')) {
+        let mine; Object.defineProperty(w, 'onmessage', {set(f) { mine = f; }}); w.addEventListener('message', (e) => window.makers.push(() => mine(e))); }
+      return w; }; }""")                                            # the finished music is held back
+    page.mouse.click(5, 300)
+    page.evaluate("() => document.getElementById('mic').click()")
+    page.wait_for_timeout(800)
+    type_in(page, "brief me")
+    page.wait_for_function("() => window.makers.length > 0", timeout=30000)
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    page.evaluate("() => window.makers.forEach((deliver) => deliver())")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => window.playing.size") == 0
+
+
+def test_bye_quiets_the_page_until_you_come_back(page):
+    page.click("#off")
+    page.wait_for_function("() => document.getElementById('health').textContent === 'Off. Your agents carry on'")
+    assert page.inner_text("#it") == "Tap to wake me" and page.locator("#off").is_hidden()
+    type_in(page, "show me the agents")
+    page.wait_for_function("() => location.hash.startsWith('#/agents')")
+    assert page.locator("#off").is_visible() and page.inner_text("#health") != "Off. Your agents carry on"
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1206, 910), (952, 719)])
+def test_the_typing_box_never_covers_a_panel(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    if page.locator("#ask").is_hidden():
+        page.click("#kbd")
+    page.wait_for_timeout(700)
+    covered = page.evaluate("""() => { const a = document.getElementById('ask').getBoundingClientRect();
+      return [...document.querySelectorAll('#minis .mini')].filter((m) => { const r = m.getBoundingClientRect();
+        return r.width && r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top; }).map((m) => m.textContent); }""")
+    assert covered == []
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
+    page.context.clear_cookies()
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(page.base + "/login")
+    page.wait_for_selector("#submit")
+    card, button, field = page.evaluate("""() => ['.card', '#submit', '.field'].map((q) => {
+      const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.right]; })""")
+    assert card[0] >= 14 and card[1] <= width - 14
+    for inside in (button, field):
+        assert inside[0] >= card[0] + 14 and inside[1] <= card[1] - 14

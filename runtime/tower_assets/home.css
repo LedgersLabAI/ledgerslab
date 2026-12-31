@@ -60,7 +60,7 @@ body { position: relative; height: 100vh; height: 100dvh; min-height: 440px; dis
 #foot { position: absolute; z-index: 8; left: 0; right: 0; bottom: max(14px, env(safe-area-inset-bottom)); display: grid; justify-items: center; gap: 10px; }
 #ctl { display: flex; gap: 10px; justify-content: center; }
 #ctl .arrow, #fnav .arrow { width: 44px; min-height: 44px; padding: 0 0 4px; border-radius: 50%; border: 1px solid #3E9BFF99; background: #0A1029E6; color: #fff; font: 500 27px/1 Inter, sans-serif; } .arrow:active { background: #1C5CFF !important; }
-#ask { position: relative; display: flex; align-items: center; gap: 8px; width: min(520px, calc(100vw - 28px)); }
+#ask { position: relative; display: flex; align-items: center; gap: 8px; width: min(520px, calc(100vw - 28px), var(--cw, 520px)); }
 #ask textarea { flex: 1; min-width: 0; height: 44px; min-height: 44px; max-height: 120px; border-radius: 22px; border: 1px solid #3E9BFF99; background: #050A1CE6; color: #fff; padding: 9px 18px; font-size: 16px; resize: none; }
 #ask .attach { flex: none; width: 44px; height: 44px; border: 1px solid #3E9BFF66; border-radius: 50%; background: #0A1029E6; color: #BFD5F2; }
 #ask .attach-chip { position: absolute; bottom: calc(100% + 8px); left: 0; background: #0D1232; border: 1px solid #6FBEFF; color: #EAF4FF; }
@@ -151,7 +151,7 @@ pre.raw { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wra
 #view .chip { border-radius: 99px; } #view .chip.on, #view .chip[aria-pressed="true"], #view .chip[aria-current] { background: #1C5CFF; border-color: #6FBEFF; color: #fff; box-shadow: 0 0 20px #1C7DFF77; }
 :root[data-theme="dark"] #view table.data th { color: #7FB9F5; }
 #view table.data tr:hover td { background: #1C7DFF14; }
-.mrow.wrap { flex-wrap: wrap; }
+.mrow.wrap { flex-wrap: wrap; } .mrow.wrap > span { flex: 1 1 200px; }
 .dep-agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
 .dep-agent { display: grid; justify-items: center; gap: 5px; padding: 16px 8px; border: 1px solid var(--line-strong); border-radius: 14px; color: inherit; } .dep-agent small { color: var(--muted); } .dep-agent:hover { text-decoration: none; background: #1C5CFF26; }
 #view .vav.logo { background: #fff; }
@@ -164,3 +164,9 @@ pre.raw { max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wra
 #view .tour-step h2 { color: var(--ink); letter-spacing: 0; text-transform: none; }
 /* A logo beside a name: never on top of its label. */
 #view .who-link { display: inline-flex; align-items: center; gap: 8px; vertical-align: middle; } #view .who-link .vav { margin: 3px; }
+/* Drop-downs draw their own arrow, because some browsers paint their own grey over the field's colour. */
+select:not([multiple]) { -webkit-appearance: none; appearance: none; padding-right: 30px; background-color: var(--field); background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%); background-size: 5px 5px; background-position: right 16px center, right 11px center; background-repeat: no-repeat; }
+/* The intro is about to open: the page behind it waits in the dark (jarvis.js takes this off). */
+body.arriving .tb, body.arriving #foot, body.arriving #talkbox, body.arriving #minis, body.arriving #ball2d { opacity: 0; }
+/* As drawn: 14px between the parts of a screen, and a line of text adds no space of its own. */
+#view .page { gap: 14px; } #view .page > p, #view .page > div:not([class]) > p:only-child { margin: 0; }

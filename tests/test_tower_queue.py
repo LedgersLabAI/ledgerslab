@@ -34,6 +34,9 @@ def test_queue_display_and_refresh_wiring():
     assert 'overview?.queue ?? {}' in renderer
     assert 'overview?.tasks?.blocked' in renderer
     assert 'hasWork(blocked) ? "Blocked"' in renderer
+    # It counts the hold and needs-human labels only, so it isn't called the same as Quadrahelm's Blocked,
+    # which also counts rejected, stalled and failed work.
+    assert 'On hold or needs a person: ${count(blocked)}' in renderer
     assert 'queued === 0 && inProgress === 0 && blocked === 0 ? "Idle" : "Unknown"' in renderer
     assert 'integer(isCount(value) ? value : null)' in renderer
     assert 'localTime(Number.isFinite(activity) ? activity : null)' in renderer

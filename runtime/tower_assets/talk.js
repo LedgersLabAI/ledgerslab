@@ -28,6 +28,11 @@
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
+  // The briefing's last question ("Shall we start with that?") takes only a plain yes or no, the whole of what
+  // you said. Anything more, such as "please stop everything", is a request of its own: "".
+  const YES = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|absolutely|definitely|of course|go ahead|go on|go for it|do it|do that|do so|let us|let'?s|open it|open that|show me|start with (?:it|that|the first(?: one)?)|start there|the first one|unblock it|unblock that|first|now|then|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const NO = /^(?:(?:no|nope|nah|not now|not yet|not today|later|maybe later|cancel|cancel that|stop|never ?mind|leave it|skip it|ok|okay|please|for now|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const reply = (text) => { const t = plain(text).trim(); return NO.test(t) && !/^(?:(?:ok|okay|please|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t) ? "no" : YES.test(t) ? "yes" : ""; };
   const refuses = (text) => /^(?:no|cancel|stop|abort|never ?mind)\b/.test(plain(text));
 
   // What you say about yourself: what to call you, and what it knows about you. `asked` is true straight after
@@ -131,17 +136,21 @@
     if (!to) return null;
     return m[1] === "focus on" ? {do: "focus", to, say: `Just ${screens[to]}. Say “show me everything” to come back.`} : {do: "place", to, say: `Here's ${screens[to]}.`};
   }
-  // Orders that must work whether or not a model answers: {do: quiet | bye | here | tour | who | record, ...} or null.
+  // Orders that must work whether or not a model answers: {do: quiet | bye | music | here | tour | who | record, ...} or null.
   function basic(text) {
     if (/\b(?:log|sign) ?out$/.test(plain(text))) return {do: "leave"};
     const what = order(text); if (what) return {do: what === "off" ? "bye" : "quiet"};
     const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|can i|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|again|thanks|thank you)$/g, "");
+    // The music, by any of its usual orders. "No intro music" leaves it out from now on.
+    const tune = "(?:(?:the|that|this|your|any) )?(intro |entrance |background )?(?:music|song|tune)";
+    const off = t.match(new RegExp(`^(?:(?:switch|turn|shut) ${tune} off|(?:switch|turn|shut) off ${tune}|(?:stop|mute|kill|cut|end|silence|quiet|lose)(?: playing)? ${tune}|(?:no|no more|without) ${tune}|${tune} off)$`));
+    if (off) return {do: "music", intro: off.slice(1).some((x) => x === "intro " || x === "entrance ")};
     if (/^(?:(?:wake up|are you there|come back|hello|hi|hey)(?: (?:quadrahelm|jarvis))?)$/.test(t)) return {do: "here"};
     if (/^(?:(?:take|start|show|give|replay|play|do|open|begin)(?: me)? (?:the |a )?(?:first visit )?tour|show me (?:a)?round|tour)$/.test(t)) return {do: "tour"};
     if (/^(?:(?:which|what) (?:ai |language )?model (?:are you (?:using|on|running)|is (?:this|that|answering|it)|do you use)|(?:who|what) is answering(?: me)?)$/.test(t)) return {do: "who"};
     const m = t.match(/^(?:open|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(task|issue|pr|pull request|p r)(?: number)? (\d{1,6})$/);
     return m ? {do: "record", kind: /^(?:task|issue)$/.test(m[1]) ? "task" : "pr", number: Number(m[2])} : null;
   }
-  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, sounded, Gate};
+  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, reply, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();
