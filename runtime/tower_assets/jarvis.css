@@ -938,6 +938,7 @@ ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
 .agent-card header b { font: 600 11.5px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
 .agent-card header span { font: 600 10px "JetBrains Mono", ui-monospace, monospace; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
 .agent-card.working header span { color: var(--vc); }
+:root[data-theme="light"] .agent-card.working header span { color: color-mix(in srgb, var(--vc) 50%, #1A1D3A); }
 .agent-card .spark { display: flex; align-items: flex-end; gap: 2px; height: 30px; margin: 10px 0 6px; }
 .agent-card .spark i { flex: 1 1 0; min-height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--vc) 22%, transparent); }
 .agent-card .spark i.on { background: var(--vc); box-shadow: 0 0 6px color-mix(in srgb, var(--vc) 70%, transparent); }

@@ -627,6 +627,7 @@
   async function readHome() {
     await Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }), loadControl(true),
       api("/api/jarvis/memory", undefined, {soft: true}).then((d) => { if (d && d.status === "connected") memory = d; })]);
+    if (current && current.update && !live) current.update();
     renderHome();
   }
   $("health").addEventListener("click", () => go(stateError || (state && state.stale) ? link("settings") : link("needs-you")));
@@ -2357,9 +2358,15 @@
       const log = h("ol", {class: "feed replay-log"});
       const slot = h("div", {class: "map-slot"});
       // As approved: what happened, newest first; then the Time Machine that plays it back on the map.
-      const past = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0));
       const TONE = {"pr.merged": "good", "stage.passed": "good", "stage.rejected": "bad", "stage.failed": "bad"};
-      root.append(panel("What happened", {note: past.length > 40 ? `the latest 40 of ${past.length} real records` : `${plural(past.length, "real record")}, newest first`}, h("div", {class: "drows"}, past.length ? past.slice(0, 40).map((e) => drillRow(recordHref("event", e.id), describeEvent(e), stamp(e.ts), badge(VERB[e.kind].toLowerCase(), TONE[e.kind] || "live"))) : h("p", {class: "muted", text: "Nothing recorded yet."}))),
+      const happened = h("div", {}); let drawn = "";
+      const what = () => {
+        const past = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0)), sig = state ? past.map((e) => e.id).join() + "." : "";
+        if (sig === drawn && happened.firstChild) return; drawn = sig;
+        happened.replaceChildren(panel("What happened", {note: !state ? "" : past.length > 40 ? `the latest 40 of ${past.length} real records` : `${plural(past.length, "real record")}, newest first`}, h("div", {class: "drows"}, past.length ? past.slice(0, 40).map((e) => drillRow(recordHref("event", e.id), describeEvent(e), stamp(e.ts), badge(VERB[e.kind].toLowerCase(), TONE[e.kind] || "live"))) : h("p", {class: "muted", text: state ? "Nothing recorded yet." : "Reading the records."}))));
+      };
+      what();
+      root.append(happened,
         panel("Time Machine", {note: "replays recorded events on the map"}, h("div", {class: "replay-controls"}, play, scrub, h("label", {}, "From ", range), h("label", {}, "Speed ", speed),
           h("a", {class: "btn", href: link("replay", {live: 1}), text: "Watch live"}))),
         h("div", {class: "grid-2 replay-grid"}, h("div", {class: "stack"}, slot), panel("Timeline", {note: "historical, not live"}, log)));
@@ -2550,7 +2557,7 @@
       makeRoom();
       map.setData([], []);
       load();
-      return {leave() {
+      return {update: what, leave() {
         requests.cancel();   // an answer still on its way is dropped: it must not clear the live map or bring the banner back
         replay = null; replayMode = false; document.removeEventListener("fullscreenchange", onFull); window.removeEventListener("resize", makeRoom); hud.remove(); sides.forEach((x) => x.remove()); shell.classList.remove("replaying"); $("replay-banner").hidden = true; $("map-empty").hidden = true;
         $("map").setAttribute("aria-label", LIVE_MAP_LABEL); $("replay-time").removeAttribute("title");
@@ -2932,8 +2939,20 @@
   function atOnce(text) {
     const words = text.trim().split(/\s+/).length; if (words > 12) return null;
     if (/^(?:please |can you |could you |ok(?:ay)? |no |quadrahelm )*(?:undo|undo (?:that|it|the last (?:one|change))|(?:change|put|turn) (?:it|that) back)(?: please)?[.!?]*$/i.test(text.replace(/,/g, ""))) return {do: "undo", say: "Done, I've put it back."};
+    const b = Talk.basic(text);
+    if (b && b.do === "quiet") return {say: "Okay."};
+    if (b && b.do === "bye") return {say: "Bye for now. Talk or type whenever you need me."};
+    if (b && b.do === "leave") return {do: "place", to: "more", say: "Press your name here, then Sign out."};
+    if (b && b.do === "here") return {say: "I'm here. What do you need?"};
+    if (b && b.do === "tour") return b;
+    if (b && b.do === "who") return {say: !chosenModels() ? "No AI model is connected here, so I can only follow built-in orders." : maker() ? `${maker().name}, because you asked for it. Say “go back to automatic” and I'll choose.` : "I choose one for each question, and the reply shows which one it was. Name a company to use only that one."};
+    if (b && b.do === "record" && state) {
+      const t = state.tasks.filter((x) => (project === "all" || !project || x.project === project) && (b.kind === "task" ? x.number === b.number : (x.prs || []).some((q) => q.number === b.number)));
+      if (t.length === 1) return {do: "go", to: taskHref(t[0]), say: b.kind === "task" ? `Here's task ${b.number}, “${t[0].title}”.` : `Pull request ${b.number} is for task ${t[0].number}, “${t[0].title}”. Here it is.`};
+    }
     const place = Talk.place(text, {...SCREENS, more: "All screens"}); if (place) return place;
-    const m = chosenModels() ? Talk.maker(text) : null;
+    const m = Talk.maker(text);
+    if (m && !chosenModels()) return {say: "No AI model is connected here, so there's nothing to switch between yet."};
     if (m && m.id === "ask") return {say: `Who would you like: ${Talk.makers.slice(0, 5).map((x) => x.name).join(", ")}, or another? Or say automatic and I'll choose.`};
     if (m) return m.id === "auto" ? {do: "company", to: "auto", say: "Done. I'll choose the right model for each question."} : {do: "company", to: m.id, say: `Done. ${m.name} answers you from now on.`};
     const c = /\b(?:and|but|then)\b/i.test(text) ? null : Look.asked(text);
@@ -2942,12 +2961,14 @@
   // Moving about: a screen by name, the next one, home, or one panel on its own.
   function move(d) {
     if (d.do === "place") go(link(d.to));
+    else if (d.do === "go") go(d.to);
     else if (d.do === "turn") turn(d.by);
     else if (d.do === "home") { Home.focus(null); go(link("dashboard")); }
     else if (d.do === "focus") { go(link("dashboard")); if (!Home.focus(d.to)) return "That one has no panel on the home screen. I can open its screen instead."; }
     return "";
   }
   async function doAtOnce(d, said, opts) {
+    if (d.do === "tour") { remember("you", said); showTour(true); return; }
     const wrong = !d.do ? "" : CHANGES[d.do] || d.do === "undo" ? change(d) : move(d), text = wrong || d.say;
     remember("you", said); remember("it", text);
     const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
@@ -3702,7 +3723,9 @@
     await Promise.race([mine, new Promise((r) => setTimeout(r, 2500))]);   // so the greeting has your name on a new device
     const intro = introDue() && !route().parts[1] && openStage();
     if (intro) { try { sessionStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
-    if (current && current.update) current.update();
+    // A screen opened by its own address was drawn before anything had been read: draw it again, unless you are already writing in it.
+    if (current && ![...$("view").querySelectorAll("input:not([type=range]), textarea")].some((x) => x === document.activeElement && x.value)) mount();
+    else if (current && current.update) current.update();
     connectStream(); readHome();
     setInterval(refresh, 30000); setInterval(readHome, 180000);
     const n = state ? tasks().filter(needsYou).length : 0;

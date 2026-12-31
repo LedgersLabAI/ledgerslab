@@ -37,7 +37,7 @@ def page(dashboard):  # noqa: F811
         context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
         context.add_init_script(START)
         page = context.new_page()
-        page.confirmed = []
+        page.confirmed, page.base = [], base
 
         def state(route):
             answer = route.fetch()
@@ -126,3 +126,22 @@ def test_leaving_while_the_microphone_is_opening_leaves_none_open(page):
     page.evaluate("() => { document.getElementById('mic').click(); setTimeout(() => window.dispatchEvent(new PageTransitionEvent('pagehide')), 120); }")
     page.wait_for_timeout(1500)
     assert page.evaluate(OPEN) == 0
+
+
+@pytest.mark.parametrize("route, words", [
+    ("replay", "Claude started build #34"), ("ledger", "no change merged in 7 days"), ("tasks", "$0.00")])
+def test_a_screen_opened_by_its_own_address_fills_in_once_the_data_arrives(page, route, words):
+    page.goto("about:blank")
+    page.goto(page.base + "/#/" + route)
+    page.wait_for_function("(w) => document.getElementById('view').innerText.includes(w)", arg=words, timeout=9000)
+    assert "Nothing recorded yet" not in page.inner_text("#view")
+
+
+def test_plain_orders_work_without_a_model(page):
+    page.unroute("**/api/jarvis/state*")
+    for said, seen in (("bye", "Bye for now"), ("use Claude", "No AI model is connected"), ("show me task 34", "Here's task 34")):
+        type_in(page, said)
+        page.wait_for_function("(w) => document.getElementById('it').textContent.includes(w)", arg=seen, timeout=5000)
+    assert "#/tasks/34" in page.url
+    type_in(page, "take the tour")
+    page.wait_for_selector(".tour-card")

@@ -318,6 +318,13 @@ def performance(state):
     return "Observed so far — " + "; ".join(out) + ". Samples are small; treat these as indications, not conclusions."
 
 
+SCREENS_FOR = (                       # what the page shows when no model can answer in words
+    (r"\b(spend|spent|spending|cost|costs|money|budget)\b", "ledger", "Spend"),
+    (r"\b(ready to merge|to merge)\b", "merge", "Ready to merge"),
+    (r"\b(did you do|have you done|you changed)\b", "log", "everything I did"),
+    (r"\b(qa|reviews?)\b", "qa", "QA reviews"),
+    (r"\b(learnt|learned|lessons?)\b", "learning", "Learning"),
+)
 HELP = ("I can tell you what the workforce is doing, explain a task or agent, show what was completed, "
         "brief you, compare agents, and show the dependency, collaboration or execution views. "
         "I can create a task, pause or resume a task, change its priority, and engage the emergency stop, "
@@ -742,7 +749,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if re.search(r"\b(emergency stop|stop all (development|work|agents)|kill switch|halt everything)\b", low):
+    if re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out
@@ -1074,6 +1081,16 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = (f"My language model did not answer ({_failed(jarvis, exc)}), "
                             "so I can only answer built-in commands. " + HELP)
             out["assistant_failed"] = True
+            return out
+    # No model is connected: open the screen that answers it, rather than stop at "I didn't understand".
+    if re.search(r"\b(who|what) are you\b|\bintroduce yourself\b", low):
+        out["reply"] = ("I'm Quadrahelm: a recursive self-learning, elastic, autonomous, multi-agent orchestration "
+                        "layer. No AI model is connected here, so for now I follow built-in orders.")
+        return out
+    for words, section, name in SCREENS_FOR:
+        if re.search(words, low):
+            ui("section", section=section)
+            out["reply"] = f"Here's {name}. No AI model is connected here, so I can't put it into words."
             return out
     out["reply"] = ("I didn't recognise an instruction I can carry out. " + HELP)
     return out

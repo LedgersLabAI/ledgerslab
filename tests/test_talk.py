@@ -211,3 +211,18 @@ def test_a_screen_opens_by_name_and_anything_less_plain_goes_to_the_conversation
     assert [(p["do"], p["to"]) for p in place("switch to light mode", "make it dark")] == [("theme", "light"), ("theme", "dark")]
     assert place("show me why 34 is blocked", "open a pull request for the login page", "what did we spend on QA",
                  "last", "open the ledger and pause Grok", "show me the spending by Claude last week") == [None] * 6
+
+
+def test_basic_orders_need_no_model():
+    cases = {"shut up": {"do": "quiet"}, "Bye!": {"do": "bye"}, "sign out": {"do": "leave"}, "wake up": {"do": "here"},
+             "Quadrahelm, are you there?": {"do": "here"}, "take the tour": {"do": "tour"}, "Can you show me the tour again?": {"do": "tour"},
+             "Which model are you using?": {"do": "who"}, "show me task 34": {"do": "record", "kind": "task", "number": 34},
+             "open issue #34": {"do": "record", "kind": "task", "number": 34},
+             "open pull request 358 please": {"do": "record", "kind": "pr", "number": 358}}
+    assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
+
+
+def test_longer_requests_are_left_to_the_conversation():
+    said = ["show me why task 34 is blocked", "which model is best for reviews?", "stop everything", "stop task 34",
+            "what did the tour say about merging?", "hello, how is 34 doing?", "send Claude to task 34"]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [None] * len(said)

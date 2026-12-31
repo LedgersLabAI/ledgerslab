@@ -238,6 +238,29 @@ def test_kill_switch_through_control_centre(tmp_path):
     assert "NOT published" in result["message"]               # honest about reach
 
 
+def test_stop_everything_proposes_the_emergency_stop_but_one_task_does_not(tmp_path):
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, centre=centre)
+    j.poll()
+    for said in ("stop everything", "please stop the agents", "stop all the agents"):
+        r = respond(j, said, can_write=True)
+        assert "master kill switch" in r["proposal"]["summary"], said
+    assert centre.view()["control"]["state"]["master_stop"] is False        # nothing happens without a yes
+    for said in ("stop the work on 34", "stop working on 34"):
+        assert "master kill switch" not in json.dumps(respond(j, said, can_write=True)), said
+
+
+def test_without_a_model_a_plain_question_opens_the_screen_that_answers_it(tmp_path):
+    j, _ = make_jarvis(tmp_path)
+    j.poll()
+    for said, section in (("how much have we spent?", "ledger"), ("anything ready to merge?", "merge"),
+                          ("what did you do?", "log"), ("what have you learnt?", "learning")):
+        r = respond(j, said, can_write=True)
+        assert r["ui"] == [{"do": "section", "section": section}] and "No AI model" in r["reply"], said
+    assert "multi-agent orchestration layer" in respond(j, "who are you?", can_write=True)["reply"]
+
+
 def test_issue_writer_allow_list():
     sent = []
     w = IssueWriter("secret-token", REPO, lambda *a: (sent.append(a) or (200, b"{}")))
