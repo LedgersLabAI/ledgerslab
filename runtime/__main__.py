@@ -551,11 +551,18 @@ def pause_advice(report: dict) -> str:
                 "start afresh, or narrow the issue.")
     if kind == "scout":
         return ("The scout read this task before any spend and found it asks for changes to "
-                "files the agents may not edit. Make that change in a human-reviewed PR or "
+                "files the agents may not edit, or says its own work is protected or held. "
+                "Make that change in a human-reviewed PR or "
                 "reword the issue (editing it restarts the task), or add the `scout:skip` "
                 "label if the scout misread it, then remove `needs-human`. Removing "
                 "`needs-human` alone pauses it again. `scout:skip` skips only this free "
                 "check: the agents still cannot edit protected files.")
+    if kind == "impossible" and "gave up" in str(report.get("error") or ""):
+        return ("Builders from two vendors read the task and gave up, so no further vendor was "
+                "paid to try. It may need a file the agents may not edit, or be unclear. A "
+                "maintainer can reword or narrow the issue (editing it restarts the task), or "
+                "build it in a human-reviewed PR. Removing `needs-human` alone hands it to one "
+                "more vendor, if one is left.")
     if kind == "impossible":
         return ("A test the agents may not edit kept failing for builders from two vendors, "
                 "so the task cannot be finished as written and no further vendor was tried. "
@@ -934,7 +941,8 @@ def cmd_tower(args) -> int:
                       budget_policy=policy, historical_usage=history,
                       refresh_seconds=45 if token else 90)
         jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token))
-        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice)
+        from .bugs import bug_log_from_env
+        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
         pass
     except ValueError as exc:
@@ -1222,7 +1230,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
+                         chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1442,6 +1450,12 @@ def sweeps_other_repositories(args, env) -> bool:
     CI, and never with ``--pr`` (QA on #247, R1-F2)."""
     return bool(getattr(args, "others", False) and not args.pr
                 and (env.get("LEDGERSLAB_QA_REPOS") or "").strip())
+
+
+def own_ends(args, env, ends: float) -> float:
+    """When Ledger's Lab's own part of the pass ends: earlier when other repositories follow."""
+    from .qa import OTHERS_S
+    return ends - OTHERS_S if sweeps_other_repositories(args, env) else ends
 
 
 def cmd_preflight(args) -> int:

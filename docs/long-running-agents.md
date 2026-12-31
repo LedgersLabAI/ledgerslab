@@ -116,7 +116,8 @@ it comes from. Part 2 sets out proposals.
   - `MAX_UNREADABLE_REPLIES = 10` unreadable replies in total.
 
   A model stopped for this gets `BUILD_BROKEN_ATTEMPTS = 1` /
-  `STAGE_BROKEN_ATTEMPTS = 1` attempt rather than three.
+  `STAGE_BROKEN_ATTEMPTS = 1` attempt rather than three. So does a builder
+  that gives up (`BUILD_GAVE_UP_ATTEMPTS = 1`).
 - **Build failover** (`runtime/handover.py`). A builder that cannot finish the
   build stage is replaced by a different vendor that has not failed this task.
   This happens at most `MAX_FAILOVERS = 2` times per task, and each failover

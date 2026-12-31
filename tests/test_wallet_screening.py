@@ -56,6 +56,8 @@ def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
 
 @pytest.mark.parametrize("provider, reply", [
     ("chainalysis", {"risk": "Fine"}), ("chainalysis", {"risk": None}),
+    *[("chainalysis", {"status": s}) for s in ("IN_PROGRESS", "PENDING", "complete", None, ["COMPLETE"])],
+    ("chainalysis", {"status": "IN_PROGRESS", "risk": None}),
     ("chainalysis", {"exposures": "none"}), ("chainalysis", {"exposures": [{"value": "NaN"}]}),
     ("arkham", {"status": "UNPROCESSED"}), ("arkham", {"status": "NEW"}),
     ("arkham", {"risk_level": 7}), ("chainalysis", {"cluster": {"category": ["x"]}}), ("trm", {"entities": {}}),
@@ -88,6 +90,8 @@ def test_a_client_that_crashes_and_one_that_is_missing_both_hold(world):
 @pytest.mark.parametrize("provider, reply, outcome", [
     ("chainalysis", {"exposures": [{"category": "sanctioned entity", "value": 5}]}, "escalate"),
     ("chainalysis", {"addressIdentifications": [{"category": "sanctions"}]}, "escalate"),
+    ("chainalysis", {"status": "IN_PROGRESS",
+                     "addressIdentifications": [{"category": "sanctions"}]}, "escalate"),
     ("arkham", {"sanctioned_1hop_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3, "exposure": [

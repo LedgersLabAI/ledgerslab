@@ -156,8 +156,11 @@ class Chainalysis(Client):
                  for e in rows(data, "exposures") if money(e.get("value")) != 0]
         found += [Exposure(str(i.get("category") or "unknown"), True)
                   for i in rows(data, "addressIdentifications")]
-        return Report(self.name, OK, level(data.get("risk")), text(cluster.get("name")),
-                      text(cluster.get("category")), exposures=tuple(found))
+        # An unfinished assessment can't clear anything, but what it found still counts.
+        done = data.get("status") == "COMPLETE"
+        return Report(self.name, OK if done else PENDING, level(data.get("risk")) if done else None,
+                      text(cluster.get("name")), text(cluster.get("category")), exposures=tuple(found),
+                      detail="" if done else "the assessment is not complete")
 
 
 class Arkham(Client):

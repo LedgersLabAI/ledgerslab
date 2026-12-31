@@ -91,7 +91,7 @@ def test_hidden_agent_panels_take_no_room_from_the_map_at_any_width(dashboard):
     for width, m in seen.items():
         assert m["tasks"] == 60 and m["outside"] == 0, (width, m)
     assert seen[1440]["panels"] is True and seen[1440]["left"] > .12      # room is kept beside the panels that are shown
-    assert seen[1024]["zoom"] < 1                                         # the page is scaled to fit here: the case that failed
+    assert all(m["zoom"] == 1 for m in seen.values())                     # the page is laid out for each width, never shrunk to fit
     for width in (1024, 830, 825, 390):
         m = seen[width]
         assert m["panels"] is False, (width, m)
@@ -118,6 +118,7 @@ def test_the_model_choice_is_kept_when_the_buttons_have_not_loaded(dashboard, sa
         page.route("**/api/jarvis/state*", lambda r: r.abort())
         page.route("**/api/jarvis/command", answer)
         page.goto(base + "/")
+        page.click("#kbd")                                                 # typing is one press away: talking comes first
         page.fill("#ask-text", "how are things")
         page.press("#ask-text", "Enter")
         page.wait_for_timeout(500)
