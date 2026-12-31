@@ -569,11 +569,12 @@ REVIEW_CODES = {"cut off": "cut-off", "empty": "empty", "not the agreed format":
                 "ReplyTimeout": "timed-out", "ProviderError": "call-refused"}
 
 
-def lesson_from_missing_reviews(attempts: list[dict], *, pr: int, head: str, lines: int | None) -> Lesson | None:
+def lesson_from_missing_reviews(attempts: list[dict], *, pr: int, head: str, lines: int | None,
+                                signoff: bool = False) -> Lesson | None:
     """A version that several review calls left without a review (#358, 31 Dec 2026).
     Only fixed codes, counts and known vendor names: never the reply, nor the title or
     text of the pull request. One failed call is no pattern, so it takes two. It says the
-    version is still unreviewed: a missing review is never a reason to pass one."""
+    version is still unreviewed (or not signed off): that is never a reason to pass one."""
     from .pilot_spend import VENDORS
     codes: dict[str, int] = {}
     vendors = set()
@@ -585,12 +586,14 @@ def lesson_from_missing_reviews(attempts: list[dict], *, pr: int, head: str, lin
         return None
     size = f" of {lines} changed lines" if type(lines) is int and lines > 0 else ""
     seen = ", ".join(f"{c} {k}" for k, c in sorted(codes.items()))
+    call, what, state = (("Sign-off", "sign-off", "not signed off") if signoff
+                         else ("Review", "review", "unreviewed"))
     return Lesson(
-        text=(f"Review calls on pull request #{int(pr)}, version {head[:7]}{size}, gave no review ({seen}; "
-              f"{', '.join(sorted(vendors))}). That version is still unreviewed. Split a large change into "
+        text=(f"{call} calls on pull request #{int(pr)}, version {head[:7]}{size}, gave no {what} ({seen}; "
+              f"{', '.join(sorted(vendors))}). That version is still {state}. Split a large change into "
               "smaller pull requests, so that a reviewer can read each one whole."),
         kind="failure", status="unverified", confidence=0.5,
-        evidence={"issue": pr, "pr": pr, "head": head, "outcome": "qa-reviews-missing", "codes": codes,
+        evidence={"issue": pr, "pr": pr, "head": head, "outcome": f"qa-{what}s-missing", "codes": codes,
                   "vendors": sorted(vendors), "lines": lines if size else None})
 
 
