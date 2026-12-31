@@ -70,6 +70,8 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 3. `evidence.py` builds the timeline and a draft for an exchange, a stablecoin issuer, a tracing firm, the police or an insurer. The [FBI asks for](https://www.ic3.gov/PSA/2023/PSA230824) addresses, amounts, times and transaction IDs, and they are all in it.
 4. A person checks a draft and sends it. If the draft changes after they were asked, their approval is refused.
 
+**Checked on a real theft.** We ran the trace on public Ethereum records for the Gamdom theft (13 and 14 October 2026). It found the main thief wallet's balance to the dollar ($952,441 in DAI), as [published by outside researchers](https://publicaml.org/gamdom-hack/), and followed another $250,000 through two wallets and a swap to a bridge. That covers two days on one chain, not the whole theft. The records stay out of this repository.
+
 **Facts and inferences.** That a payment happened is a fact on the blockchain. That it carried stolen money is sometimes an inference: the wallet held other money, a swap changed the currency, or a bridge joined two chains. Each step says which it is. When a wallet mixes money, the first in is taken as the first out. That is a convention, and a court or an insurer may prefer another.
 
 **What providers said.** The pack holds only public chain data and the operator's own records. A tracing provider's owner labels are kept apart, in `internal_notes`, and stay out of the case file, apart from the name of the exchange that a draft is for. Each has a list of who may see it, which is empty until a person has checked that provider's contract. An operator needs its own contract with each provider.

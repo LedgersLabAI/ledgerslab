@@ -27,6 +27,7 @@ STILL = "still in the wallet"
 FEES = "network fees"
 SERVICE = "reached a service"
 MIXER = "reached a mixing service"
+BURNED = "destroyed on this chain, which is how some bridges move money to another"
 NO_ANSWER = "the chain data source gave no answer"
 TOO_MANY = "the wallet has too many payments to read them all"
 TOO_FAR = "more steps than the limit"
@@ -160,6 +161,8 @@ class _Run:
             return self.deliver(other, [_Lot(p.amount * scale, p.stolen,
                                              p.basis | {BRIDGE} if p.stolen else p.basis, hop, other.tx, other.at)
                                         for p in parts])
+        if m.receiver == "0x" + "0" * 40:
+            return self.end(m, parts, BURNED)
         if who not in self.wallets:
             try:
                 owner = self.label(*who)

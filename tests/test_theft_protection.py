@@ -311,6 +311,13 @@ def test_a_swap_into_several_things_is_not_guessed_at():
     assert [(e.reason, e.stolen) for e in trail.endings] == [(tracing.UNCLEAR, 500)]
 
 
+def test_a_coin_destroyed_to_cross_a_bridge_is_reported_and_its_record_is_followed():
+    burn, far = pay("t", HOT, "0x" + "0" * 40, 500), pay("m", address("mint"), A, 500, chain="bsc")
+    assert [e.reason for e in trace([burn], world(burn)).endings] == [tracing.BURNED]
+    assert ends(trace([burn], world(burn, far), bridge=lambda m: far if m == burn else None)) == {
+        (tracing.STILL, A, USDT): 500}
+
+
 def test_a_bridge_that_points_at_itself_stops():
     trail = trace([pay("t", HOT, A, 500)], world(), bridge=lambda m: m)
     assert sum(e.stolen for e in trail.endings) == 500
