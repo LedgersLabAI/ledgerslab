@@ -56,12 +56,25 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - **Several at once:** up to four pull requests are worked on at the same time, as many as are waiting (`LANES` in `runtime/qa.py`). Each has its own reviewer, fixer, checkout and signed record. They share one weekly budget, one remaining credit (requests under way count against it) and the stop switches; a stop starts nothing more. A repository's limit for one pass (`LEDGERSLAB_QA_REPO_USD`) holds the full per-pull-request limit for each one being worked on, then counts what it really spent, so cheap reviews leave room for more.
 13. **Comment size.** Comments always fit GitHub's limit, and always keep their signed record.
 
+## A team for a large change (off until `LEDGERSLAB_QA_TEAM=on`)
+
+One model reading a whole large change is slow, and its reply is often cut off or empty. With the team on, a change whose diff is longer than 30,000 characters is split between reviewers who work at the same time (`runtime/qa_team.py`). A smaller change keeps one reviewer.
+
+- **Nothing is left unread.** Every line of the diff is in exactly one part, at most 8 parts. A file is cut only between hunks, and stays next to its test where it fits. One more reviewer checks how the parts fit together, from an outline: every changed file, and the changed lines that define, export or import something.
+- **One result, by fixed rules.** It passes only if every part and the check across them pass. One blocking finding is enough for `qa:changes`. An acceptance criterion needs one reviewer who confirms it and none who denies it; so does closing an earlier finding.
+- **Independence.** No author or fixer reviews any part. At most three vendors take part, so one stays free to fix; only if a part could not be read otherwise does another join. Every vendor of the team is on the signed record (`qa_vendors`), and none of them may fix the change.
+- **Failures.** Only the failed part goes to another vendor. Until a vendor has answered once it gets one part at a time, so one that is down costs one request. One outage puts it behind the others, a second ends its part in this review.
+- **An incomplete review gives no verdict.** The parts that were read are signed (`part` records) for that exact head and content, and a later pass goes on from them. If no vendor can read a part, a person decides.
+- **Limits.** All parts share the pull request's one limit. What each request in flight could cost is held before it is sent, so together they can't pass it, and an unknown charge still counts at its worst case.
+
+What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. Tested with fake models only; it has not yet reviewed a real pull request.
+
 ## What a run reports while it works
 
 With `LEDGERSLAB_TOWER_INGEST_URL` and `LEDGERSLAB_TOWER_INGEST_SECRET` set, the QA job tells Quadrahelm what it is doing (`runtime/qa_progress.py`). Each post is signed, like the ledger's. Without the two settings it says nothing and QA works the same.
 
 - **What is sent:** the run's ID, stage, status and limits; the same for each pull request that it is working on; and each change as a numbered step. Stages, reasons and outcomes are fixed words. No title, finding, code, model output or error text is sent. Repository names are, including private ones, so only an administrator can read them.
-- **Several at once:** each pull request has its own lane, so parallel work never overwrites itself. A lane can also name one part of a pull request. QA doesn't review in parts yet, so nothing reports one today: the change that adds such reviews must open a lane for each part.
+- **Several at once:** each pull request has its own lane, so parallel work never overwrites itself. With the team on, each part of a large pull request has a lane too, which says that the part was read, never a verdict.
 - **Failures:** a post that fails is sent again until it is accepted, and a step sent twice is kept once. At the end, a run has up to 20 seconds to deliver what is left. A run that is killed can't say so: it goes stale.
 - **Outcomes:** the process and each pull request end with a code. A finished process says whether it worked on pull requests, reviewed nothing, was switched off or was stopped. None of them is a verdict: the signed records on GitHub are.
 - **Three limits, never mixed:** `run_timeout` is the whole pass (50 minutes). `request_timeout` is one model request with its retries (10 minutes). `wait_timeout` is the longest silence during an attempt. 0 means unknown.
