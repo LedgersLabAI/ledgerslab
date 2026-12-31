@@ -1182,16 +1182,21 @@ def cmd_qa(args) -> int:
         if args.state == ":memory:":
             raise ValueError("paid QA requires a filesystem ledger")
         budget = qa_budget(args.state, policy)
-        providers = qa_providers(os.environ, budget)
+        env, notice = dict(os.environ), []
+        providers = qa_providers(env, budget, notice=notice)
+        if notice:
+            # The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter.
+            env["LEDGERSLAB_QA_PROVIDER"] = "openrouter"
+            print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
         from . import qa_repos as _qr
-        if _qr.provider_mode(os.environ) == "ajllm":
+        if _qr.provider_mode(env) == "ajllm":
             # The durable weekly ledger, not this runner's fresh qa.db (QA on #247, R3-F1),
             # and every configured repository's week, before any paid call, whatever
             # this run reviews: the accounting scope is not the review scope (R4-F1).
-            qa_carry(os.environ, budget, gh, login, secret)
-            qa_repos.carry_others(os.environ, budget, secret)
+            qa_carry(env, budget, gh, login, secret)
+            qa_repos.carry_others(env, budget, secret)
         else:
-            qa_layer_week_fits(os.environ, budget, gh, login, secret)
+            qa_layer_week_fits(env, budget, gh, login, secret)
 
         def make_ws(branch):
             from .workspace import Workspace
@@ -1222,7 +1227,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
+                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES, notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1231,7 +1236,7 @@ def cmd_qa(args) -> int:
             # AJ's other repositories, through the AJ LLM Layer only: review and comment,
             # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
             others = sweep_others(
-                os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
+                env, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
                 stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
                 redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
                 max_steps=args.max_steps, ends=ends)
@@ -1415,9 +1420,15 @@ def layer_week_start(reset, now: float) -> float | None:
     return monday.timestamp()
 
 
-def qa_providers(env, budget, transport=None):
-    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer."""
-    from . import qa_repos
+def qa_providers(env, budget, transport=None, notice: list | None = None):
+    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer.
+    ``notice`` gets one line when the Layer was down and its backup is used."""
+    from . import qa_layer, qa_repos
+    if qa_layer.uses_exact_models(env):
+        team = qa_layer.team_or_backup(env, budget, transport)
+        if team.notice and notice is not None:
+            notice.append(team.notice)
+        return team.providers
     if qa_repos.provider_mode(env) == "ajllm":
         return qa_repos.layer_providers(env, budget, "non_personal", transport=transport)
     from .pilot_spend import pilot_providers

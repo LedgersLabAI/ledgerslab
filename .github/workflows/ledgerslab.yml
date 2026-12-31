@@ -288,6 +288,7 @@ jobs:
           # AJ's own LLM Layer instead of OpenRouter, and his other repositories (docs/qa.md).
           LEDGERSLAB_QA_PROVIDER: ${{ vars.LEDGERSLAB_QA_PROVIDER }}
           LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
+          LEDGERSLAB_QA_LAYER_MODELS: ${{ vars.LEDGERSLAB_QA_LAYER_MODELS }}
           LEDGERSLAB_QA_TIER: ${{ vars.LEDGERSLAB_QA_TIER }}
           LEDGERSLAB_QA_REPOS: ${{ vars.LEDGERSLAB_QA_REPOS }}
           LEDGERSLAB_QA_FIXES: ${{ vars.LEDGERSLAB_QA_FIXES }}

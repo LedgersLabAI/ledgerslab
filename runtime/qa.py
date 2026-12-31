@@ -1010,7 +1010,7 @@ def costs(measured: float | None, counted: float, limit: float) -> str:
 def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measured: float | None,
                    secret: bytes, record: dict, limit: float = PER_PR_USD, signoff: bool = False,
                    mut: dict | None = None, chosen_by: str = "", counted: float | None = None,
-                   check: str = REQUIRED_CHECK) -> str:
+                   check: str = REQUIRED_CHECK, notice: str = "") -> str:
     model = r.model.split("/")[-1]
     verdict = "pass" if r.verdict == "pass" else "changes"
     kind = "Final sign-off by a third vendor" if signoff else "Independent QA review"
@@ -1018,6 +1018,8 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
              (f"**Verdict: `qa:{verdict}`** · round {rnd} · CI `{safe(check)}`: {ci} · "
               f"author: {author}" + (f" · reviewer chosen by {chosen_by}" if chosen_by else "")),
              "", safe(r.summary)]
+    if notice:
+        lines += ["", f"> **Backup used.** {safe(notice)}"]
     if record.get("verdict") == "advisory":
         lines[0] = f"## Advisory QA review (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`) of {head}"
         lines[2] = f"**Advisory only** · round {rnd} · CI `{safe(check)}`: {ci} · author: {author}"
@@ -1283,6 +1285,7 @@ class Context:
     # models are compared on real work.
     once: str = ""
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
+    notice: str = ""               # said on every review of this pass, such as "the backup was used"
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1297,6 +1300,8 @@ class Context:
         """Stop switches and administrator controls, before every paid call and push."""
         if self.stopped and self.stopped():
             raise Deferred("stopped")
+        if getattr(getattr(provider, "watch", None), "down", False):
+            raise Deferred("the AJ LLM Layer stopped answering; a later pass goes on")
         if self.gate is not None:
             reason = (self.gate.execution_block("ledgerslab", AGENT)
                       or self.gate.request_block(getattr(provider, "name", "") or provider.vendor,
@@ -1340,6 +1345,13 @@ def _moved(ctx: Context, pr: dict, head: str, result, spend: Spend, kind: str) -
                                         "cost_usd": result.cost_usd, "at": ctx.clock()})))
     return {"pr": n, "status": f"deferred: the head {'moved during' if status == 'moved' else 'was not confirmed after'}"
                                " the review", "vendor": result.vendor}
+
+
+def _look(provider) -> None:
+    """After a failed call through the AJ LLM Layer: does the Layer itself still answer?"""
+    watch = getattr(provider, "watch", None)
+    if watch is not None:
+        watch.look()
 
 
 def _route(providers: list) -> str:
@@ -1581,6 +1593,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                                                                 "vendor": provider.vendor, "signoff": signoff,
                                                                 "error": type(exc).__name__,
                                                                 "cost_usd": billed, "at": ctx.clock()})))
+            _look(provider)          # ctx.check then stops the next request if the Layer itself is gone
             continue
         spend.add(cost, worst)
         if result is not None:
@@ -1757,7 +1770,7 @@ def step(ctx: Context, pr: dict) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
-                              check=ctx.required_check))
+                              check=ctx.required_check, notice=ctx.notice))
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
     if result.verdict == "pass" and not record["needs_signoff"] and fixes:
@@ -1814,7 +1827,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, ", ".join(last.get("authors") or []) or "unknown",
                               _measured(history, spend.measured), ctx.secret, record, ctx.per_pr_usd,
                               signoff=True, counted=round(total + spend.counted, 4),
-                              check=ctx.required_check))
+                              check=ctx.required_check, notice=ctx.notice))
     if result.verdict == "pass":
         _learn(ctx, pr, [r for r in history if r.get("kind") == "review"],
                [r for r in history if r.get("kind") == "fix"])
@@ -2106,6 +2119,7 @@ class _Counted:
                 # Sent, so possibly billed: it counts at its worst case even if the
                 # agent retries or gives up (QA on #227, B3).
                 self._spend.add(reported_charge(exc), worst)
+            _look(self._p)
             raise
         self.completed += 1
         if self._spend is not None:

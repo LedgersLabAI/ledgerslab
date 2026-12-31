@@ -67,7 +67,7 @@ def _openrouter_key(env, out: list, share, in_round: bool = False, warnings: lis
                         "To change what they may spend, change agents_weekly_usd")
 
 
-def _layer(env, out: list) -> None:
+def _layer(env, out: list, weekly: float | None = None, warnings: list | None = None) -> None:
     """The AJ LLM Layer: configured, well-formed and answering. Any HTTP answer
     below 500 counts as up (401 is the Layer awake and asking for its key)."""
     from .pilot_spend import urllib_transport
@@ -83,6 +83,18 @@ def _layer(env, out: list) -> None:
         if status >= 500 or status == 0:
             raise ValueError(f"HTTP {status}: the Layer looks down or suspended")
     _check(out, "layer", ping)
+    from .qa_layer import MODELS, LayerDown, layer_team, uses_exact_models
+    if not uses_exact_models(env):
+        return
+    def exact():
+        # Free: the app's limit and what is on sale. No model is asked.
+        try:
+            team = layer_team(env, SimpleNamespace(prices={}, policy=SimpleNamespace(weekly_usd=weekly)))
+        except LayerDown:
+            return               # ping has said so
+        if team.left_out and warnings is not None:
+            warnings.append(f"layer: {MODELS}: not available now, so QA leaves them out: {', '.join(team.left_out)}")
+    _check(out, "layer", exact)
 
 
 def _qa_app(env, out: list) -> None:
@@ -130,6 +142,11 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         # Other repositories use the Layer, whatever Ledger's Lab uses.
         layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
+    from .qa_layer import MODELS, uses_exact_models
+    if uses_exact_models(env):
+        # Its own exact models, and the OpenRouter ones used while the Layer is down.
+        layer += [f"ajllm/{m}" for m in listed(MODELS)]
+        slugs += listed("LEDGERSLAB_QA_MODELS")
     if qa_mode(env) != "ajllm":
         slugs += listed("LEDGERSLAB_QA_MODELS")
     return list(dict.fromkeys([f"openrouter/{m}" for m in slugs] + layer))
@@ -186,7 +203,7 @@ def problems(env, warnings: list | None = None) -> list[str]:
         env, out, share, in_round=bool(repos) and bool((env.get("LEDGERSLAB_QA_NO_STORAGE_ROUND") or "").strip()),
         warnings=warnings))
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
-        _layer(env, out)
+        _layer(env, out, weekly, warnings)
     _qa_app(env, out)
     _check(out, "controls", lambda: _controls(env, out, (resolved or {}).get("models") or []))
     return out
