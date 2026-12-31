@@ -1,5 +1,6 @@
 """A large change reviewed by several vendors at once (runtime/qa_team.py). No paid call."""
 import json
+from itertools import count
 import re
 import threading
 import time
@@ -264,14 +265,14 @@ def test_a_part_nobody_can_read_is_not_paid_for_again():
 
 
 def test_each_part_reads_the_lessons_again_so_a_withdrawn_one_is_not_given(monkeypatch):
-    reads = []
-    monkeypatch.setattr(qa, "_lessons", lambda *a: reads.append(1) or f"LESSON READ {len(reads)}.")
+    reads = count(1)              # the parts run in threads: each read needs its own number
+    monkeypatch.setattr(qa, "_lessons", lambda *a: f"LESSON READ {next(reads)}.")
     vendors = three()
     gh, ctx = setup(vendors)
     qa.step(ctx, pr())
     texts = [str(c) for p in vendors for c in p.calls]
-    assert len(texts) == len(reads) > 1
-    assert all(any(f"LESSON READ {i}." in t for t in texts) for i in range(1, len(reads) + 1))
+    assert len(texts) > 1
+    assert all(any(f"LESSON READ {i}." in t for t in texts) for i in range(1, len(texts) + 1))
 
 
 def test_a_saved_part_does_not_count_for_a_changed_diff_or_another_head():
