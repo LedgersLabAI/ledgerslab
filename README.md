@@ -28,6 +28,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [CI slots](docs/ci-slots.md): at most two pull requests tested at a time
 - [UI Bible](docs/ui-bible/README.md): the design system for every Ledger's Lab interface
 - [Wallet screening](docs/wallet-screening.md): checks a crypto withdrawal before it is paid (made-up data only so far)
+- [Crypto theft protection](docs/theft-protection.md): watches a casino's wallets, contracts and withdrawals, and traces a theft (made-up data only so far)
 - [Proposed architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 
