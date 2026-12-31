@@ -107,12 +107,20 @@ button work. Filters and searches are kept in the address (for example
 
 | Address | What it holds |
 |---|---|
-| `#/` | Dashboard. Each number links to the filtered records it counts |
+| `#/` | Home: the globe with small panels round it. Each opens the screen behind its figure |
+| `#/more` | Every screen, the project filter, light or dark, stop all agents, and your account |
 | `#/needs-you` | Decisions (tasks labelled `needs-human` or awaiting approval), warnings, security concerns and informational signals, kept apart. Decisions show the reason, the agent’s recommendation, issue and PR links, and the actions you are allowed to take |
-| | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and listed under Up next as "On hold", after the work that can start. This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. Up next shows the first six rows and says how many more are in All work |
+| | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and stays on Tasks with the reason "On hold: parked until you release it". This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. |
 | `#/agents`, `#/agents/<peer>` | The workforce and each agent’s profile: assignment, model and provider, tests, budget, blockers and retries, recent activity |
 | `#/tasks`, `#/tasks/<n>` | Searchable tasks with filters; each task’s facts, blockers, PRs and journal |
-| `#/prs`, `#/runs`, `#/journal`, `#/ledger` | Evidence records |
+| `#/merge` | Pull requests that passed QA and are yours to merge, on GitHub |
+| `#/newtask` | A new agent task, with its limit, and a cost and time estimate once five similar jobs have finished |
+| `#/prs`, `#/qa`, `#/runs`, `#/journal`, `#/ledger`, `#/calls` | Evidence records. `#/calls` lists single paid calls from `/api/control/calls` |
+| `#/record/<kind>/<id>` | One original record, with its link to GitHub where it has one |
+| `#/you` | What it remembers about you |
+| `#/behind` | What runs in the background and the parts inside every task |
+| `#/log` | What it changed for you, with undo, then what the agents did |
+| `#/tour` | The first-visit tour |
 | `#/map`, `#/replay`, `#/performance` | Live map, Time Machine and outcomes |
 | `#/controls`, `#/missions`, `#/memory`, `#/settings` | Control Centre switches and audit trail, missions, collective memory, data sources and preferences |
 | `#/command` | The full conversation with Quadrahelm |
@@ -136,6 +144,25 @@ and an approved or dismissed suggestion is not offered again. The same works
 by command: `approve proposal <kind> <owner/repo#N>` or `dismiss proposal …`.
 Nothing is created or spent without your confirmation.
 
+## The bug list
+
+Quadrahelm records its own faults and shows the open ones to administrators in the existing *Signals* list on `#/needs-you` ([#360](https://github.com/LedgersLabAI/ledgerslab/issues/360), `runtime/bugs.py`). It never asks a model, starts an agent or spends money: finding causes and fixing bugs are later steps.
+
+| Caught | How |
+| --- | --- |
+| An unexpected error while answering a request | Recorded, and answered with a plain error instead of a dropped connection. The host's log still has the details |
+| Our own mistake inside a handler that reports failure (a 5xx answer) | Recorded. An outage at GitHub or a model provider is not a bug and is left out |
+| A script error on an administrator's page | `bugs.js` sends the error's type, our script's name, the line and the page's section |
+| The assistant's model not answering, or someone saying it misunderstood them ("that's not what I meant") | Recorded without the words. The list can't yet say what was asked for |
+
+**What is kept.** Only our own words, error types, our file and function names, line numbers, counts, times and the release. What anyone typed or said, an error's message, names, addresses and queries are never kept. People are counted through a keyed hash and shown as a number.
+
+**Repeats.** The same type of fault in the same place is one bug. A page fault follows its line of code when a release moves it.
+
+**Marking.** `POST /api/jarvis/bugs/mark` takes `fixed` (it reopens if it happens again), `ignored` (not a bug: hidden unless it affects more people) or `open`. It changes no code. There is no button for it yet: that waits for the new design. `GET /api/jarvis/bugs` gives the whole list. Both are for administrators only.
+
+**Limits.** At most 500 bugs, 1,000 people counted for each, 60 page faults an hour from one person, and 90 days since a bug was last seen. When the list is full, page faults that only one person has hit go first. The list is kept beside the ledger (`<state>-bugs.db`), so a host without a persistent disk loses it on a restart. Members' pages don't report script errors, because members reach only `MEMBER_PATHS`.
+
 ## Deploying an agent
 
 The Deploy page shows agents as coloured balls and open agent tasks as cards.
@@ -147,12 +174,23 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 ## Talking to it
 
-- **The orb** (and the microphone button) asks one question by voice: Quadrahelm listens, answers on screen and aloud, and stops. Press either while Quadrahelm is talking to cut it short and ask again.
-- **Hands-free** is a switch in the Quadrahelm panel: with it on, Quadrahelm listens again after each answer, until you switch it off, say “stop” or “goodbye”, or say nothing.
+- **One tap, then just talk.** Tap the orb (or the microphone button, or the talking intro) once and Quadrahelm keeps listening between turns. With the ElevenLabs voice it is a live conversation; with only the browser's own voice, the orb asks one question per tap as before, and **Hands-free** listens again after each answer.
+- **It stops when you talk.** Start speaking while it is answering and it falls silent at once, listens, and answers what you said; the old answer is dropped. If the sound turns out to be its own voice or a noise with no words in it, it carries on from where it was. A "yes" said over the top of a proposal is not enough: it asks again, so nothing is confirmed that you hadn't heard to the end.
+- **“Shut up”, “quiet” or “stop”** silences it straight away. The panel says *Quiet*, and it then acts only on its name or “wake up” (add a request in the same breath if you like). **“Bye”** closes the microphone; tap to start again. “Stop everything” is not one of these: it still proposes stopping the agents.
+- **What leaves the device.** While the microphone is open its level is measured in the page. A clip is sent to ElevenLabs only when someone speaks, *including while it is quiet*, because that is how it hears its name; those words are not shown, kept or given to the model. It closes the microphone by itself after ten minutes without a request, or after 40 things said while quiet that weren't meant for it. Each spoken turn uses two of the day's `JARVIS_VOICE_DAILY_LIMIT` requests.
+- **One voice.** Replies use the ElevenLabs voice throughout. If it fails, the words stay on screen, the panel says why, and no other voice takes over. The browser's own voice is used only when no ElevenLabs voice is set up.
+- **Your name.** “Call me …” changes what it calls you, says it back and keeps it with your sign-in. It is in Settings under **You and me**, and “what's my name?” answers from there.
+- **What it remembers about you.** “Remember that …” keeps up to 60 short facts, your name, how it sounds and your colour, and “forget …” removes one (`runtime/personal.py`, `/api/jarvis/me`). They follow your sign-in to any device and are filed under a hash of your Google email or GitHub account, never the address itself. Everyone who uses the administrator password shares one memory. Facts go to the model with your questions, as things you said, not as instructions. Passwords, keys and card numbers are refused, and a memory unused for a year is deleted.
+- **Asking for changes.** The model can act on the page as well as answer: change its colours, light or dark, who answers, your name and the switches in Settings, or play the briefing. “Undo that” puts the last change back. These touch only your own page. Anything that spends, merges, deploys or deletes is still a proposal you confirm.
+- **Colours.** “Make it red” (or yellow, green and so on) recolours the page and the globe at once; text keeps its contrast, and colours with a meaning, such as red for a failure, stay. “Go back to blue” returns to normal (`look.js`).
+- **Who answers.** On automatic, the LLM Layer picks the model for each answer and the reply shows which one it was. Name a company or a model (“use Claude”, “switch to Grok”) and it is used until you say “go back to automatic”. If that company can't answer, the reply says so instead of quietly using another.
+- **What it couldn't do.** When a request has no built-in ability, one row is kept for 90 days in the Control Tower's own store: the time, a short general name for the ability, and whether it worked, failed or was refused. Your words, names and figures are never in it.
+- **It follows the conversation.** The page keeps the last ten turns for half an hour and sends them with each question, so “why?” and “the other one” work. They are shown to the model as what was said, never as instructions. An answer can bring one of the dashboard's own pages, or a task, to the front.
+- **It says what it is, not more than it can show.** Asked who it is, it gives its full name: a recursive self-learning, elastic, autonomous, multi-agent orchestration layer. It may not say that a part of that is running unless something it has just read shows it.
 - One controller owns the microphone, the wake word and Quadrahelm's voice, so they never fight; the wake word pauses while you talk. Quadrahelm's own voice is kept out of the microphone (echo cancellation, and its audio is never routed into the microphone's level meter), and a turn ends when you stop talking, measured against the room's own noise level.
 - If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated, and no second model call is made. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
 - The spend meter's "AI answers today" adds up only the costs that were reported. An answer with no reported cost, or a call that failed after it was sent, is shown as cost unknown, never as $0. A request that was never sent (no key on the host, or a connection that never opened) is not counted.
-- The conversation stays in the Quadrahelm panel on the right; replies never pop up and vanish. Hide the panel with its ⇥ button.
+- What it says stays under the globe. **Conversation** (`#/command`) holds everything said.
 - **Deploy (the live map):** drag or tap an agent onto a task or pull request to send it there. Quadrahelm asks you to confirm, then adds an `agent:<vendor>` (build and fix) or `reviewer:<vendor>` (review) label, replacing any earlier choice for that role. The writer may add or remove only these eight labels (`agent:` and `reviewer:` with `anthropic`, `openai`, `google` or `xai`). The runtime treats it as an order preference only, and only for the first build: a fix round, a failover or a recruited builder is never redirected, and a vendor already involved in the change is still excluded, so no model reviews its own work, and the red team is never chosen by hand. Ledger's Lab tasks only, and only when writes are configured.
 - **The background** shows real work: a pulse of light for each run or stage that starts (teal), each review result (violet) and each merge (green, with a ring). The pulses are decoration; Live activity on Home is the record you can open. After five minutes with nothing happening, the grid dims. All motion stops when your device asks for reduced motion.
 - **The microphone** asks one question by voice.
@@ -161,11 +199,15 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 ### The talking intro
 
-Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
+Once for each sign-in in a browser, however many tabs are open, the administrator gets a full-screen intro (`stage.js`,
 `stage.css`): a ball of light that moves with the voice, with live panels floating
-round it. Two claps or a tap wake it. It greets you, says
+round it. It plays as you sign in, with its music. A browser may hold sound back until
+you touch the page: Chrome allows it after you press Sign in with a password, while Safari,
+Firefox and some returns from Google wait. The globe is then already turning, and a tap
+anywhere or a key starts the rest. It greets you, says
 what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
-multi-agent orchestration layer), reads a briefing and waits for a question.
+multi-agent orchestration layer), reads a briefing and waits for a question. Say or type
+“brief me” at any time to play the briefing again, panel by panel.
 
 - **The greeting** goes by the clock of the device you are on and by how much you have
   used Quadrahelm: good morning, afternoon or evening, an early start before 7:00, and
@@ -174,12 +216,16 @@ multi-agent orchestration layer), reads a briefing and waits for a question.
   ten-minute slots you clicked or typed in, keeps seven days of them, never sends them,
   and clears them when the intro is switched off. Another browser starts afresh, and the
   agents’ work never counts as yours. The name comes from `JARVIS_OPERATOR_NAME`.
-- **The figures** are the ones this page already holds: AI spending, QA results,
-  agents, open tasks, merges in seven days, and what needs you. A figure that wasn’t
+- **The briefing** goes: what is urgent, the agents, the open work, what was merged in
+  seven days, what is next, QA results and AI spending. Its figures are the ones this page
+  already holds. A figure that wasn’t
   read is called unknown. If QA’s results couldn’t all be read, QA is left out.
-- **Microphone:** the browser is asked only when you press “Let me hear your claps”.
-  If it is already allowed, claps work at once. Listening for claps happens in the
-  browser: no sound is kept or sent, and it stops when the intro wakes.
+- **Nothing in it is fixed.** The panels, their order, the words and the length are chosen from what the page holds at that moment, so a quiet day is short and an urgent one starts with the problem. The music follows the speech and fades under the last line, and the panels settle into the page behind.
+- **Microphone:** the browser asks for it only after you have touched the page. If it is
+  already allowed, you can talk over the intro from its first word.
+- **The last question** comes with Yes and Not now. Yes, pressed, typed or said, opens the task it was about; it changes nothing. Only a plain yes or no
+  counts: anything more, such as “please stop everything”, is carried out as a request of its own.
+- **Bye** closes the microphone and quiets the page until you press Talk, type or touch the globe.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
   closes it.
@@ -188,8 +234,7 @@ multi-agent orchestration layer), reads a briefing and waits for a question.
 - **Music** (`stage-music.js`) is an original piece made in the browser from notes in the
   code, so there is no recording and nothing licensed.
 - **Settings** has switches for the intro and its music, and “Play the intro now”.
-  It does not open by itself when the device asks for reduced motion, and it does
-  not open at all without WebGL.
+  It does not open by itself when the device asks for reduced motion. It needs no 3D graphics.
 
 ### Voice details
 

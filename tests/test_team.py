@@ -425,7 +425,7 @@ def test_members_get_no_administrator_route_by_request(hosted):
     source = (Path(__file__).resolve().parents[1] / "runtime" / "tower.py").read_text()
     paths = set(re.findall(r'"(/(?:api|admin|tower|login|logout)[a-z0-9_/.-]*)"', source))
     paths |= {"/" + f.name for f in (Path(__file__).resolve().parents[1] / "runtime" / "tower_assets").glob("*.*")}
-    public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/theme.js", "/jarvis-mark.svg", "/team.html"}
+    public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/team.html"}
     checked = 0
     for path in sorted(paths - MEMBER_PATHS - public):
         status = _call(base, path, headers=member)[0]
@@ -1076,3 +1076,29 @@ def test_a_reader_that_stops_reading_cannot_hold_up_a_removal(hosted, streaming,
         removal.start()
         removal.join(8)
         assert not removal.is_alive() and invites.people()[0]["status"] == "removed"
+
+
+def test_the_newest_sign_in_replaces_the_one_before_it_in_that_browser(hosted):
+    """Both cookies together would leave it unclear who is asking, and whose memory they get."""
+    base, invites = hosted["base"], hosted["team"]["invites"]
+    invites.invite("sam-ledgerslab", "admin", "aj")
+    _, cookies, _ = _call_raw_callback(base, "code-sam")
+    assert any(c.startswith("ll_session=;") and "Max-Age=0" in c for c in cookies)     # Google or GitHub ends the password's
+    team = {"Cookie": next(c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c).split(";")[0]}
+    assert _call(base, "/api/team/me", headers=team)[0] == 200
+
+    def password(token):
+        conn = http.client.HTTPConnection("127.0.0.1", int(base.rpartition(":")[2]), timeout=10)
+        conn.request("POST", "/login", json.dumps({"token": token}),
+                     {"Host": HOST, **team, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})
+        answer = conn.getresponse()
+        conn.close()
+        return answer.status, answer.headers.get_all("Set-Cookie") or []
+    status, cookies = password(PASSWORD)
+    assert status == 200 and any(c.startswith("ll_session=") and "Max-Age=43200" in c for c in cookies)
+    assert any(c.startswith("ll_team=;") and "Max-Age=0" in c for c in cookies)
+    assert _call(base, "/api/team/me", headers=team)[0] == 401                         # and the session itself is over
+    # A wrong password changes nothing.
+    _, cookies, _ = _call_raw_callback(base, "code-sam")
+    team = {"Cookie": next(c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c).split(";")[0]}
+    assert password("wrong password!") == (401, []) and _call(base, "/api/team/me", headers=team)[0] == 200
