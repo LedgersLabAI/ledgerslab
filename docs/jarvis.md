@@ -167,9 +167,13 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
 `stage.css`): a ball of light that moves with the voice, with live panels floating
-round it. Two claps or a tap wake it. It greets you, says
+round it. It plays as you sign in, with its music. A browser may hold sound back until
+you touch the page: Chrome allows it after you press Sign in with a password, while Safari,
+Firefox and some returns from Google wait. The globe is then already turning, and a tap
+anywhere, a key or two claps starts the rest. It greets you, says
 what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
-multi-agent orchestration layer), reads a briefing and waits for a question.
+multi-agent orchestration layer), reads a briefing and waits for a question. Say or type
+“brief me” at any time to play the briefing again, panel by panel.
 
 - **The greeting** goes by the clock of the device you are on and by how much you have
   used Quadrahelm: good morning, afternoon or evening, an early start before 7:00, and
@@ -178,11 +182,12 @@ multi-agent orchestration layer), reads a briefing and waits for a question.
   ten-minute slots you clicked or typed in, keeps seven days of them, never sends them,
   and clears them when the intro is switched off. Another browser starts afresh, and the
   agents’ work never counts as yours. The name comes from `JARVIS_OPERATOR_NAME`.
-- **The figures** are the ones this page already holds: AI spending, QA results,
-  agents, open tasks, merges in seven days, and what needs you. A figure that wasn’t
+- **The briefing** goes: what is urgent, the agents, the open work, what was merged in
+  seven days, what is next, QA results and AI spending. Its figures are the ones this page
+  already holds. A figure that wasn’t
   read is called unknown. If QA’s results couldn’t all be read, QA is left out.
-- **Microphone:** the browser is asked only when you press “Let me hear your claps”.
-  If it is already allowed, claps work at once. Listening for claps happens in the
+- **Microphone:** the browser asks for it only after you have touched the page. If it is
+  already allowed, claps work at once, and you can talk over the intro from its first word. Listening for claps happens in the
   browser: no sound is kept or sent, and it stops when the intro wakes.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also

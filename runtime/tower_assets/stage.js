@@ -1,7 +1,8 @@
 "use strict";
 // The talking intro (AJ, 31 December 2026): a ball of light that moves with the voice, and the live
-// panels floating round it. Clap twice or tap, and Quadrahelm greets you, says what it is, reads the
-// briefing and then listens. jarvis.js hands over an adapter (panels, words, voice); nothing here
+// panels floating round it. It starts as you sign in (with a tap or two claps where the browser holds
+// sound back until then): Quadrahelm greets you, says what it is, reads the briefing and then listens.
+// "Brief me" plays the briefing part again at any time. jarvis.js hands over an adapter (panels, words, voice); nothing here
 // reads the network, stores anything or acts on work. A decision is confirmed in the usual panel.
 (() => {
   // Hears a double clap in a stream of microphone samples. Pure arithmetic: it keeps no audio.
@@ -65,20 +66,22 @@
     return fresh[Math.floor(now / 1000) % fresh.length];
   }
   const count = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
-  // The spoken briefing, in AJ's order: spending, QA and agents, then what was built. A figure that
-  // was not read is called unknown, never zero. `show` names the panels that come forward.
+  // The spoken briefing, in the order of AJ's film: what is urgent, then the agents, the work, what was
+  // done and what comes next, and after those QA and spending. A figure that was not read is called
+  // unknown, never zero. `show` names the panels that come forward.
   function brief(f) {
-    const out = [];
-    out.push({show: ["spend"], text: f.spent == null ? "AI spending this week is unknown: this host hasn't received the ledger."
+    const out = [], spend = [];
+    out.push({show: ["needs"], text: f.needs ? `First, what's urgent: ${count(f.needs, "thing needs", "things need")} you.` : "Nothing is urgent, and nothing is waiting on you."});
+    spend.push({show: ["spend"], text: f.spent == null ? "AI spending this week is unknown: this host hasn't received the ledger."
       : `AI spending this week is ${f.spent}${f.budget ? ` of ${f.budget}` : ", with no weekly budget set"}.`});
-    if (f.qa) out.push({show: ["qa"], text: f.qa.open === 0 ? "No pull request is open for QA."
+    if (f.qa) spend.unshift({show: ["qa"], text: f.qa.open === 0 ? "No pull request is open for QA."
       : `QA has passed ${f.qa.passed} of ${count(f.qa.open, "open pull request")}` + (f.qa.changes ? `, and asked for changes on ${f.qa.changes}.` : ".")});
     if (f.agents) out.push({show: f.agentPanels || [], text: (f.working ? `${f.working} of your ${count(f.agents, "agent")} ${f.working === 1 ? "is" : "are"} working.` : "Your agents are ready.")
       + (f.leader ? ` ${f.leader.name} leads the board, with ${f.leader.passed} passed.` : "")});
     out.push({show: ["next"], text: f.open === 0 ? "No task is open." : `${count(f.open, "task is", "tasks are")} open${f.blocked ? `, and ${f.blocked} ${f.blocked === 1 ? "is" : "are"} blocked` : ""}.`});
     out.push({show: ["activity"], text: f.merged ? `${count(f.merged, "pull request was", "pull requests were")} merged in the last seven days.` : "Nothing was merged in the last seven days."});
-    out.push({show: ["needs"], text: f.needs ? `${count(f.needs, "thing needs", "things need")} you. What shall we build today?` : "Nothing is waiting on you. What shall we build today?"});
-    return out;
+    if (f.next) out.push({show: ["next"], text: `Next up is ${f.next}.`});
+    return [...out, ...spend, {show: [], text: "What shall we build today?"}];
   }
 
   // ------------------------------------------------------------------ where the panels go
@@ -204,7 +207,7 @@
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function button(cls, text, fn) { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
 
-  // app: {greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise, ready() -> promise that the figures were read,
+  // app: {start: "intro" | "brief", sound() -> whether sound can play yet, greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise, ready() -> promise that the figures were read,
   //       unlock() -> starts sound inside a tap, voice() -> {who: "you"|"it"|null, bands: [low, mid, high]}, listen(), hear() -> opens the microphone for a live conversation, hearing(), quiet(keep the microphone), closed(),
   //       music("rise" | "open" | "end")}
   function open(app) {
@@ -217,7 +220,7 @@
     const title = el("div", "stage-title"); title.setAttribute("aria-hidden", "true");
     [...TITLE].forEach((ch, i) => { const s = el("span", "", ch); s.style.animationDelay = CUES[i] + "s"; title.append(s); });
     const who = el("div", "stage-who"), words = el("div", "stage-words"), cap = el("div", "stage-cap"); cap.append(who, words); cap.setAttribute("role", "status");
-    const wakeBtn = button("stage-wake", "Clap twice, or tap, to wake me", () => { app.unlock(); wake(); });
+    const wakeBtn = button("stage-wake", "Tap anywhere, or clap twice", () => { app.unlock(); wake(); });
     const micBtn = button("btn stage-mic", "Let me hear your claps", () => { app.unlock(); hearClaps(); });
     const talkBtn = button("primary stage-talk", "Talk to me", () => app.listen()); talkBtn.hidden = true;
     const skipBtn = button("btn stage-skip", "Skip", () => close());
@@ -265,6 +268,13 @@
       if (!S.gone) { await wait(250); cap.classList.remove("on"); }
       return false;
     }
+    // The briefing by itself, when you ask for it: no greeting, straight to the panels.
+    async function briefing() {
+      if (S.awake != null || S.gone) return;
+      S.awake = performance.now(); app.unlock(); app.music("rise"); foot.classList.add("away"); wakeBtn.disabled = true;
+      if (S.ears) S.ears();
+      return read();
+    }
     async function wake() {
       if (S.awake != null || S.gone) return;
       S.awake = performance.now(); burstAt = S.awake; app.unlock(); app.music("rise");   // claps wake it too, with no tap to start the sound
@@ -276,6 +286,9 @@
       root.classList.add("naming");
       if (await line(INTRO, () => title.classList.add("on"))) return hush(); if (S.gone) return;
       root.classList.remove("naming"); title.classList.remove("on");
+      return read();
+    }
+    async function read() {
       await Promise.race([app.ready(), wait(4000)]); if (S.gone) return;      // the figures, unless they are slow to arrive
       spread(); await wait(still ? 200 : 2200);
       for (const step of brief(app.figures())) {
@@ -316,6 +329,7 @@
           o.x = mix(o.x, p.spot.x, k); o.y = mix(o.y, p.spot.y + (still ? 0 : .012 * Math.sin(since * 1.3 + p.i)), k); o.z = mix(o.z, 0, k);
           scale = mix(scale, fit, k); o.yaw *= 1 - k; o.roll *= 1 - k; o.pitch *= 1 - k;
         }
+        if (S.ready && Math.abs(o.x) < 1) o.y = Math.max(o.y, -.78 + high * scale / unit / 2);     // clear of the talk button
         const talking = cap.classList.contains("on") && o.y < -.35 ? .15 : 1;
         p.box.style.opacity = String(o.alpha * mix(mix(1, .28, foc) * talking, 1, k));
         p.box.style.zIndex = String(k > .2 ? 40 : o.z < 0 ? 1 : 3 + Math.round(o.z * 10));
@@ -343,7 +357,12 @@
     }
     frame = requestAnimationFrame(draw);
 
-    function key(e) { if (e.target === root && (e.key === "Enter" || e.key === " ") && S.awake == null) { e.preventDefault(); app.unlock(); wake(); return; } if (e.key === "Escape") { e.stopPropagation(); close(); } }
+    // It begins by itself wherever the browser lets it be heard. Where sound has to wait for you to touch
+    // the page, the globe is already turning and the first tap, key or pair of claps starts the rest.
+    if (app.start === "brief") briefing();
+    else (async () => { app.unlock(); for (let i = 0; i < 12 && !S.gone && S.awake == null; i++) { if (app.sound && app.sound()) { wake(); return; } await wait(100); } })();
+    root.addEventListener("pointerup", (e) => { if (S.awake == null && !e.target.closest("button")) { app.unlock(); wake(); } });
+    function key(e) { if (S.awake == null && !e.target.closest("button") && !["Escape", "Tab", "Shift", "Control", "Alt", "Meta"].includes(e.key)) { e.preventDefault(); app.unlock(); wake(); return; } if (e.key === "Escape") { e.stopPropagation(); close(); } }
     root.addEventListener("keydown", key);
     root.addEventListener("click", (e) => { if (e.target.closest(".stage-panel a[href]")) close(); });   // a panel's link opens its page
     canvas.addEventListener("webglcontextlost", () => close());
@@ -357,6 +376,6 @@
     }
     return true;
   }
-  const api = {open, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live, greeting, rhythm, brief, ring, slots, ClapDetector};
+  const api = {open, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live, close: () => { if (live) live.close(true); }, greeting, rhythm, brief, ring, slots, ClapDetector};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmStage = api;
 })();

@@ -2490,7 +2490,7 @@
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
       prefsBox.append(pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
-        pref("intro", "Talking intro", "After you sign in, wake Quadrahelm with two claps or a tap: it greets you, reads the briefing aloud and then listens. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
+        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap anywhere or clap twice to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
         h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
         h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
@@ -2841,6 +2841,7 @@
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     if (pending && /^(yes|yeah|confirm|proceed|do it|go ahead|affirmative)\b/i.test(bare)) return confirmPending();
     if (pending && /^(no|cancel|stop|abort|never ?mind)\b/i.test(bare)) return cancelPending();
+    if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
     const turn = ++askTurn;
     const previous = lastActivity;
     lastActivity = null;
@@ -3098,7 +3099,7 @@
       if (live !== me) return;
       ears.getByteTimeDomainData(data);
       let sum = 0; for (const v of data) sum += (v - 128) * (v - 128);
-      const rms = Math.sqrt(sum / data.length), talking = speaking && !holding; level = Math.min(1, rms / 40);
+      const rms = Math.sqrt(sum / data.length), talking = (speaking && !holding) || !!(music && music.src);     // its own sound, voice or music, is on level = Math.min(1, rms / 40);
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); orbWake(); }
@@ -3267,6 +3268,7 @@
       agents: all.length, working: all.filter((a) => a.availability === "working").length, agentPanels: stageAgents().map((a) => "agent:" + a.peer),
       leader: top && top.completed ? {name: vendorOf(top) ? vendorName(vendorOf(top)) : top.label, passed: top.completed} : null,
       open: tasks().filter(isOpen).length, blocked: tasks().filter(TASK_FILTERS.blocked[1]).length, needs: tasks().filter(needsYou).length,
+      next: (tasks().filter((t) => isOpen(t) && !needsYou(t) && !TASK_FILTERS.blocked[1](t) && (t.phase || {}).state !== "working")[0] || {}).title || null,
       merged: prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400).length};
   }
   const stageAgents = () => agents().sort((x, y) => (y.availability === "working") - (x.availability === "working") || y.completed - x.completed).slice(0, 4);
@@ -3335,32 +3337,45 @@
       const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? m.build : 0; src.loopEnd = from ? m.clip.duration : m.build * 2 / 3;
       src.connect(m.gain); if (m.src) m.src.stop(); m.src = src; src.start(0, from);
     };
-    if (cue === "open") { if (music) { music.open = true; if (music.clip) play(music, music.build); } return; }
-    const m = music = {gain: audioCtx.createGain()};
-    m.gain.gain.value = .3; m.gain.connect(audioCtx.destination);
-    m.duck = setInterval(() => m.gain.gain.setTargetAtTime(speaking || listening() ? .07 : .3, audioCtx.currentTime, .15), 100);
+    if (cue === "rise" && music) { music.on = true; if (music.clip) play(music, music.open ? music.build : 0); return; }
+    if (cue === "open") { if (music) { music.open = true; if (music.on && music.clip) play(music, music.build); } return; }
+    const m = music = {gain: audioCtx.createGain(), on: cue === "rise"};
+    m.gain.gain.value = .42; m.gain.connect(audioCtx.destination);
+    m.duck = setInterval(() => m.gain.gain.setTargetAtTime(speaking || (live ? live.gate.speech : listening()) ? .11 : .42, audioCtx.currentTime, .15), 100);
     m.maker = new Worker("/stage-music.js");
     m.maker.onmessage = ({data}) => {
       if (m.over) return;
       m.clip = audioCtx.createBuffer(2, data.sides[0].length, data.rate); m.build = data.build;
       data.sides.forEach((x, i) => m.clip.copyToChannel(x, i));
-      play(m, m.open ? m.build : 0);
+      if (m.on) play(m, m.open ? m.build : 0);
     };
     m.maker.onerror = (e) => e.preventDefault();             // the intro works without it
     m.maker.postMessage("make");
   }
-  function openStage() {
+  // "Brief me", at any time: the same briefing as the intro's, panel by panel. Where the stage can't
+  // be drawn, or motion is switched off, the question goes to Quadrahelm as before.
+  const BRIEF = /^(?:(?:ok(?:ay)?|please|now|can you|could you|hey|so|quadrahelm)[ ,]+)*(?:(?:give|read|play|show|tell) (?:me )?)?(?:(?:the|a|my|today'?s) )?(?:(?:morning|daily|quick) )?brief(?:ing)?(?: me)?(?: (?:please|now|again|today))*[.!?]*$|^catch me up[.!?]*$/i;
+  function playBrief() {
+    if (reduced() || !(state && state.operator)) return false;
+    if (window.QuadrahelmStage && window.QuadrahelmStage.isOpen()) window.QuadrahelmStage.close();
+    return openStage("brief");
+  }
+  function openStage(start = "intro") {
     if (!window.QuadrahelmStage || !state) return false;
     const read = Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; }), loadControl()]);
     document.documentElement.dataset.theme = "dark";
-    const opened = window.QuadrahelmStage.open({greeting: stageGreeting, ready: () => read, still: reduced(), panels: stagePanels, figures: stageFigures,
+    const opened = window.QuadrahelmStage.open({start, greeting: stageGreeting, sound: () => !!audioCtx && audioCtx.state === "running", ready: () => read, still: reduced(), panels: stagePanels, figures: stageFigures,
       speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } remember("it", text); return speak(text, true, started); },
       unlock: () => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } },
       voice: stageVoice, listen: askByVoice, music: stageMusic,
-      hear: () => startLive(), hearing: () => !!live,
+      // Never a permission box out of nowhere: only once you have touched the page, or allowed it before.
+      hear: async () => {
+        const ok = (navigator.userActivation && navigator.userActivation.hasBeenActive) || (navigator.permissions && await navigator.permissions.query({name: "microphone"}).then((p) => p.state === "granted", () => false));
+        if (ok && window.QuadrahelmStage.isOpen()) startLive();
+      }, hearing: () => !!live,
       quiet: (keep) => { stopSpeaking(); if (listening() && !(keep && live)) stopListening(); },
       closed: () => { applyTheme(); showTour(false); }});
-    if (!opened) applyTheme();
+    if (!opened) applyTheme(); else stageMusic("make");
     return opened;
   }
   // Once for each sign-in session, for the administrator, unless Settings turns it off or the device asks for less motion.

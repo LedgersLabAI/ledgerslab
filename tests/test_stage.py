@@ -15,7 +15,7 @@ ASSETS = Path(__file__).resolve().parents[1] / "runtime" / "tower_assets"
 JS = (ASSETS / "stage.js").read_text(encoding="utf-8")
 APP = (ASSETS / "jarvis.js").read_text(encoding="utf-8")
 FACTS = {"spent": "$42", "budget": "$100", "qa": {"open": 3, "passed": 2, "changes": 1}, "agents": 4, "working": 1, "agentPanels": ["agent:a"],
-         "leader": {"name": "DeepSeek", "passed": 4}, "open": 20, "blocked": 3, "needs": 0, "merged": 8}
+         "leader": {"name": "DeepSeek", "passed": 4}, "open": 20, "blocked": 3, "needs": 0, "merged": 8, "next": "Wallet screening"}
 
 
 def node(code):
@@ -33,13 +33,17 @@ def brief(**changes):
 def test_the_briefing_reads_the_figures_in_the_agreed_order():
     said = brief()
     assert [s["text"] for s in said] == [
-        "AI spending this week is $42 of $100.",
-        "QA has passed 2 of 3 open pull requests, and asked for changes on 1.",
+        "Nothing is urgent, and nothing is waiting on you.",
         "1 of your 4 agents is working. DeepSeek leads the board, with 4 passed.",
         "20 tasks are open, and 3 are blocked.",
         "8 pull requests were merged in the last seven days.",
-        "Nothing is waiting on you. What shall we build today?"]
-    assert [s["show"] for s in said] == [["spend"], ["qa"], ["agent:a"], ["next"], ["activity"], ["needs"]]
+        "Next up is Wallet screening.",
+        "QA has passed 2 of 3 open pull requests, and asked for changes on 1.",
+        "AI spending this week is $42 of $100.",
+        "What shall we build today?"]
+    assert [s["show"] for s in said] == [["needs"], ["agent:a"], ["next"], ["activity"], ["next"], ["qa"], ["spend"], []]
+    assert brief(needs=3)[0]["text"] == "First, what's urgent: 3 things need you."
+    assert not any("Next up" in s["text"] for s in brief(next=None))
 
 
 GREET = """
@@ -83,9 +87,10 @@ def test_what_you_did_stays_in_the_browser():
 
 def test_a_figure_that_was_not_read_is_unknown_never_zero():
     said = brief(spent=None, budget=None, qa=None)
-    assert "unknown" in said[0]["text"] and "$" not in said[0]["text"] and "0" not in said[0]["text"]
+    spend = next(s["text"] for s in said if s["show"] == ["spend"])
+    assert "unknown" in spend and "$" not in spend and "0" not in spend
     assert not any("QA" in s["text"] for s in said)
-    assert brief(spent="$0.00", budget=None)[0]["text"] == "AI spending this week is $0.00, with no weekly budget set."
+    assert "AI spending this week is $0.00, with no weekly budget set." in [s["text"] for s in brief(spent="$0.00", budget=None)]
 
 
 def test_one_and_none_read_naturally():
@@ -142,7 +147,22 @@ def test_it_opens_once_a_session_for_the_administrator_and_can_be_switched_off()
 def test_claps_start_the_sound_and_the_briefing_waits_for_its_figures():
     wake = re.search(r"async function wake\(\) \{(.*?)\n    \}", JS, re.S).group(1)
     assert wake.index("app.unlock()") < wake.index('app.music("rise")')
-    assert wake.index("Promise.race([app.ready(), wait(4000)])") < wake.index("spread()") < wake.index("app.figures()")
+    read = re.search(r"async function read\(\) \{(.*?)\n    \}", JS, re.S).group(1)
+    assert "return read();" in wake
+    assert read.index("Promise.race([app.ready(), wait(4000)])") < read.index("spread()") < read.index("app.figures()")
+
+
+def test_it_starts_by_itself_only_when_it_can_be_heard():
+    assert "if (app.sound && app.sound()) { wake(); return; }" in JS and 'app.start === "brief") briefing()' in JS
+    assert 'sessionStorage.removeItem("jarvis.intro")' in (ASSETS / "login.js").read_text(encoding="utf-8")     # every sign-in
+    assert "intro: true, introMusic: true" in APP                                                               # on unless switched off
+
+
+def test_asking_for_a_brief_plays_it_and_other_requests_do_not():
+    pattern = re.search(r"const BRIEF = (/.*?/i);", APP).group(1)
+    said = {"Brief me.": True, "give me the brief": True, "OK, give me my morning briefing please": True, "Can you brief me again?": True, "catch me up": True,
+            "Quadrahelm, brief me": True, "write a brief for task 34": False, "brief the agents on 34": False, "what did the briefing say about spending?": False}
+    assert node(f"console.log(JSON.stringify({json.dumps(list(said))}.map((x) => {pattern}.test(x))))") == list(said.values())
 
 
 def test_every_letter_of_the_title_has_its_moment():
