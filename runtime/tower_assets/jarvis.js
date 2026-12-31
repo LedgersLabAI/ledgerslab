@@ -354,7 +354,6 @@
 
   // Fewer places in the menu: related pages share one place, with tabs.
   const TAB_GROUPS = [
-    [["needs-you", "Needs you"], ["merge", "Ready to merge"], ["newtask", "New task"], ["command", "Conversation"]],
     [["deploy", "Live map"], ["map", "Agent map"]],
     [["tasks", "Tasks"], ["prs", "Pull requests"], ["qa", "QA reviews"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
     [["projects", "Projects"], ["missions", "Missions"]],
@@ -367,8 +366,10 @@
     performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
   const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
     performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
-  const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
+  // The order the arrows and a swipe go through them, as AJ approved it.
+  const ORDER = ["needs-you", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
   let current = null;
+  let asleep = false;      // after Bye: silent, the microphone closed, until you press Talk, type or touch the globe
   function mount(focus) {
     const r = route();
     const page = PAGES[r.name] || PAGES.notfound;
@@ -627,6 +628,7 @@
     if (!stateError && nothingRead()) Home.health("bad", "GitHub can’t be read");
     else if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
     else if (stopped) Home.health("bad", list.find((m) => m.loud === 3).big === "Stopped" ? "All agents are stopped" : "AI requests are off");
+    else if (asleep) Home.health("", "Off. Your agents carry on");
     else if (unreadProjects().length) Home.health("warn", `${unreadProjects()[0].name} can’t be read`);
     else Home.health(n ? "warn" : "ok", n ? plural(n, "thing") + (n === 1 ? " needs you" : " need you") : "All is well");
   }
@@ -647,7 +649,7 @@
     return {};
   }};
   // ---- What I did: this visit's changes, newest first, each with its undo; then what the agents did
-  PAGES.log = {title: "Everything I did", sub: "Everything I changed for you since you opened this page, then what the agents did", mount(root) {
+  PAGES.log = {title: "Everything I did", sub: "Newest first. Say “undo that” to reverse the last step.", mount(root) {
     const mine = h("div"), theirs = h("div");
     root.append(panel("Since you opened this page", {}, mine), panel("What the agents did", {more: ["History and replay", link("replay")]}, theirs));
     return {update() {
@@ -683,7 +685,7 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
-  PAGES.merge = {title: "Ready to merge", sub: "Checked by QA. A merge can only be reversed with a new change, so it is always your decision.", mount(root) {
+  PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
     function draw() {
@@ -707,7 +709,7 @@
     const led = control && control.ledger && control.ledger.status === "connected" ? control.ledger.tasks : null, n = led ? led.completed_or_merge_ready : 0;
     return {minutes: took.length >= 5 ? middle(took) : null, usd: n >= 5 ? led.cost_per_completed_task_usd : null};
   }
-  PAGES.newtask = {title: "New task", sub: "Ledger’s Lab. Nothing starts until you say yes.", mount(root) {
+  PAGES.newtask = {title: "New task", sub: "Ledger’s Lab", mount(root) {
     const what = h("textarea", {id: "task-what", maxlength: "600", rows: "3", placeholder: "Make the sign-in page load faster"}), cap = h("input", {id: "task-cap", type: "number", min: "1", max: "1000", step: "1", inputmode: "decimal", placeholder: "none"});
     const note = h("p", {class: "muted", role: "status"}), cost = h("b", {class: "mono"}), time = h("b", {class: "mono"}), why = h("p", {class: "muted"});
     const step = (a, b, c, on) => h("div", {class: on ? "on" : ""}, h("span", {text: a}), h("b", {text: b}), h("small", {text: c}));
@@ -795,7 +797,7 @@
   const FIT = (v) => { const a = agents().filter((x) => vendorOf(x) === v); const p = a.reduce((s, x) => s + (x.completed || 0), 0), r = a.reduce((s, x) => s + (x.rejected || 0), 0); return p + r >= 5 ? Math.round(100 * p / (p + r)) : null; };
   function builtBy(t) { const b = (t.journal || []).find((r) => r.stage === "ready" && r.action === "start"); return b ? vendorOf({peer: b.peer}) : null; }
   PAGES.deploy = {
-    title: "Deploy", sub: "Your agents and their work, live. Drag or tap an agent onto a task or pull request to send it there.",
+    title: "Deploy",
     mount(root) {
       const box = h("div", {class: "lmap", "aria-label": "Live map of agents and work"});
       const nodes = h("div"), ags = h("div"), beam = h("div", {class: "lbeam", hidden: true}), bar = h("div", {class: "lbar", role: "region", "aria-label": "Quadrahelm suggests"});
@@ -956,7 +958,7 @@
 
   // ---- Needs you
   PAGES["needs-you"] = {
-    title: "Needs you", sub: "Decisions wait for you; nothing moves until you choose. Alerts are for your information.",
+    title: "Needs you", sub: "Nothing moves until you decide",
     mount(root, r) {
       const tab = r.q.get("tab") || "decisions";
       const head = h("div", {class: "toolbar"}), body = h("div", {class: "stack"});
@@ -1048,7 +1050,7 @@
 
   // ---- Agents
   PAGES.agents = {
-    title: (r) => r.parts[1] ? "Agent" : "Agents", nav: "agents", subFor: (r) => r.parts[1] ? "Its current work, model, results and controls" : null, sub: "AI peers from different companies. Pick one and deploy it, or let Quadrahelm choose.",
+    title: (r) => r.parts[1] ? "Agent" : "Agents", nav: "agents",
     mount(root, r) { return r.parts[1] ? agentDetail(root, r.parts[1]) : agentList(root, r); },
   };
   function agentList(root, r) {
@@ -1164,7 +1166,7 @@
 
   // ---- Tasks
   PAGES.tasks = {
-    title: (r) => r.parts[1] ? "Task" : "Work", nav: "tasks", sub: "Every task, pull request and run, with where it stands",
+    title: (r) => r.parts[1] ? "Task" : "Work", nav: "tasks",
     mount(root, r) { return r.parts[1] ? taskDetail(root, Number(r.parts[1]), r.q.get("p")) : taskList(root, r); },
   };
   function taskList(root, r) {
@@ -1270,7 +1272,7 @@
 
   // ---- Pull requests
   PAGES.prs = {
-    title: "Pull requests", nav: "tasks", sub: "Pull requests linked to tasks",
+    title: "Pull requests", nav: "tasks",
     mount(root, r) {
       let q = (r.q.get("q") || "").toLowerCase(), gone = false;
       const body = h("div", {class: "stack"});
@@ -1303,7 +1305,7 @@
     waiting: ["No verdict on this version", (p) => !["changes", "passed", "advisory"].includes(p.state)],
   };
   PAGES.qa = {
-    title: "QA reviews", nav: "tasks", sub: "What independent QA found on each open pull request",
+    title: "QA reviews", nav: "tasks",
     mount(root, r) {
       const f = QA_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase(), data = null, gone = false;
@@ -1357,7 +1359,7 @@
 
   // ---- Runs
   PAGES.runs = {
-    title: "Runs", nav: "tasks", sub: "GitHub Actions jobs for the autonomous workforce",
+    title: "Runs", nav: "tasks",
     mount(root, r) {
       const f = RUN_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1399,7 +1401,7 @@
 
   // ---- Learning: is the workforce getting better?
   PAGES.learning = {
-    title: "Learning", sub: "Whether the agents are improving: build results, failures and lessons, week by week",
+    title: "Learning",
     mount(root) {
       const charts = h("div"), fails = h("div"), effect = h("div"), lessons = h("div", {}, stateBox("Loading lessons…")), note = h("p", {class: "muted"});
       // As drawn: the lessons first; the trends that were here stay below.
@@ -1457,7 +1459,7 @@
 
   // ---- Journal
   PAGES.journal = {
-    title: "Journal", nav: "tasks", sub: "Signed stage records written by the runtime",
+    title: "Journal", nav: "tasks",
     mount(root, r) {
       const f = JOURNAL_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1518,7 +1520,7 @@
   }
 
   PAGES.ledger = {
-    title: "Spend", sub: "What the agents cost, by project and by model",
+    title: "Spend",
     mount(root) {
       const body = h("div", {class: "stack"}, stateBox("Loading the ledger…"));
       root.append(body);
@@ -1566,7 +1568,7 @@
 
   // ---- Controls
   PAGES.controls = {
-    title: "Safety", nav: "settings", sub: "Kill switches, pauses and the audit trail",
+    title: "Safety", nav: "settings",
     mount(root) {
       const body = h("div", {class: "stack"}, stateBox("Loading controls…"));
       root.append(body);
@@ -1599,7 +1601,7 @@
   // ---- Guide: how to run Quadrahelm, written for the person at the dashboard.
   // Agents keep it in step with docs/writing-agent-tasks.md and docs/troubleshooting.md.
   PAGES.guide = {
-    title: "Guide", nav: "guide", sub: "How to give the agents work, what runs on its own, and what each pause means",
+    title: "Guide", nav: "guide",
     mount(root) {
       // Governing docs live in Ledger's Lab, not whichever connected project is listed first.
       const repo = "LedgersLabAI/ledgerslab";
@@ -1634,7 +1636,7 @@
 
   // ---- Missions
   PAGES.missions = {
-    title: "Missions", nav: "projects", sub: "Plan work on connected repositories",
+    title: "Missions", nav: "projects",
     mount(root) {
       const app = h("p", {class: "muted"}), tenants = h("ul", {class: "items"}), list = h("ul", {class: "items"}), detail = h("section", {class: "glass panel", hidden: true});
       const install = h("a", {class: "primary", target: "_blank", rel: "noopener", hidden: true, text: "Connect a repository on GitHub ↗"});
@@ -1796,7 +1798,7 @@
   const moneyCap = (v) => v == null ? "no cap known" : "≤ $" + Number(v).toFixed(2);
 
   PAGES["connect-github"] = {
-    title: "Connect GitHub", nav: "projects", sub: "Pick the repositories the agents may work on",
+    title: "Connect GitHub", nav: "projects",
     mount(root) {
       const say = h("p", {class: "muted", role: "status"});
       const steps = h("div", {class: "cg-steps"}), lists = h("div", {class: "cg-lists"});
@@ -1894,7 +1896,7 @@
   };
 
   PAGES.projects = {
-    title: "Projects", sub: "Your connected repositories and their missions",
+    title: "Projects",
     mount(root, r) {
       // As drawn (Connected board): a banner, the connected repositories, and
       // what Quadrahelm suggests starting with. Each repository's full settings
@@ -2114,7 +2116,7 @@
   // ---- Map
   let agentFilter = null, showDone = false;
   PAGES.map = {
-    title: "Agent map", nav: "deploy", sub: "The dependency graph of agents, tasks and pull requests",
+    title: "Agent map", nav: "deploy",
     mount(root, r) {
       agentFilter = r.q.get("agent") ? "agent:" + r.q.get("agent") : null;
       const chips = h("div", {class: "chips"});
@@ -2354,7 +2356,7 @@
   }
 
   PAGES.replay = {
-    title: "History", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : "Time Machine · Historical replay",
+    title: "History", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : null,
     mount(root, r) {
       if (r.q.get("live") === "1") return watchLive(root, r);
       const range = h("select", {"aria-label": "Window"}, [["6", "last 6 hours"], ["24", "last 24 hours"], ["72", "last 3 days"], ["168", "last 7 days"]].map(([v, t]) => h("option", {value: v, text: t})));
@@ -2574,7 +2576,7 @@
 
   // ---- Performance
   PAGES.performance = {
-    title: "Performance", nav: "ledger", sub: "Measured from observed journal outcomes",
+    title: "Performance", nav: "ledger",
     mount(root) {
       const box = h("div", {class: "card-grid"});
       root.append(h("p", {class: "lede", text: "Unknown values stay unknown. Single-agent baselines are not yet measured, so no comparison is claimed."}), box);
@@ -2607,7 +2609,7 @@
 
   // ---- Collective memory
   PAGES.memory = {
-    title: "Collective memory", nav: "learning", sub: "Lessons validated against real outcomes",
+    title: "Collective memory", nav: "learning",
     mount(root, r) {
       const f = ["all", "validated", "unverified"].includes(r.q.get("f")) ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase();
@@ -2643,7 +2645,7 @@
 
   // ---- Settings
   PAGES.settings = {
-    title: "Settings", sub: "Your preferences and where Quadrahelm gets its data",
+    title: "Settings",
     mount(root) {
       // As drawn: Voice and Appearance on the left, Data sources on the
       // right; capabilities and the session controls kept below them.
@@ -2652,11 +2654,15 @@
       root.append(panel("You and me", {note: "kept with your sign-in"}, youBox), h("div", {class: "grid-2 settings-grid"},
         h("div", {class: "stack"}, panel("Voice", {note: "kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
         h("div", {class: "stack"}, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
+      const tabs = root.querySelector(".tabs-row"); if (tabs) root.children[1].after(tabs);      // as drawn: you first, then the tabs
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
-      const whoBox = h("label", {class: "pref wide", for: "company", hidden: ""}, h("span", {}, h("b", {text: "Who answers"}), h("br"), h("span", {class: "muted", text: "Or say “switch to Claude” or “go back to automatic”. On automatic, the LLM Layer picks for each question, and each answer shows who gave it and why."})),
-          h("select", {id: "company", on: {change: (e) => { const wrong = change({do: "company", to: e.target.value || "auto"}); saved.textContent = wrong || "Saved."; }}},
+      const whoBox = h("div", {class: "mrow", hidden: ""}, h("span", {}, h("b", {text: "Who answers: " + (maker() ? maker().name : "automatic, I choose")}), h("small", {text: "Or say “switch to Claude” or “go back to automatic”. On automatic, the LLM Layer picks for each question, and each answer shows who gave it and why."})),
+        h("button", {type: "button", class: "btn", text: "Change", on: {click: () => { choosing = !choosing; companies.hidden = !choosing; }}}));
+      let choosing = false;
+      const companies = h("label", {class: "pref wide", for: "company", hidden: ""}, h("span", {}, h("b", {text: "Who should answer?"})),
+          h("select", {id: "company", on: {change: (e) => { const wrong = change({do: "company", to: e.target.value || "auto"}); saved.textContent = wrong || "Saved."; whoBox.querySelector("b").textContent = "Who answers: " + (maker() ? maker().name : "automatic, I choose"); }}},
             [["", "Automatic"], ...Talk.makers.map((m) => [m.id, m.name])].map(([v, l]) => h("option", {value: v, selected: v === (prefs.company || "") ? "" : null, text: l}))));
       const nameBox = h("input", {type: "text", id: "call-me", maxlength: "30", autocomplete: "off", value: myName(), "aria-describedby": "call-me-help", on: {change: (e) => {
         const name = Talk.nameIn(e.target.value); if (e.target.value.trim() && !name) { saved.textContent = "That doesn't look like a name. Letters only, up to three words."; return; }
@@ -2674,11 +2680,11 @@
       naming.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
         h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox));
       youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
-        h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox);
+        h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox, companies);
       prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
-        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap anywhere or clap twice to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
+        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap once to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
         h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
         h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
@@ -2694,7 +2700,7 @@
           const s = state.sources, row = (name, level, status, help) => h("li", {}, h("div", {}, h("b", {text: name}), h("small", {class: "muted", text: help})), h("span", {class: "pill " + (level === "ok" ? "good" : level), text: status}));
           const actions = Object.values(s.actions || {}), why = s.why || {};
           sources.replaceChildren(
-            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, `Issues and pull requests, read ${ago(g.fetched_at)} via ${s.github_access}.`)),
+            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, `Issues and pull requests, ${g.fetched_at ? "read " + ago(g.fetched_at) : "not read yet"} via ${s.github_access}.`)),
             row("Journal", s.journal.startsWith("signature") ? "ok" : "warn", s.journal.startsWith("signature") ? "verified" : "unverified", why.journal || s.journal),
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
@@ -2844,7 +2850,8 @@
     box.replaceChildren(...linkify(words)); box.className = [words.length > 150 && "long", it && it.busy && "busy", it && it.err && "err"].filter(Boolean).join(" ");
     const by = it && it.by && it !== said ? h("small", {id: "by", text: it.by}) : null; if ($("by")) $("by").remove(); if (by) box.after(by);
     const asks = it && it.proposal && pending === it.proposal ? it.proposal : null;
-    $("acts").replaceChildren(...(asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
+    const next = it && it.next;
+    $("acts").replaceChildren(...(next ? [h("button", {type: "button", class: "go", text: "Yes", on: {click: () => ask("Yes")}}), h("button", {type: "button", text: "Not now", on: {click: () => ask("Not now")}})] : asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
   }
   function say(who, text, extra = {}) {
     const m = {who, text, at: Date.now(), ...extra};
@@ -3098,7 +3105,7 @@
   let voiceTurn = false;  // was the latest request spoken (microphone or wake word)?
   async function ask(text, opts = {}) {
     text = (text || "").trim();
-    voiceTurn = !!opts.voice;
+    voiceTurn = !!opts.voice; wakeUp();
     if (touring && /^(?:ok(?:ay)?[,.]? )?(?:next|carry on|continue|go on|yes|ok(?:ay)?)[.!]?$/i.test(text)) return touring.next();
     if (touring && /^(?:skip|finish|end|stop|close)(?: the tour| it)?[.!]?$/i.test(text)) return touring.done();
     if (!text && attached) text = "Summarise this file.";
@@ -3107,6 +3114,10 @@
     say("you", text);
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
+    // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
+    const asked = messages[messages.length - 2], next = asked && asked.next;
+    if (next && !pending && (Talk.agrees(bare) || /^(?:sure|ok(?:ay)?|please|let'?s)\b/i.test(bare))) { go(next); return say("jarvis", "Here it is."); }
+    if (next && !pending && (Talk.refuses(bare) || /^not (?:now|yet)\b/i.test(bare))) return say("jarvis", "OK. I'm here when you need me.");
     if (pending && Talk.agrees(bare)) return confirmPending();
     if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
@@ -3476,6 +3487,7 @@
   // One tap starts a live conversation, or asks one question where that isn't possible.
   // Tapping while Quadrahelm talks interrupts it; tapping while it only listens ends it.
   function askByVoice() {
+    wakeUp();
     try { ensureAudio(); } catch (_) { /* no Web Audio: level meter off */ }
     if (live) {
       if (live.quiet) { live.quiet = false; live.heardAt = Date.now(); listenState(true); liveSay("I'm here. What do you need?"); }
@@ -3514,14 +3526,18 @@
   }
 
   // ------------------------------------------------------------------ the buttons under the globe
+  function wakeUp() { if (asleep) { asleep = false; talkState(); renderChrome(); } }
   function talkState() {
     const on = listening() || !!(live && !live.quiet);
     $("mic").setAttribute("aria-pressed", String(on)); $("mic").textContent = on ? "Listening" : "Talk";
-    $("off").hidden = !(live || conversation);
-    const quiet = !!(live && live.quiet); $("space").classList.toggle("resting", quiet); if (window.QBall) window.QBall.rest = quiet;
+    const quiet = asleep || !!(live && live.quiet); $("off").hidden = quiet;
+    $("space").classList.toggle("resting", quiet); if (window.QBall) window.QBall.rest = quiet;
   }
   $("ballbtn").addEventListener("click", askByVoice);
-  $("off").addEventListener("click", () => { stopSpeaking(); if (live) endLive(); else endConversation(); speak("Bye.", true); });
+  $("off").addEventListener("click", () => {
+    stopSpeaking(); if (live) endLive(); else if (conversation) endConversation(); if (Home.open) go(link("dashboard"));
+    speak("Bye.", true); say("jarvis", "Tap to wake me"); asleep = true; talkState(); renderChrome();
+  });
   // Who answers: the company you chose, or automatic. The choices come up under the globe.
   function renderModel() {
     const pill = $("model"), m = maker(); pill.hidden = !chosenModels(); if (pill.hidden) return;
@@ -3657,6 +3673,12 @@
   // Which small panel round the globe each of the intro's panels settles into.
   const STAGE_HOME = {spend: "ledger", activity: "replay", next: "tasks", needs: "needs-you", blocked: "tasks", running: "tasks", qa: "qa"};
   let stageLine = "";
+  // What "yes" opens after the briefing's last question: the first thing it was about, in the same order as brief() asks.
+  function stageNext() {
+    if (!/\?$/.test(stageLine)) return null;
+    const f = stageFigures(), first = f.needs ? tasks().find(needsYou) : f.blocked ? tasks().find(TASK_FILTERS.blocked[1]) : f.next ? tasks().find((t) => t.title === f.next) : null;
+    return first ? taskHref(first) : null;
+  }
   function openStage(start = "intro") {
     stageLine = "";
     if (!window.QuadrahelmStage || !state) return false;
@@ -3681,13 +3703,13 @@
         applyTheme();
       },
       panelSpot: (id) => Home.spot(STAGE_HOME[id] || (id.startsWith("agent:") ? "agents" : "")),
-      closed: () => { applyTheme(); if (stageLine) say("jarvis", stageLine); showTour(false); }});
+      closed: () => { applyTheme(); if (stageLine) say("jarvis", stageLine, {next: stageNext()}); showTour(false); }});
     if (!opened) applyTheme(); else stageMusic("make");
     return opened;
   }
-  // Once for each sign-in session, for the administrator, unless Settings turns it off or the device asks for less motion.
+  // Once for each sign-in in this browser (another tab does not play it again), for the administrator, unless Settings turns it off or the device asks for less motion.
   function introDue() {
-    try { return !!(state && state.operator && prefs.intro && !reduced() && !sessionStorage.getItem("jarvis.intro")); } catch (_) { return false; }
+    try { return !!(state && state.operator && prefs.intro && !reduced() && !localStorage.getItem("jarvis.intro")); } catch (_) { return false; }
   }
 
   // ------------------------------------------------------------------ map controls
@@ -3733,13 +3755,16 @@
   if (window.QBall) window.QBall.voice = stageVoice;
   applyLook(); talkState(); mount();
   setInterval(renderChrome, 10000);
+  // While the intro is on its way, the page behind it stays dark instead of showing for a moment first.
+  const arrived = () => document.body.classList.remove("arriving");
+  try { if (prefs.intro && !reduced() && !route().parts[1] && !localStorage.getItem("jarvis.intro")) { document.body.classList.add("arriving"); setTimeout(arrived, 8000); } } catch (_) { /* private mode */ }
   (async () => {
     const mine = loadMine();
     await refresh();
     await loadEvents();
     await Promise.race([mine, new Promise((r) => setTimeout(r, 2500))]);   // so the greeting has your name on a new device
-    const intro = introDue() && !route().parts[1] && openStage();
-    if (intro) { try { sessionStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
+    const intro = introDue() && !route().parts[1] && openStage(); arrived();
+    if (intro) { try { localStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
     // A screen opened by its own address was drawn before anything had been read: draw it again, unless you are already writing in it.
     if (current && ![...$("view").querySelectorAll("input:not([type=range]), textarea")].some((x) => x === document.activeElement && x.value)) mount();
     else if (current && current.update) current.update();
@@ -3749,6 +3774,7 @@
     const w = state ? agents().filter((a) => a.availability === "working").length : 0;
     if (!intro) say("jarvis", state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
+    if (intro) localStorage.setItem("jarvis.briefedOn", today);        // the intro reads the briefing, so today's is done
     if (prefs.dailyBrief && !intro && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }
   })();
 })();

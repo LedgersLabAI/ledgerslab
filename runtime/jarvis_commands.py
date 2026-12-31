@@ -424,6 +424,13 @@ def needing_you(state) -> list:
             if (t.get("attention") or {}).get("level") != "info"]
 
 
+def stuck_tasks(state) -> list:
+    """The open tasks that are blocked, rejected, stalled or failed: the same
+    rule as the Blocked count on the screens."""
+    return [t for t in state["tasks"] if t["status"] not in ("merged", "closed")
+            and (t["status"] == "blocked" or t["phase"]["state"] in ("rejected", "stalled", "failed"))]
+
+
 class EmptyAnswer(Exception):
     """The model was reached and returned nothing usable."""
 
@@ -1065,7 +1072,17 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         if sig and sig[0]["task"]:
             ui("select", id=sig[0]["task"])
         return out
-    if re.search(r"\b(attention|needs me|need me|waiting on me|blocked|stuck|problems?)\b", low):
+    if re.search(r"\b(blocked|stuck)\b", low):
+        project = _project(text, context, state)
+        stuck = [t for t in stuck_tasks(state) if not project or t["project"] == project]
+        out["reply"] = (UNREAD if never_read(state) else "Nothing is blocked." if not stuck else
+                        ("1 task is blocked: " if len(stuck) == 1 else f"{len(stuck)} tasks are blocked: ")
+                        + "; ".join(f"#{t['number']}, {t['title']}" for t in stuck[:4])
+                        + (f"; and {len(stuck) - 4} more" if len(stuck) > 4 else "") + ".")
+        if stuck:
+            ui("select", id=stuck[0]["id"])
+        return out
+    if re.search(r"\b(attention|needs me|need me|waiting on me|problems?)\b", low):
         att = needing_you(state)
         out["reply"] = (UNREAD if never_read(state) else "Nothing needs you right now." if not att else
                         "Needing attention: " + "; ".join(f"#{t['number']}: {t['attention']['reason']}" for t in att[:5]) + ".")

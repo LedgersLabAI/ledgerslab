@@ -1,43 +1,10 @@
 "use strict";
 // The talking intro (AJ, 31 December 2026): a ball of light that moves with the voice, and the live
-// panels floating round it. It starts as you sign in (with a tap or two claps where the browser holds
+// panels floating round it. It starts as you sign in (with a tap where the browser holds
 // sound back until then): Quadrahelm greets you, says what it is, reads the briefing and then listens.
 // "Brief me" plays the briefing part again at any time. jarvis.js hands over an adapter (panels, words, voice); nothing here
 // reads the network, stores anything or acts on work. A decision is confirmed in the usual panel.
 (() => {
-  // Hears a double clap in a stream of microphone samples. Pure arithmetic: it keeps no audio.
-  // A clap is a sudden, bright burst that is gone within a tenth of a second. Speech and music
-  // start more gently, sound darker, or carry on for longer, so they fail one of the three checks.
-  class ClapDetector {
-    constructor(rate, onDouble) {
-      this.rate = rate; this.onDouble = onDouble; this.t = 0; this.floor = .004;
-      this.before = [0, 0, 0]; this.burst = null; this.last = -9; this.quietUntil = 0;
-    }
-    push(samples) {
-      const n = samples.length, hop = n / this.rate; let sum = 0, diff = 0;
-      for (let i = 0; i < n; i++) { sum += samples[i] ** 2; if (i) diff += (samples[i] - samples[i - 1]) ** 2; }
-      const loud = Math.sqrt(sum / n), bright = Math.sqrt(diff / n) / (loud || 1) * this.rate / 48000;
-      this.t += hop;
-      const b = this.burst;
-      if (b) {
-        b.peak = Math.max(b.peak, loud); b.bright = Math.max(b.bright, loud > b.peak * .6 ? bright : 0);
-        if (this.t - b.at >= .1) {                     // a tenth of a second later: has it gone?
-          if (loud < b.peak * .3 && b.bright > .15) this.clap(b.at);
-          else this.quietUntil = this.t + .15;          // it carried on, so it was a voice or music
-          this.burst = null;
-        }
-      } else if (this.t > this.quietUntil && loud > Math.max(.03, this.floor * 5) && loud > 3 * Math.max(...this.before)) {
-        this.burst = { at: this.t, peak: loud, bright };
-      }
-      if (!this.burst) this.floor += (Math.min(loud, .05) - this.floor) * Math.min(1, hop * 2);
-      this.before = [this.before[1], this.before[2], loud];
-      return loud;
-    }
-    clap(at) {
-      const gap = at - this.last; this.last = at;
-      if (gap > .15 && gap < .9) { this.last = -9; this.onDouble(); }
-    }
-  }
   // ------------------------------------------------------------------ words
   const TITLE = "RSL-EAMAOL";
   const INTRO = "Welcome to Quadrahelm. Recursive self-learning, elastic, autonomous, multi-agent orchestration layer.";
@@ -149,37 +116,19 @@
     const title = el("div", "stage-title"); title.setAttribute("aria-hidden", "true");
     [...TITLE].forEach((ch, i) => { const s = el("span", "", ch); s.style.animationDelay = CUES[i] + "s"; title.append(s); });
     const who = el("div", "stage-who"), words = el("div", "stage-words"), cap = el("div", "stage-cap"); cap.append(who, words); cap.setAttribute("role", "status");
-    const wakeBtn = button("stage-wake", "Tap anywhere, or clap twice", () => { app.unlock(); wake(); });
-    const micBtn = button("btn stage-mic", "Let me hear your claps", () => { app.unlock(); hearClaps(); });
+    const wakeBtn = button("stage-wake", "Tap anywhere to begin", () => { app.unlock(); wake(); });
     const talkBtn = button("primary stage-talk", "Talk to me", () => app.listen()); talkBtn.hidden = true;
     const skipBtn = button("btn stage-skip", "Skip", () => settle());
-    const foot = el("div", "stage-foot"); foot.append(wakeBtn, micBtn, talkBtn);
+    const foot = el("div", "stage-foot"); foot.append(wakeBtn, talkBtn);
     root.append(canvas, title, cap, foot, skipBtn);
     const beside = [...document.body.children].filter((x) => !x.inert); beside.forEach((x) => { x.inert = true; });
     const before = document.activeElement;
     root.tabIndex = -1; document.body.append(root); root.focus({preventScroll: true});
 
-    const S = live = {gone: false, awake: null, opened: null, front: [], panels: [], ears: null, left: null, close, settle, heard};
+    const S = live = {gone: false, awake: null, opened: null, front: [], panels: [], left: null, close, settle, heard};
     const still = !!app.still, began = performance.now(), pace = PACE[mood(app.figures())];
     const v = [0, 0, 0]; let you = 0, foc = 0, lift = 0, burstAt = null, kick = 0, frame = 0, last = began, gap = 0;
     const toward = (rate) => still ? 1 : 1 - Math.exp(-gap * rate);      // the same speed on a slow screen as on a fast one
-
-    async function hearClaps() {
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false}}); }
-      catch (_) { if (!S.gone) { micBtn.textContent = "The microphone isn't available. Tap to wake me."; micBtn.disabled = true; } return; }
-      if (S.gone || S.awake != null) { stream.getTracks().forEach((t) => t.stop()); return; }
-      const ctx = new (window.AudioContext || window.webkitAudioContext)(), node = ctx.createScriptProcessor(512, 1, 1);
-      const claps = new ClapDetector(ctx.sampleRate, () => wake());
-      node.onaudioprocess = (e) => { claps.push(e.inputBuffer.getChannelData(0)); };
-      ctx.createMediaStreamSource(stream).connect(node); node.connect(ctx.destination);   // it outputs silence; some browsers only run it when connected
-      if (ctx.state === "suspended") ctx.resume().catch(() => {});
-      S.ears = () => { S.ears = null; node.onaudioprocess = null; stream.getTracks().forEach((t) => t.stop()); ctx.close().catch(() => {}); };
-      micBtn.hidden = true;
-    }
-    // Ask the browser for the microphone only on a click; one already allowed is used straight away.
-    if (navigator.permissions && navigator.permissions.query) navigator.permissions.query({name: "microphone"}).then((p) => { if (p.state === "granted" && !S.gone && S.awake == null) hearClaps(); }).catch(() => {});
-    if (!navigator.mediaDevices) micBtn.hidden = true;
 
     function caption(text, from) {
       if (from === "you") who.textContent = "You"; else { const w = el("span", "qh-word", "Quadrahelm"); w.append(el("i", "qh-dot")); who.replaceChildren(w); } cap.classList.toggle("you", from === "you");
@@ -201,13 +150,11 @@
     async function briefing() {
       if (S.awake != null || S.gone) return;
       S.awake = performance.now(); app.unlock(); app.music("rise"); foot.classList.add("away"); wakeBtn.disabled = true;
-      if (S.ears) S.ears();
       return read();
     }
     async function wake() {
       if (S.awake != null || S.gone) return;
-      S.awake = performance.now(); burstAt = S.awake; app.unlock(); app.music("rise");   // claps wake it too, with no tap to start the sound
-      if (S.ears) S.ears();
+      S.awake = performance.now(); burstAt = S.awake; app.unlock(); app.music("rise");
       if (app.hear) app.hear();                   // so you can talk over it from the first word
       foot.classList.add("away"); wakeBtn.disabled = true;
       await wait(still ? 0 : 1500); if (S.gone) return;
@@ -241,7 +188,7 @@
         return {id: p.id, box, i, w: 0};
       });
     }
-    function ready() { S.ready = true; app.music("end"); root.classList.add("ready"); foot.classList.remove("away"); wakeBtn.hidden = true; micBtn.hidden = true; talkBtn.hidden = false; if (app.hearing && app.hearing()) talkBtn.textContent = "Listening. Tap to stop"; skipBtn.textContent = "Open Quadrahelm"; talkBtn.focus({preventScroll: true}); }
+    function ready() { S.ready = true; app.music("end"); root.classList.add("ready"); foot.classList.remove("away"); wakeBtn.hidden = true; talkBtn.hidden = false; if (app.hearing && app.hearing()) talkBtn.textContent = "Listening. Tap to stop"; skipBtn.textContent = "Open Quadrahelm"; talkBtn.focus({preventScroll: true}); }
     // What was just said in the conversation, by either side, while the stage is open and ready.
     function heard(m) {
       if (!S.ready || S.left != null || !m || m.busy) return;
@@ -263,7 +210,7 @@
           scale = mix(scale, fit, k); o.yaw *= 1 - k; o.roll *= 1 - k; o.pitch *= 1 - k;
         }
         if (S.ready && Math.abs(o.x) < 1) o.y = Math.max(o.y, -.78 + high * scale / unit / 2);     // clear of the talk button
-        const talking = cap.classList.contains("on") && o.y < -.35 ? .15 : 1;
+        const talking = cap.classList.contains("on") && (o.y < -.35 || o.y - high * scale / unit / 2 < -.62) ? .15 : 1;     // never over the words
         if (p.from) {                              // on its way home: to its own place on the page, or back into the globe
           const e = ease((now - S.left) / (SETTLE * .8)), to = p.home, half = [root.clientWidth / 2, root.clientHeight / 2], g = S.globe;
           const x = to ? (to.left + to.width / 2 - half[0]) / unit : g.x, y = to ? (half[1] - to.top - to.height / 2) / unit : g.y;
@@ -305,14 +252,14 @@
     frame = requestAnimationFrame(draw);
 
     // It begins by itself wherever the browser lets it be heard. Where sound has to wait for you to touch
-    // the page, the globe is already turning and the first tap, key or pair of claps starts the rest.
+    // the page, the globe is already turning and the first tap or key starts the rest.
     if (app.start === "brief") briefing();
     else (async () => { app.unlock(); for (let i = 0; i < 90 && !S.gone && S.awake == null; i++) { if (app.sound && app.sound()) { wake(); return; } await wait(100); } })();
     root.addEventListener("pointerup", (e) => { if (S.awake == null && !e.target.closest("button")) { app.unlock(); wake(); } });
     function key(e) { if (S.awake == null && !e.target.closest("button") && !["Escape", "Tab", "Shift", "Control", "Alt", "Meta"].includes(e.key)) { e.preventDefault(); app.unlock(); wake(); return; } if (e.key === "Escape") { e.stopPropagation(); settle(); } }
     root.addEventListener("keydown", key);
     root.addEventListener("click", (e) => { if (e.target.closest(".stage-panel a[href]")) settle(); });   // a panel's link opens its page
-    const moved = () => close(true); window.addEventListener("hashchange", moved); const away = () => { if (S.ears) S.ears(); }; window.addEventListener("pagehide", away);   // "show me the agents": the page takes over
+    const moved = () => close(true); window.addEventListener("hashchange", moved);   // "show me the agents": the page takes over
     // The way in to the page is one movement: the globe travels to where it lives there, each panel to the
     // panel it came from, and the dark lifts off the page that was already behind it.
     function settle(keepTalking) {
@@ -326,13 +273,13 @@
     }
     function close(keepTalking) {
       if (S.gone) return;
-      S.gone = true; if (live === S) live = null; if (S.left == null) app.music("end"); cancelAnimationFrame(frame); window.removeEventListener("hashchange", moved); window.removeEventListener("pagehide", away);
-      if (S.ears) S.ears(); if (!keepTalking) app.quiet(S.ready);
+      S.gone = true; if (live === S) live = null; if (S.left == null) app.music("end"); cancelAnimationFrame(frame); window.removeEventListener("hashchange", moved);
+      if (!keepTalking) app.quiet(S.ready);
       beside.forEach((x) => { x.inert = false; }); root.remove(); art.end(); app.closed();
       if (before && before.isConnected && before.focus) before.focus({preventScroll: true});
     }
     return true;
   }
-  const api = {open, mood, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live && live.left == null, close: () => { if (live) live.close(true); }, settle: () => { if (live) live.settle(true); }, greeting, rhythm, brief, ring, slots, ClapDetector};
+  const api = {open, mood, heard: (m) => { if (live) live.heard(m); }, isOpen: () => !!live && live.left == null, close: () => { if (live) live.close(true); }, settle: () => { if (live) live.settle(true); }, greeting, rhythm, brief, ring, slots};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmStage = api;
 })();

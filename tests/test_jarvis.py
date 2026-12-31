@@ -168,6 +168,21 @@ def test_unknown_stays_unknown_without_github(tmp_path):
     assert "can't see" in respond(j, "what's happening with ledger's lab?")["reply"]
 
 
+def test_what_is_blocked_lists_the_blocked_tasks_even_when_none_needs_you(tmp_path):
+    j, _ = make_jarvis(tmp_path)
+    j.poll()
+    state = j.state()
+    assert respond(j, "what is blocked?")["reply"] == "Nothing is blocked."
+    task = state["tasks"][0]
+    j.state = lambda *a, **k: {**state, "attention": [], "tasks": [{**task, "status": "blocked", "attention": None}]}
+    r = respond(j, "what is blocked?")
+    assert r["reply"] == f"1 task is blocked: #{task['number']}, {task['title']}."
+    assert r["ui"] == [{"do": "select", "id": task["id"]}]
+    assert respond(j, "what needs me?")["reply"] == "Nothing needs you right now."
+    j.state = lambda *a, **k: {**state, "attention": [], "tasks": [{**task, "status": "merged"}]}
+    assert respond(j, "what is stuck?")["reply"] == "Nothing is blocked."
+
+
 def test_questions_are_grounded(tmp_path):
     j, _ = make_jarvis(tmp_path)
     j.poll()

@@ -248,3 +248,86 @@ def test_home_says_unknown_when_github_was_never_read(page):
     figures = dict(page.evaluate("() => [...document.querySelectorAll('#minis .mini')].map((x) => [x.querySelector('h2').textContent, x.querySelector('b').textContent])"))
     for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Behind the scenes"):
         assert figures[name] == "Unknown", figures
+
+
+WITH_INTRO = "localStorage.setItem('jarvis.prefs', JSON.stringify({intro: true, introMusic: false}));"
+
+
+def test_the_page_waits_in_the_dark_for_the_intro_and_another_tab_does_not_play_it_again(page):
+    context = page.context
+    context.add_init_script(WITH_INTRO + """
+      window.seen = []; const look = () => { const b = document.querySelector('.tb'), s = document.querySelector('.stage');
+        if (b && document.body) window.seen.push([!!s, getComputedStyle(b).opacity]); if (!s) requestAnimationFrame(look); }; requestAnimationFrame(look);""")
+    first = context.new_page()
+    first.goto(page.base + "/")
+    first.wait_for_selector(".stage")
+    shown = [opacity for stage, opacity in first.evaluate("() => window.seen") if not stage]
+    assert shown[-1] == "0", shown[-5:]                          # the page was dark when the intro came
+    # Where sound is allowed it starts by itself, so the line asking for a tap may already be gone.
+    assert "clap" not in first.inner_text(".stage").lower()
+    second = context.new_page()
+    second.goto(page.base + "/")
+    second.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+    assert second.locator(".stage").count() == 0
+    assert second.evaluate("() => getComputedStyle(document.querySelector('.tb')).opacity") == "1"
+
+
+def blocked(page):
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        for t in body["tasks"]:
+            t.update(status="blocked", attention=None)
+        route.fulfill(response=answer, body=json.dumps(body))
+    page.route("**/api/jarvis/state*", state)
+    page.reload()
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+
+
+def test_the_question_after_the_briefing_can_be_answered(page):
+    blocked(page)
+    for answer in ("Yes", "Not now"):
+        page.evaluate("() => { location.hash = '#/dashboard'; }")
+        type_in(page, "brief me")
+        page.wait_for_function("() => document.querySelector('.stage-words').textContent.includes('unblock that first')", timeout=60000)
+        page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+        assert page.locator("#acts button").all_inner_texts() == ["Yes", "Not now"]
+        page.locator("#acts button", has_text=answer).click()
+        page.wait_for_timeout(500)
+        assert ("#/tasks/" in page.url) == (answer == "Yes")
+        assert page.locator("#acts button").count() == 0
+    assert page.confirmed == []
+
+
+def test_bye_quiets_the_page_until_you_come_back(page):
+    page.click("#off")
+    page.wait_for_function("() => document.getElementById('health').textContent === 'Off. Your agents carry on'")
+    assert page.inner_text("#it") == "Tap to wake me" and page.locator("#off").is_hidden()
+    type_in(page, "show me the agents")
+    page.wait_for_function("() => location.hash.startsWith('#/agents')")
+    assert page.locator("#off").is_visible() and page.inner_text("#health") != "Off. Your agents carry on"
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (1206, 910), (952, 719)])
+def test_the_typing_box_never_covers_a_panel(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    if page.locator("#ask").is_hidden():
+        page.click("#kbd")
+    page.wait_for_timeout(700)
+    covered = page.evaluate("""() => { const a = document.getElementById('ask').getBoundingClientRect();
+      return [...document.querySelectorAll('#minis .mini')].filter((m) => { const r = m.getBoundingClientRect();
+        return r.width && r.left < a.right && r.right > a.left && r.top < a.bottom && r.bottom > a.top; }).map((m) => m.textContent); }""")
+    assert covered == []
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
+    page.context.clear_cookies()
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(page.base + "/login")
+    page.wait_for_selector("#submit")
+    card, button, field = page.evaluate("""() => ['.card', '#submit', '.field'].map((q) => {
+      const r = document.querySelector(q).getBoundingClientRect(); return [r.left, r.right]; })""")
+    assert card[0] >= 14 and card[1] <= width - 14
+    for inside in (button, field):
+        assert inside[0] >= card[0] + 14 and inside[1] <= card[1] - 14

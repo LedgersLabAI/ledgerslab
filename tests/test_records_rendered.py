@@ -33,7 +33,7 @@ def page(dashboard):  # noqa: F811
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
         context = browser.new_context(viewport={"width": 1280, "height": 860})
         context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
-        context.add_init_script("try { localStorage.setItem('jarvis.tour.done', '1'); sessionStorage.setItem('jarvis.intro', '1'); } catch (e) {}")
+        context.add_init_script("try { localStorage.setItem('jarvis.tour.done', '1'); localStorage.setItem('jarvis.intro', '1'); } catch (e) {}")
         page = context.new_page()
         page.faults = []
         page.on("pageerror", lambda e: page.faults.append(str(e)))

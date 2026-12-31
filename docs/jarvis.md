@@ -199,12 +199,12 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 ### The talking intro
 
-Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
+Once for each sign-in in a browser, however many tabs are open, the administrator gets a full-screen intro (`stage.js`,
 `stage.css`): a ball of light that moves with the voice, with live panels floating
 round it. It plays as you sign in, with its music. A browser may hold sound back until
 you touch the page: Chrome allows it after you press Sign in with a password, while Safari,
 Firefox and some returns from Google wait. The globe is then already turning, and a tap
-anywhere, a key or two claps starts the rest. It greets you, says
+anywhere or a key starts the rest. It greets you, says
 what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
 multi-agent orchestration layer), reads a briefing and waits for a question. Say or type
 “brief me” at any time to play the briefing again, panel by panel.
@@ -222,8 +222,9 @@ multi-agent orchestration layer), reads a briefing and waits for a question. Say
   read is called unknown. If QA’s results couldn’t all be read, QA is left out.
 - **Nothing in it is fixed.** The panels, their order, the words and the length are chosen from what the page holds at that moment, so a quiet day is short and an urgent one starts with the problem. The music follows the speech and fades under the last line, and the panels settle into the page behind.
 - **Microphone:** the browser asks for it only after you have touched the page. If it is
-  already allowed, claps work at once, and you can talk over the intro from its first word. Listening for claps happens in the
-  browser: no sound is kept or sent, and it stops when the intro wakes.
+  already allowed, you can talk over the intro from its first word.
+- **The last question** comes with Yes and Not now. Yes, pressed, typed or said, opens the task it was about; it changes nothing.
+- **Bye** closes the microphone and quiets the page until you press Talk, type or touch the globe.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
   closes it.
