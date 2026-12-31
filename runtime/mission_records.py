@@ -29,6 +29,8 @@ import os
 import re
 import time
 
+from .control import post_record
+
 MARKER = re.compile(r"<!-- ledgerslab-mission (\{.*?\}) -->", re.S)
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,100}")
@@ -211,14 +213,8 @@ class MissionPublisher:
         return "MissionPublisher(<redacted>)"
 
     def publish(self, payload: dict) -> None:
-        body = json.dumps({"body": comment(payload, self._key)}).encode()
-        status, _ = self.transport(
-            "POST", f"https://api.github.com/repos/{self.repository}/issues/{self.issue}/comments",
-            {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
-             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-missions",
-             "Content-Type": "application/json"}, body, 30.0)
-        if status >= 300:
-            raise RuntimeError(f"GitHub returned HTTP {status}")
+        post_record(self.transport, self.repository, self.issue, self._token,
+                    comment(payload, self._key), "ledgerslab-missions")
 
 
 def publisher_from_env(env, transport):

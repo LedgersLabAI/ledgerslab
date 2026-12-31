@@ -19,8 +19,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from .control import (WINDOWS, ControlError, ControlUnavailable, LocalControlStore,
-                      configured_repos, control_comment, project_of, window_start)
+from .control import (WINDOWS, ControlError, ControlUnavailable, LocalControlStore, PublishRefused,
+                      configured_repos, control_comment, post_record, project_of, window_start)
 
 log = logging.getLogger("ledgerslab")
 HEARTBEAT_TTL = 90
@@ -71,14 +71,8 @@ class Publisher:
         return "Publisher(<redacted>)"
 
     def publish(self, state: dict, version: int, reason: str) -> None:
-        body = json.dumps({"body": control_comment(state, version, self.key, reason)}).encode()
-        status, _ = self.transport(
-            "POST", f"https://api.github.com/repos/{self.repository}/issues/{self.issue}/comments",
-            {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
-             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-control",
-             "Content-Type": "application/json"}, body, 30.0)
-        if status >= 300:
-            raise RuntimeError(f"GitHub returned HTTP {status}")
+        post_record(self.transport, self.repository, self.issue, self._token,
+                    control_comment(state, version, self.key, reason), "ledgerslab-control")
 
 
 class ControlCentre:
@@ -147,7 +141,8 @@ class ControlCentre:
                                 "error": None}
         except Exception as exc:
             self.publication = {"status": "failed", "version": version, "at": self.clock(),
-                                "error": type(exc).__name__}
+                                "error": str(exc) if isinstance(exc, PublishRefused) else type(exc).__name__}
+            log.warning("control publication failed: %s", self.publication["error"])
 
     # -- view ---------------------------------------------------------------
     def retry_publication(self) -> None:

@@ -1209,7 +1209,9 @@ class Jarvis:
                                    "(needs LEDGERSLAB_CONTROL_ISSUE, LEDGERSLAB_CONTROL_KEY and "
                                    "LEDGERSLAB_CONTROL_PUBLISH_TOKEN).")
             elif status == "failed":
-                why["controls"] = ("The last control change could not be published to the control issue; "
+                error = self.centre.publication.get("error")
+                why["controls"] = ("The last control change could not be published to the control issue"
+                                   + (f" ({error})" if error else "") + "; "
                                    "check LEDGERSLAB_CONTROL_PUBLISH_TOKEN can write to it, then save the change again.")
             elif status != "confirmed":
                 why["controls"] = ("Not yet confirmed that the hosted runners have the current controls: "
