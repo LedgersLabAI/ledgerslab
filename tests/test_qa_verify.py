@@ -1,6 +1,7 @@
 """QA's findings are checked before they count, and shown on their lines. Every
 model here is synthetic; nothing is paid for."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -145,8 +146,8 @@ def test_the_rest_of_a_verdict_is_never_softened():
     # A team: a part that asked for changes without a finding still blocks, and so does not knowing.
     for team, unexplained, verdict in ((["parts"], None, "changes"), (["parts"], True, "changes"),
                                        (["parts"], False, "pass"), ([], None, "pass")):
-        r = qa.Review("changes", "s", [dict(MAJOR)], vendor="openai")
-        r.team = team
+        r = SimpleNamespace(verdict="changes", findings=[dict(MAJOR)], previous=[], criteria=[],
+                            vendor="openai", team=team)
         if unexplained is not None:
             r.unexplained = unexplained
         qa_verify.apply(r, r.findings[:], {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
