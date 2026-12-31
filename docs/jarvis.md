@@ -144,6 +144,25 @@ and an approved or dismissed suggestion is not offered again. The same works
 by command: `approve proposal <kind> <owner/repo#N>` or `dismiss proposal …`.
 Nothing is created or spent without your confirmation.
 
+## The bug list
+
+Quadrahelm records its own faults and shows the open ones to administrators in the existing *Signals* list on `#/needs-you` ([#360](https://github.com/LedgersLabAI/ledgerslab/issues/360), `runtime/bugs.py`). It never asks a model, starts an agent or spends money: finding causes and fixing bugs are later steps.
+
+| Caught | How |
+| --- | --- |
+| An unexpected error while answering a request | Recorded, and answered with a plain error instead of a dropped connection. The host's log still has the details |
+| Our own mistake inside a handler that reports failure (a 5xx answer) | Recorded. An outage at GitHub or a model provider is not a bug and is left out |
+| A script error on an administrator's page | `bugs.js` sends the error's type, our script's name, the line and the page's section |
+| The assistant's model not answering, or someone saying it misunderstood them ("that's not what I meant") | Recorded without the words. The list can't yet say what was asked for |
+
+**What is kept.** Only our own words, error types, our file and function names, line numbers, counts, times and the release. What anyone typed or said, an error's message, names, addresses and queries are never kept. People are counted through a keyed hash and shown as a number.
+
+**Repeats.** The same type of fault in the same place is one bug. A page fault follows its line of code when a release moves it.
+
+**Marking.** `POST /api/jarvis/bugs/mark` takes `fixed` (it reopens if it happens again), `ignored` (not a bug: hidden unless it affects more people) or `open`. It changes no code. There is no button for it yet: that waits for the new design. `GET /api/jarvis/bugs` gives the whole list. Both are for administrators only.
+
+**Limits.** At most 500 bugs, 1,000 people counted for each, 60 page faults an hour from one person, and 90 days since a bug was last seen. The list is kept beside the ledger (`<state>-bugs.db`), so a host without a persistent disk loses it on a restart. Members' pages don't report script errors, because members reach only `MEMBER_PATHS`.
+
 ## Deploying an agent
 
 The Deploy page shows agents as coloured balls and open agent tasks as cards.

@@ -934,7 +934,8 @@ def cmd_tower(args) -> int:
                       budget_policy=policy, historical_usage=history,
                       refresh_seconds=45 if token else 90)
         jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token))
-        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice)
+        from .bugs import bug_log_from_env
+        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
         pass
     except ValueError as exc:
