@@ -2500,7 +2500,11 @@
       const nameBox = h("input", {type: "text", id: "call-me", maxlength: "30", autocomplete: "off", value: myName(), "aria-describedby": "call-me-help", on: {change: (e) => {
         const name = Talk.nameIn(e.target.value); if (e.target.value.trim() && !name) { saved.textContent = "That doesn't look like a name. Letters only, up to three words."; return; }
         prefs.callMe = name; savePrefs(); e.target.value = myName(); renderChrome(); saved.textContent = myName() ? `Saved: I'll call you ${myName()}.` : "Saved: I won't use a name."; }}});
+      const soundBox = h("input", {type: "text", id: "say-as", maxlength: "30", autocomplete: "off", value: prefs.sayAs && prefs.sayAs.name === myName() ? prefs.sayAs.as : "", placeholder: "Vid-yah", on: {change: (e) => {
+        const as = Talk.nameIn(e.target.value); if (e.target.value.trim() && !as) { saved.textContent = "Letters only, please, written the way it sounds."; return; }
+        prefs.sayAs = as ? {name: myName(), as} : null; savePrefs(); saved.textContent = as ? "Saved: I'll say it like that." : "Saved: I'll say it as it's spelt."; }}});
       prefsBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept on this device. I also keep the times you used me in the last week, for the greeting; signing out doesn't clear either."})), nameBox),
+        h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox),
         whoBox,
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
@@ -2779,6 +2783,7 @@
     theme(d) { prefs.theme = d.to; },
     company(d) { if (!chosenModels()) return "I can't switch models here: that needs the LLM Layer."; prefs.company = d.to === "automatic" || d.to === "auto" ? "" : d.to; },
     name(d) { const name = Talk.nameIn(d.to); if (!name) return "That didn't sound like a name."; prefs.callMe = name; },
+    sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
     switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; },
   };
   function shown() { applyTheme(); themeLabel(); applyLook(); orbWake(); renderChrome(); renderModelPick(); if (["dashboard", "settings", "map"].includes(route().name)) mount(); }
@@ -2903,6 +2908,7 @@
     const name = myName(); let text;
     askedName = 0;
     if (p.do === "rename") { prefs.callMe = p.name; savePrefs(); renderChrome(); if (["dashboard", "settings"].includes(route().name)) mount(); text = `Got it. I'll call you ${p.name} from now on.`; }
+    else if (p.do === "sound" && name) { prefs.sayAs = {name, as: p.name}; savePrefs(); text = `Thank you. I'll say it like that from now on, ${name}.`; }
     else if (p.do === "who" && name) text = `You're ${name}.`;
     else if (p.do === "know") text = `${name ? `I call you ${name}` : "I don't know your name yet"}, and I know when you've used me in the last week, for my greeting. Both stay on this device. I don't keep anything else about you.`;
     else { askedName = Date.now(); text = p.do === "who" ? "You haven't told me yet. What shall I call you?" : "Of course. What shall I call you?"; }
@@ -3003,6 +3009,8 @@
   // Resolves when the reply has finished playing (or at once when muted).
   // Speech costs ElevenLabs credits, so Quadrahelm speaks only to answer a
   // spoken request, unless "Read every reply aloud" is switched on.
+  // Your name the way you said it sounds, in speech only: on screen it stays as you spell it.
+  const aloud = (text) => { const n = myName(), as = prefs.sayAs; return as && as.name === n ? Talk.sounded(text, n, as.as) : text; };
   let voiceFailedAt = 0;
   async function speak(text, voice = false, started = null) {
     if (!text || !(voice || prefs.speakAll)) return;
@@ -3015,11 +3023,11 @@
     const ended = new Promise((resolve) => { finished = (how) => {
       if (gen !== speakGen) { resolve({interrupted: true}); return; }
       speaking = false; spokeAt = Date.now(); voiceLabel(restLabel()); pauseWake(false); orbWake(); document.body.classList.remove("qh-speaking"); resolve({interrupted: how === "cut"}); }; });
-    lastSpoken = text;
+    lastSpoken = aloud(text) === text ? text : text + " " + aloud(text);
     speaking = true; voiceLabel("Answering"); orbWake(); document.body.classList.add("qh-speaking");
     if (state && state.voice.provider === "elevenlabs" && state.operator) {
       try {
-        const r = await api("/api/jarvis/voice/speak", {text}, {raw: true});
+        const r = await api("/api/jarvis/voice/speak", {text: aloud(text)}, {raw: true});
         const blob = await r.blob();
         // Cut short while the audio was still downloading: never play it.
         if (gen !== speakGen) { finished(); return ended; }
@@ -3070,7 +3078,7 @@
     }
     if (gen !== speakGen) { finished(); return ended; }
     if (!window.speechSynthesis) { finished(); return ended; }
-    const u = new SpeechSynthesisUtterance(text.replace(/#(\d+)/g, "number $1"));
+    const u = new SpeechSynthesisUtterance(aloud(text).replace(/#(\d+)/g, "number $1"));
     u.lang = "en-GB"; u.rate = 1.02;
     const voices = window.speechSynthesis.getVoices();
     const v = voices.find((x) => x.lang === "en-GB" && /male|daniel|arthur|george|google uk english male/i.test(x.name)) || voices.find((x) => x.lang === "en-GB");

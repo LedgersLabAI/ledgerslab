@@ -22,6 +22,8 @@
   }
   // Is this its own voice, picked up by the microphone? Most of the words are ones it has just said.
   function echo(text, spoken) {
+    // "Call me AJ" is mostly made of the words in "I'll call you AJ", but it is never Quadrahelm that says it.
+    if (["rename", "sound"].includes((about(text) || {}).do)) return false;
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
@@ -33,11 +35,19 @@
   const NOT_A_NAME = /^(?:when|if|back|later|once|after|before|a|an|the|to|in|on|at|as|by|and|or|for|again|tomorrow|tonight|today|what|whatever|anything|something|that|this|it|me|you|yes|yeah|no|not|nothing|crazy|whenever|only|please|okay|ok|sure|working|going|here|still|just|so|very|really|sorry|now|show|open|stop|close|why|how|who|where|don't|do|wait|hello|hi|hey|thanks|brief|same|name|my|another|different|new|with|from|about|is|are|fine|good|great|never|forget|cancel|bye|quiet|give|tell|go|take|run|start|which|can|could|would|will|did|does)$/i;
   function nameIn(text) {
     let x = String(text || "").replace(/\u2019/g, "'").replace(/^[\s,.:"']+|[\s,.!?:;"']+$/g, "").replace(/^(?:the name\s+)?(?:is\s+)?(?:actually|just|simply|like)?\s*/i, "");
+    // Spelt out: "V I D Y A" and "V-I-D-Y-A" are Vidya, while "M J" stays MJ.
+    const spelt = x.match(/^((?:\p{L}[\s.,-]+){3,}\p{L})(?=\.?(?:[\s,!?]|$))/iu); if (spelt) { const w = spelt[1].replace(/[\s.,-]/g, "").toLowerCase(); return w[0].toUpperCase() + w.slice(1); }
     const initials = x.match(/^((?:[a-z][\s.]+){1,3}[a-z])(?=\.?(?:[\s,!?]|$))/i); if (initials) return initials[1].replace(/[\s.]/g, "").toUpperCase();    // "M. J." and "M J"
     x = x.split(/[,.!?;](?=\s)|\s+(?:please|instead|now|from now on|from here on|not|thanks|thank you|is (?:good|fine|great|better)|and|but|because|when|if|rather than|or)\b/i)[0].trim();
     const words = x.split(/\s+/);
-    if (!/^\p{L}[\p{L}'. -]{0,29}$/u.test(x) || words.length > 3 || NOT_A_NAME.test(words[0].replace(/'.+/, ""))) return "";
+    if (!/^\p{L}[\p{L}\p{M}'. -]{0,29}$/u.test(x) || words.length > 3 || NOT_A_NAME.test(words[0].replace(/'.+/, ""))) return "";
     return words.map((w) => w.replace(/^\p{L}/u, (c) => c.toUpperCase())).join(" ");
+  }
+  // The text to say aloud: the name as it sounds, wherever it stands as a word of its own.
+  function sounded(text, name, as) {
+    if (!name || !as) return text;
+    const safe = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return String(text).replace(new RegExp(`(?<![\\p{L}\\p{M}])${safe}(?![\\p{L}\\p{M}])`, "gu"), () => as);
   }
   function about(text, asked) {
     const raw = String(text || "").replace(/\u2019/g, "'").trim(), t = plain(raw), mine = "(?:my|me my) (?:nick ?|first )?name";
@@ -46,6 +56,11 @@
       if (/(?:don'?t|do not|stop|never|not to|(?:what|who|how) (?:do|does|did|will|would|should|can|could|are|is)\b[^,.?!]*)\s*$/i.test(raw.slice(0, m.index))) continue;
       const name = nameIn(raw.slice(m.index + m[0].length)); if (name) return {do: "rename", name};
     }
+    // How to say it: "it's pronounced Vid-yah", "say my name like Vid yah". And how to spell it: "it's spelt V I D Y A".
+    const how = raw.match(/\b(?:(?:it'?s|it is|that'?s|my name(?:'s| is)?|name is) (?:actually |really )?pronounced|(?:you )?(?:pronounce|say) (?:it|that|my name)(?= (?:as|like)))\s+(?:as |like )?(.+)$/i);
+    if (how) { const name = nameIn(how[1]); if (name) return {do: "sound", name}; }
+    const spell = raw.match(/\b(?:spelt|spelled|spell it|spelling is)\s+(?:as |like )?(.+)$/i);
+    if (spell) { const name = nameIn(spell[1]); if (name && /^(?:\p{L}[\s.,-]+){2,}\p{L}\b/u.test(spell[1].trim())) return {do: "rename", name}; }
     if (new RegExp("\\b(?:what|what's|whats|say|tell|remember|know|recall|got|forgotten|forgot|pronounce) .*?" + mine + "\\b|^(?:and )?" + mine + "$").test(t) || new RegExp("^(?:so )?(?:what is|what's|whats) (?:it )?" + mine).test(t)
       || /\bwho am i\b|\bwho i am\b|\b(?:what|who) (?:do|did|will|would|should|are|can) you (?:\w+ ){0,2}(?:call|calling|think i am)\b.*|\bwhat am i called\b|\bdo you (?:know|remember) me\b/.test(t)) return {do: "who"};
     if (/\b(?:change|update|edit|set|fix) my (?:nick ?|first )?name\b|\bcall me something else\b|\bdon'?t call me\b|\bstop calling me\b|\bwrong name\b|\bnot my name\b/.test(t)) return {do: "ask"};
@@ -95,6 +110,6 @@
     if (!found && /\b(?:switch|change|swap)\b(?: \w+){0,3} (?:models?|llm|ai)\b/.test(t)) return {id: "ask"};
     return null;
   }
-  const api = {maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, Gate};
+  const api = {maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

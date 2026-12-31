@@ -165,3 +165,28 @@ def test_when_its_voice_fails_no_other_voice_takes_over():
     own, browser = speak.split("new SpeechSynthesisUtterance", 1)
     failed = own[own.index("} catch (err) {\n        // One voice only"):]
     assert "return ended;\n      }\n    }" in failed           # its own voice failing never reaches the browser's
+
+
+def test_names_from_anywhere_said_or_spelt():
+    names = ["Vidya", "Chutia", "Lakshmi", "Oluwaseun", "Siobhan", "Zoë", "Søren", "Nguyễn", "O'Brien", "Anne-Marie", "محمد", "विद्या"]
+    assert [a and a["name"] for a in about(*[f"call me {n}" for n in names])] == names
+    said = ["my name is V I D Y A", "it's spelt V-I-D-Y-A", "my name is M J", "no, it's spelled L A K S H M I"]
+    assert [a and a["name"] for a in about(*said)] == ["Vidya", "Vidya", "MJ", "Lakshmi"]
+
+
+def test_it_learns_how_a_name_sounds():
+    assert about("it's pronounced Vid-yah", "say my name like Shi-vawn", "pronounce it as Ay Jay") == [
+        {"do": "sound", "name": n} for n in ("Vid-yah", "Shi-vawn", "Ay Jay")]
+    assert about("say it like you mean it", "say that again", "how is it pronounced?") == [None, None, None]
+
+
+def test_a_new_name_said_over_its_own_answer_is_heard():
+    heard = [["call me AJ", "Got it. I'll call you AJ from now on."], ["No, call me MJ", "Got it. I'll call you MJ from now on."],
+             ["I'll call you AJ from now on", "Got it. I'll call you AJ from now on."]]
+    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => T.echo(a, b))))") == [False, False, True]
+
+
+def test_the_sound_replaces_the_name_only_where_it_is_a_word():
+    said = [["You're Al. Also, all is well, Al.", "Al", "Ahl"], ["Hello विद्या.", "विद्या", "Vid-yah"], ["Hi AJ", "AJ", ""]]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map((x) => T.sounded(...x))))") == [
+        "You're Ahl. Also, all is well, Ahl.", "Hello Vid-yah.", "Hi AJ"]
