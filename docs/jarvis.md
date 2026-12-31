@@ -153,7 +153,7 @@ Quadrahelm records its own faults and shows the open ones to administrators in t
 
 **Marking.** `POST /api/jarvis/bugs/mark` takes `fixed` (it reopens if it happens again), `ignored` (not a bug: hidden unless it affects more people) or `open`. It changes no code. There is no button for it yet: that waits for the new design. `GET /api/jarvis/bugs` gives the whole list. Both are for administrators only.
 
-**Limits.** At most 500 bugs, 1,000 people counted for each, 60 page faults an hour from one person, and 90 days since a bug was last seen. The list is kept beside the ledger (`<state>-bugs.db`), so a host without a persistent disk loses it on a restart. Members' pages don't report script errors, because members reach only `MEMBER_PATHS`.
+**Limits.** At most 500 bugs, 1,000 people counted for each, 60 page faults an hour from one person, and 90 days since a bug was last seen. When the list is full, page faults that only one person has hit go first. The list is kept beside the ledger (`<state>-bugs.db`), so a host without a persistent disk loses it on a restart. Members' pages don't report script errors, because members reach only `MEMBER_PATHS`.
 
 ## Deploying an agent
 
