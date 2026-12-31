@@ -271,8 +271,9 @@ def test_each_part_reads_the_lessons_again_so_a_withdrawn_one_is_not_given(monke
     gh, ctx = setup(vendors)
     qa.step(ctx, pr())
     texts = [str(c) for p in vendors for c in p.calls]
-    assert len(texts) > 1
-    assert all(any(f"LESSON READ {i}." in t for t in texts) for i in range(1, len(texts) + 1))
+    # A request held back by the limit reads them once more when it goes out, so a number can be skipped.
+    seen = [re.search(r"LESSON READ (\d+)\.", t).group(1) for t in texts]
+    assert len(seen) == len(set(seen)) > 1
 
 
 def test_a_saved_part_does_not_count_for_a_changed_diff_or_another_head():
