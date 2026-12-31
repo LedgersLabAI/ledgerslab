@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
@@ -512,13 +513,15 @@ def _cookie_value(header, name):
     return None
 
 
-def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, voice=None):
+def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, voice=None, bugs=None):
     """``hosting`` (hosted mode): {"session": SessionAuth, "auth": AdminAuth,
     "importer": LedgerImporter | None, "ingest_secret": bytes, "secure": bool,
     "team": team_from_env(...) | None}.
     Every page then requires a signed-in administrator. With team sign-in on
     (#166), invited people may also sign in with GitHub or Google: an invited
-    administrator counts as one, and a member reaches only ``MEMBER_PATHS``."""
+    administrator counts as one, and a member reaches only ``MEMBER_PATHS``.
+    ``bugs`` (runtime/bugs.py) records what goes wrong here, when it is set."""
+    from .bugs import CODE_FAULTS, misunderstood
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
     public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
@@ -533,6 +536,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower": ("text/html; charset=utf-8", "index.html"),
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
+        "/bugs.js": ("text/javascript; charset=utf-8", "bugs.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
@@ -577,7 +581,52 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.end_headers()
             self.wfile.write(body)
 
+        def send_response(self, *args, **kwargs):
+            self._answered = True
+            super().send_response(*args, **kwargs)
+
+        def _reporter(self):
+            """Who a fault happened to, only ever counted (runtime/bugs.py hashes it)."""
+            if hosting is None or hosting["session"].valid(self.headers.get("Cookie")):
+                return "administrator"
+            person = self._person()
+            return f"{person['via']}:{person['id']}" if person else None
+
+        def _fault(self, exc):
+            if bugs is None or exc is self._noted:
+                return
+            self._noted = exc   # one failure counts once, however many handlers it passes through
+            try:
+                who = self._reporter()
+            except Exception:   # reading who it was may be what failed
+                who = None
+            bugs.server_error(exc, who)
+
+        def _watched(self, work):
+            """Run one request. An unexpected error is recorded and answered
+            instead of dropping the connection; the host's log still gets it."""
+            self._answered, self._noted = False, None
+            try:
+                return work()
+            except (ConnectionError, TimeoutError):
+                raise   # the reader went away
+            except Exception as exc:
+                self._fault(exc)
+                if not self._answered:
+                    self.close_connection = True
+                    self._json(500, {"error": "something went wrong on this side; it has been noted"
+                                     if bugs is not None else "something went wrong on this side"})
+                raise
+
+        def do_GET(self):
+            return self._watched(self._get)
+
+        def do_POST(self):
+            return self._watched(self._post)
+
         def _json(self, status, value):
+            if status >= 500 and isinstance(sys.exc_info()[1], CODE_FAULTS):
+                self._fault(sys.exc_info()[1])   # a handler turned our own mistake into this answer
             self._reply(status, "application/json; charset=utf-8",
                         json.dumps(value, ensure_ascii=False).encode())
 
@@ -791,7 +840,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return False
             return True
 
-        def do_GET(self):
+        def _get(self):
             parsed = urlsplit(self.path)
             if hosting is not None and parsed.path.startswith("/auth/"):
                 # The provider sends the person back cross-site: checked by host, a
@@ -843,7 +892,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._json(200, task)
             return self._json(404, {"error": "not found"})
 
-        def do_POST(self):
+        def _post(self):
             path = urlsplit(self.path).path
             if hosting is not None and path == "/api/ingest":
                 return self._ingest()
@@ -943,6 +992,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/jarvis/memory":
                 ids = re.findall(r"\d+", os.environ.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS", ""))
                 return self._json(200, jarvis.memory({int(i) for i in ids}))
+            if parsed.path == "/api/jarvis/bugs":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                if bugs is None:
+                    return self._json(404, {"error": "the bug list isn't available on this host"})
+                return self._json(200, {"bugs": bugs.list()})
             if parsed.path == "/api/jarvis/projects":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
@@ -1127,6 +1182,21 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     raise ValueError
             except (ValueError, RecursionError):
                 return self._json(400, {"error": "malformed request"})
+            if path == "/api/jarvis/bugs/report":
+                # The same answer whether it was kept or not: a page has nothing to do about it.
+                if bugs is not None:
+                    bugs.page_error(body, self._reporter())
+                return self._json(200, {"ok": True})
+            if path == "/api/jarvis/bugs/mark":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                if bugs is None:
+                    return self._json(404, {"error": "the bug list isn't available on this host"})
+                try:
+                    found = bugs.mark(body.get("id"), body.get("status"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._json(200, {"ok": True}) if found else self._json(404, {"error": "no such bug"})
             if path == "/api/jarvis/voice/speak":
                 if voice is None:
                     return self._json(409, {"error": "voice not configured"})
@@ -1154,6 +1224,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                      name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
                                      owner=self._caller(),
                                      attachment=body.get("attachment"))
+                if bugs is not None:
+                    if answer.get("assistant_failed"):
+                        bugs.assistant("no_answer", self._reporter())
+                    if misunderstood(body.get("text")):
+                        bugs.assistant("misunderstood", self._reporter())
                 return self._json(200, answer)
             if path == "/api/jarvis/confirm":
                 if not self._operator():
@@ -1235,14 +1310,14 @@ def public_hosts(value) -> set[str]:
 
 
 def serve_tower(tower, host="127.0.0.1", port=8080, centre=None, hosting=None,
-                public_host=None, jarvis=None, voice=None):
+                public_host=None, jarvis=None, voice=None, bugs=None):
     if host not in {"127.0.0.1", "localhost"} and hosting is None:
         raise ValueError("Control Tower must listen on loopback unless hosted with sign-in")
     # Exact Host allow-list protects against DNS rebinding. Hosted mode adds
     # the public hostname (e.g. Render's RENDER_EXTERNAL_HOSTNAME).
     allowed_hosts = {"localhost", "127.0.0.1", host.lower()} | public_hosts(public_host)
     with ThreadingHTTPServer((host, port), make_handler(tower, allowed_hosts, centre,
-                                                        hosting, jarvis, voice)) as server:
+                                                        hosting, jarvis, voice, bugs)) as server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:

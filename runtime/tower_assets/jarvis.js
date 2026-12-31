@@ -355,7 +355,7 @@
   // Fewer places in the menu: related pages share one place, with tabs.
   const WITH_PANEL = new Set(["dashboard", "needs-you", "missions"]);
   const TAB_GROUPS = [
-    [["needs-you", "Needs you"], ["command", "Conversation"]],
+    [["needs-you", "Needs you"], ["bugs", "Bugs"], ["command", "Conversation"]],
     [["deploy", "Live map"], ["map", "Agent map"]],
     [["tasks", "Tasks"], ["prs", "Pull requests"], ["qa", "QA reviews"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
     [["projects", "Projects"], ["missions", "Missions"]],
@@ -1204,6 +1204,51 @@
       }
       load();
       return {update: () => {}, leave: () => { gone = true; }};
+    },
+  };
+
+  // ---- Bugs: what went wrong in Quadrahelm itself (#360)
+  const BUG_FILTERS = {open: "Open", fixed: "Fixed", ignored: "Not bugs"};
+  PAGES.bugs = {
+    title: "Bugs", nav: "needs-you", sub: "What went wrong in Quadrahelm itself. Repeats are counted as one.",
+    mount(root, r) {
+      const f = BUG_FILTERS[r.q.get("f")] ? r.q.get("f") : "open";
+      let gone = false, list = [], operator = false;   // the buttons appear once the page knows who is signed in
+      const chips = h("div", {class: "chips", "aria-label": "Filters"}), say = h("p", {class: "muted", role: "status"}), body = h("div", {class: "stack"});
+      root.append(h("div", {class: "toolbar"}, chips), say, body);
+      async function mark(b, status, button) {
+        button.disabled = true;
+        try { await api("/api/jarvis/bugs/mark", {id: b.id, status}); await load(); }
+        catch (err) { button.disabled = false; if (!gone) say.textContent = "Not changed: " + err.message; }
+      }
+      function card(b) {
+        const button = (text, status, title) => { const e = h("button", {class: "btn", type: "button", text, title}); e.addEventListener("click", () => mark(b, status, e)); return e; };
+        return h("article", {class: "glass decision warning"},
+          h("div", {class: "tag-info", text: b.reopened ? "Came back" : BUG_FILTERS[b.status]}),
+          h("h3", {text: b.title}),
+          h("div", {class: "why", text: `Happened ${plural(b.times, "time")} to ${plural(b.people, "person", "people")}, last on ${stamp(b.last_at)}.`}),
+          dl([["First seen", stamp(b.first_at)], b.source === "assistant" ? null : ["Where", b.place + (b.line ? `, line ${b.line}` : "")],
+            b.view ? ["Page", (PAGES[b.view] && typeof PAGES[b.view].title === "string" && PAGES[b.view].title) || b.view] : null,
+            b.source === "assistant" ? null : ["Error type", b.kind], b.version ? ["Version", b.version.slice(0, 7)] : null].filter(Boolean)),
+          state && state.operator ? h("div", {class: "btn-row"}, b.status === "open"
+            ? [button("Mark as fixed", "fixed", "It reopens if it happens again"), button("Not a bug", "ignored", "Hidden unless it affects more people")]
+            : button("Open again", "open", "Puts it back on the open list")) : null);
+      }
+      function draw() {
+        operator = !!(state && state.operator);
+        chips.replaceChildren(...Object.entries(BUG_FILTERS).map(([k, label]) =>
+          h("a", {class: "chip" + (k === f ? " on" : ""), href: link("bugs", {f: k})}, label, h("em", {text: list.filter((b) => b.status === k).length}))));
+        const shown = list.filter((b) => b.status === f);
+        say.textContent = "Only the type and place of each problem are kept, never what anyone typed or said. Nothing is fixed automatically yet.";
+        body.replaceChildren(...(shown.length ? shown.map(card) : [stateBox(f === "open" ? "No open bugs have been caught." : "Nothing here.")]));
+      }
+      async function load() {
+        if (!list.length) say.textContent = "Reading the bug list…";
+        try { list = (await api("/api/jarvis/bugs", undefined, {soft: true})).bugs; if (!gone) draw(); }
+        catch (err) { if (!gone) say.textContent = err.status === 401 ? "Sign in as the administrator to see the bug list." : "Couldn’t read the bug list: " + err.message; }
+      }
+      load();
+      return {update: () => { if (operator !== !!(state && state.operator)) draw(); }, leave: () => { gone = true; }};
     },
   };
 
