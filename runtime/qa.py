@@ -22,12 +22,12 @@ at most. Nothing is ever merged here: a person merges every pull request.
 Independence. The reviewer never wrote the change: the PR's author
 (``claude/`` → anthropic, ``codex/`` → openai, ``Co-Authored-By`` trailers,
 an agent task's builders and improvers in its signed journal) nor any fixer.
-QA fixes what it found (AJ, 25 Dec 2026, ``Context.reviewer_fixes``): the
-round's reviewer fixes its own blocking items, never an author; the next
-round is judged by a vendor that neither wrote nor fixed the change, and that
-judgement is final. With reviewer_fixes off (the earlier flow) the reviewer
-stays the same across rounds, the fixer is never the reviewer, and the final
-sign-off is a third vendor that neither wrote, reviewed nor fixed it.
+QA fixes what it finds (AJ, 25 Dec 2026), with a different vendor (AJ, 31 Dec
+2026, ``Context.qa_fixes``): the fixer is never an author and never a vendor
+that judged the pull request in any round. The next round is judged by a vendor
+that neither wrote nor fixed the change, and that judgement is final. With
+qa_fixes off (the earlier flow) the author may fix, and the final sign-off is a
+third vendor that neither wrote, reviewed nor fixed it.
 Unknown authorship is said plainly, never assumed independent.
 
 Evidence. A review covers one exact head, after every run of the required
@@ -1047,7 +1047,7 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
             lines += ["", ("**Mutation check: failed.** With the code put back as on the base branch, the "
                            "pull request's tests still pass, so they do not detect this change.")]
     if r.verdict == "changes" and record.get("fixable") and not signoff:
-        nxt = (f"QA (`{record.get('qa_vendor')}`) fixes the blocking items now, never the change's author; "
+        nxt = ("A different vendor fixes the blocking items, never this reviewer or the change's author; "
                "then a vendor that neither wrote nor fixed it re-checks the new head against this checklist."
                if record.get("qa_fixes") else
                "A fixer from a different vendor will address the blocking items, then QA "
@@ -1247,12 +1247,12 @@ class Context:
     ranking: list = field(default_factory=list)
     per_pr_usd: float = PER_PR_USD
     max_rounds: int = MAX_ROUNDS
-    # QA fixes what it found (AJ, 25 Dec 2026): the vendor that reviewed a
-    # round fixes that round's blocking items, never an author of the change;
-    # the next round is judged by a vendor that neither wrote nor fixed it, so
-    # nobody marks their own work and that judgement is final. False keeps the
-    # earlier flow: a different vendor fixes, a third vendor signs off.
-    reviewer_fixes: bool = True
+    # QA fixes what it finds (AJ, 25 Dec 2026), with a vendor that never judged
+    # the pull request and never wrote it (AJ, 31 Dec 2026); the next round is
+    # judged by a vendor that neither wrote nor fixed it, so nobody marks their
+    # own work and that judgement is final. False keeps the earlier flow: the
+    # author may fix, and a third vendor signs off.
+    qa_fixes: bool = True
     clock: object = time.time
     events: list = field(default_factory=list)
     # Another of AJ's repositories (#220 follow-up, AJ 23 Dec 2026): its own
@@ -1740,13 +1740,13 @@ def step(ctx: Context, pr: dict) -> dict:
               "fixable": can_fix, "items": numbered(result, rnd) if result.verdict == "changes" else [],
               "resolved": [i["id"] for i in result.previous if i["status"] == "resolved"],
               # A third-vendor sign-off is skipped only when every fix was made
-              # under "QA fixes what it found": a fix from the earlier flow (the
+              # under this flow: a fix from the earlier flow (the
               # author may have fixed) still gets one.
               "needs_signoff": (result.verdict == "pass" and any(f.get("ok") for f in fixes)
-                                and not (ctx.reviewer_fixes
+                                and not (ctx.qa_fixes
                                          and all(f.get("qa_fixes") for f in fixes if f.get("ok")))),
               "mutation": None if mut is None else mut["caught"], "at": ctx.clock(),
-              "authors_known": known, "qa_fixes": ctx.reviewer_fixes,
+              "authors_known": known, "qa_fixes": ctx.qa_fixes,
               "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)
@@ -1826,17 +1826,12 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     return {"pr": n, "status": "signed off: qa:changes", "vendor": result.vendor}
 
 
-def _fixer_excluded(last: dict, history: list, failed: set, reviewer_fixes: bool = False) -> set:
-    """Vendors that may not fix this head.
-
-    reviewer_fixes (AJ, 25 Dec 2026): every author of the change and every
-    vendor that already failed on this head; this round's reviewer fixes what
-    it found. Otherwise: this round's reviewer, every vendor that judged this
-    pull request in any round or sign-off, and every vendor that already failed."""
-    if reviewer_fixes:
-        return {*(last.get("authors") or []), *failed}
+def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = False) -> set:
+    """Vendors that may not fix this head: this round's reviewer, every vendor that
+    judged this pull request in any round or sign-off, and every vendor that already
+    failed on this head. With qa_fixes (AJ, 31 Dec 2026) also every author of the change."""
     judges = {r.get("qa_vendor") for r in history if r.get("kind") in ("review", "signoff") and r.get("qa_vendor")}
-    return {last.get("qa_vendor"), *judges, *failed}
+    return {last.get("qa_vendor"), *judges, *failed, *((last.get("authors") or []) if qa_fixes else [])}
 
 
 def fixer_left(ctx: Context, pr: dict) -> bool:
@@ -1848,9 +1843,9 @@ def fixer_left(ctx: Context, pr: dict) -> bool:
         return True
     tried = [f for f in history if f.get("kind") == "fix" and f.get("from_head") == head]
     failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
-    if ctx.reviewer_fixes and done[-1].get("authors_known") is False:
-        return False                    # the reviewer might be the author: a person decides
-    return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.reviewer_fixes)) is not None
+    if ctx.qa_fixes and done[-1].get("authors_known") is False:
+        return False                    # any fixer might be the author: a person decides
+    return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.qa_fixes)) is not None
 
 
 def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: list = ()) -> dict:
@@ -1858,14 +1853,14 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     history = list(history)
     qa_vendor = last.get("qa_vendor")
     authors = sorted(last.get("authors") or [])
-    # reviewer_fixes: this round's reviewer fixes what it found (never an
-    # author); the next round goes to a vendor that neither wrote nor fixed it.
-    # Otherwise the fixer is never a reviewer, and the author is preferred.
-    if ctx.reviewer_fixes and last.get("authors_known") is False:
-        # Who wrote the change is not known, so the reviewer could be its
+    # The fixer never judged this pull request. With qa_fixes it is never an author
+    # either, and the next round goes to a vendor that neither wrote nor fixed it.
+    # Otherwise the author is preferred.
+    if ctx.qa_fixes and last.get("authors_known") is False:
+        # Who wrote the change is not known, so any fixer could be its
         # author: never fixed automatically.
         return _stop(ctx, n, head, "a person decides", "who wrote this change is not known, so QA cannot "
-                     "be sure its reviewer is not the author and does not fix it automatically. "
+                     "be sure that a fixer is not the author and does not fix it automatically. "
                      "The checklist above stands.", "authorship unknown")
     blocking = [i for i in last.get("items") or [] if i["severity"] in BLOCKING]
     if blocking and len(closed := for_a_person(blocking)) == len(blocking):
@@ -1873,8 +1868,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         files = ", ".join(f"`{safe(f)}`" for f in sorted({i["file"] for i in closed}))
         return _stop(ctx, n, head, "a person decides", f"every blocking item is in a file QA may not change "
                      f"({files}). The checklist above stands.", "protected files")
-    excluded = _fixer_excluded(last, history, failed, ctx.reviewer_fixes)
-    prefer = qa_vendor if ctx.reviewer_fixes else (authors[0] if authors else None)
+    excluded = _fixer_excluded(last, history, failed, ctx.qa_fixes)
+    prefer = None if ctx.qa_fixes else (authors[0] if authors else None)
     provider = pick(ctx.providers, excluded, prefer=prefer)
     if provider is None:
         return _stop(ctx, n, head, "a person decides", "no fixer from a vendor other than the reviewer "
@@ -1882,7 +1877,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     ctx.check(provider, "build")
     base_record = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "fix", "from_head": head,
                    "fixer_vendor": provider.vendor, "round": rounds + 1, "at": ctx.clock(),
-                   "qa_fixes": ctx.reviewer_fixes}
+                   "qa_fixes": ctx.qa_fixes}
     items = last.get("items") or []
     try:
         names = [f["filename"] for f in _pages(ctx.gh, f"/pulls/{n}/files", 4)]
@@ -2058,7 +2053,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                 "runs them) " if untested else "with the tests passing in the isolated container ")
                             + f"(cost {money(cost)}). " + (
                                 "A vendor that neither wrote nor fixed this change re-checks the new head "
-                                if ctx.reviewer_fixes else f"QA (`{qa_vendor}`) re-checks the new head ") +
+                                if ctx.qa_fixes else f"QA (`{qa_vendor}`) re-checks the new head ") +
                             "against the checklist once CI has run.", ctx.secret,
                             {**base_record, "pushed": sha, **charged(), "ok": True,
                              **({"tests": "not run"} if untested else {})}))

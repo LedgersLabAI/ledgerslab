@@ -1,29 +1,29 @@
-"""QA fixes what it found (AJ, 25 Dec 2026): "one QA that fixes as well, with a
-different LLM". The round's reviewer fixes its own blocking items, never an
-author of the change; the next round goes to a vendor that neither wrote nor
-fixed it, and that judgement is final (no separate sign-off step)."""
+"""QA fixes what it finds, with a different vendor (AJ, 25 and 31 Dec 2026). The
+fixer never judged the pull request and never wrote it; the next round goes to a
+vendor that neither wrote nor fixed it, so the reviewer that found the problem
+checks the fix, and that judgement is final (no separate sign-off step)."""
 from runtime import qa
 from tests import test_qa_loop
 from tests.test_qa import CHANGES, GH, HEAD1, HEAD2, LOGIN, PASS, RESOLVED, SECRET, WS, Model, paid, pr
 
 
 def ctx(gh, providers, **kw):
-    return test_qa_loop.ctx(gh, providers, reviewer_fixes=True, **kw)
+    return test_qa_loop.ctx(gh, providers, qa_fixes=True, **kw)
 
 
-def test_the_default_is_qa_fixes_what_it_found():
-    assert qa.Context(GH([pr()]), LOGIN, SECRET, [], set()).reviewer_fixes is True
+def test_the_default_is_qa_fixes_with_a_different_vendor():
+    assert qa.Context(GH([pr()]), LOGIN, SECRET, [], set()).qa_fixes is True
 
 
-def test_the_reviewer_fixes_its_own_findings_in_the_same_pass():
+def test_a_different_vendor_fixes_what_the_reviewer_found_in_the_same_pass():
     gh = GH([pr()])                                     # a claude/ branch: anthropic wrote it
     c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")])
     out = qa.run(c)
     assert out[0]["status"] == "fix pushed" and paid(gh) == ["review", "fix"]
-    assert c.made["fixer_vendor"] == "x-ai"             # the reviewer, not the author
+    assert c.made["fixer_vendor"] == "openai"           # not the reviewer, not the author
     review = next(r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review")
     assert review["qa_fixes"] is True
-    assert "fixes the blocking items now, never the change's author" in "".join(
+    assert "A different vendor fixes the blocking items, never this reviewer or the change's author" in "".join(
         c["body"] for c in gh.comments[7])
 
 
@@ -32,18 +32,37 @@ def test_the_author_never_fixes_even_when_it_is_ranked_first():
     c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai")])
     c.ranking = ["anthropic", "openai", "x-ai"]
     qa.run(c)
-    assert c.made["fixer_vendor"] == "openai"
+    assert c.made["fixer_vendor"] == "x-ai"             # nor the reviewer, ranked second
+
+
+def test_with_no_vendor_left_that_neither_wrote_nor_reviewed_it_a_person_decides():
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES])])
+    out = qa.run(c)
+    assert "agent" not in c.made and out[0]["status"] == "a person decides (no fixer)"
+    assert qa.fixer_left(c, gh.prs[7]) is False
+
+
+def test_no_vendor_that_judged_an_earlier_round_ever_fixes():
+    """x-ai reviewed the first head, OpenAI fixed it, and DeepSeek judged the second:
+    neither judge may fix, nor the author, so only Google is left."""
+    history = [{"kind": "review", "qa_vendor": "x-ai", "authors": ["anthropic"]},
+               {"kind": "fix", "fixer_vendor": "openai", "ok": True, "pushed": HEAD2},
+               {"kind": "signoff", "qa_vendor": "deepseek"}]
+    last = {"qa_vendor": "z-ai", "authors": ["anthropic"]}
+    assert qa._fixer_excluded(last, history, {"moonshotai"}, True) == {
+        "z-ai", "x-ai", "deepseek", "moonshotai", "anthropic"}
 
 
 def test_a_vendor_that_neither_wrote_nor_fixed_it_judges_the_fix_and_that_is_final():
     gh = GH([pr()])
-    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai", [RESOLVED])])
-    qa.run(c)                                           # x-ai reviews and fixes
+    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES, RESOLVED]), Model("openai")])
+    qa.run(c)                                           # x-ai reviews, openai fixes
     gh.prs[7]["head"]["sha"] = HEAD2
     out = qa.run(c)
     recs = qa.records(gh, 7, LOGIN, SECRET)
     second = [r for r in recs if r["kind"] == "review" and r["head"] == HEAD2]
-    assert second and second[-1]["qa_vendor"] == "openai"      # not the fixer, not the author
+    assert second and second[-1]["qa_vendor"] == "x-ai"        # it found the problem, and fixed nothing
     assert second[-1]["needs_signoff"] is False
     assert not [r for r in recs if r["kind"] == "signoff"]     # no third step
     assert out[0]["status"] == "reviewed: qa:pass"
@@ -69,22 +88,21 @@ def test_nobody_ever_judges_a_head_they_wrote_or_fixed():
             writers.add(r["fixer_vendor"])
 
 
-def test_a_failed_reviewer_fix_falls_back_to_another_vendor_never_the_author():
+def test_a_failed_fix_falls_back_to_another_vendor_never_the_author_or_the_reviewer():
     gh = GH([pr()])
-    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")],
+    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai"), Model("deepseek")],
             fixer_kw={"status": "failed"})
     c.fix_fallbacks = 1
     qa.run(c)
     fixes = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "fix"]
     fixers = [r.get("fixer_vendor") for r in fixes]
-    assert fixers[0] == "x-ai" and "anthropic" not in fixers
-    assert len(set(fixers)) == len(fixers)            # a vendor that failed is not tried again
+    assert fixers == ["openai", "deepseek"]           # and a vendor that failed is not tried again
 
 
 def test_the_earlier_flow_stays_available():
     gh = GH([pr()])
     c = test_qa_loop.ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")])
-    assert c.reviewer_fixes is False
+    assert c.qa_fixes is False
     qa.run(c)
     assert c.made["fixer_vendor"] != "x-ai"
 
@@ -122,27 +140,26 @@ def test_no_author_of_a_multi_author_change_ever_fixes():
     c = ctx(gh, [Model("anthropic"), Model("openai"), Model("x-ai", [CHANGES]), Model("deepseek")])
     c.ranking = ["anthropic", "openai", "x-ai", "deepseek"]
     qa.run(c)
-    assert c.made["fixer_vendor"] == "x-ai"
+    assert c.made["fixer_vendor"] == "deepseek"
 
 
 def test_a_restart_remembers_who_fixed_from_the_signed_history():
     gh = GH([pr()])
-    first = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai", [PASS])])
-    qa.run(first)                                            # x-ai reviews and fixes
+    first = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")])
+    qa.run(first)                                            # x-ai reviews, openai fixes
     gh.prs[7]["head"]["sha"] = HEAD2
-    fresh = ctx(gh, [Model("anthropic"), Model("x-ai", [PASS]), Model("openai", [PASS])])
-    fresh.ranking = ["x-ai", "openai"]                       # x-ai first, but it fixed: excluded
+    fresh = ctx(gh, [Model("anthropic"), Model("openai", [PASS]), Model("deepseek", [PASS])])
+    fresh.ranking = ["openai", "deepseek"]                   # openai first, but it fixed: excluded
     qa.run(fresh)
     second = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review" and r["head"] == HEAD2]
-    assert second[-1]["qa_vendor"] == "openai"
+    assert second[-1]["qa_vendor"] == "deepseek"
 
 
 def test_when_every_independent_judge_is_used_up_a_person_decides():
     gh = GH([pr()])
-    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES])])
-    qa.run(c)                                                # x-ai reviews and fixes
+    qa.run(ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")]))    # openai fixes
     gh.prs[7]["head"]["sha"] = HEAD2
-    out = qa.run(c)                                          # nobody left who neither wrote nor fixed it
+    out = qa.run(ctx(gh, [Model("anthropic"), Model("openai")]))                                          # nobody left who neither wrote nor fixed it
     assert not [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review" and r["head"] == HEAD2]
     assert "person" in out[0]["status"]
 
@@ -159,15 +176,16 @@ def test_a_fix_from_the_earlier_flow_still_gets_a_third_vendor_sign_off():
 
 
 def _second_head(boom=None, **fixer):
-    """OpenAI, the only vendor besides the author, reviews and tries a fix that is
-    never recorded as pushed; then the author pushes a new head."""
+    """x-ai reviews and OpenAI tries a fix that is never recorded as pushed; then the
+    author pushes a new head, and only OpenAI is left to review it."""
     gh = GH([pr()])
-    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES, "the fixer's call", RESOLVED])],
+    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai", ["the fixer's call", RESOLVED])],
             fixer_kw={"call_first": True, "boom": boom, **fixer})
     qa.run(c)
     fix = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "fix"]
     assert len(fix) == 1 and fix[0]["ok"] is False and fix[0]["pushed"] is None
     gh.prs[7]["head"]["sha"] = HEAD2
+    c.providers = [p for p in c.providers if p.vendor != "x-ai"]
     return qa.run(c)[0]
 
 
@@ -185,13 +203,14 @@ def test_a_vendor_whose_push_landed_unacknowledged_never_reviews(monkeypatch):
         gh.prs[7]["head"]["sha"] = HEAD2               # it landed on GitHub, but the answer was lost
         raise RuntimeError("connection lost")
     monkeypatch.setattr(WS, "commit_and_push", lost)
-    openai = Model("openai", [CHANGES, "the fixer's call", RESOLVED])
-    c = ctx(gh, [Model("anthropic"), openai], fixer_kw={"call_first": True})
+    openai = Model("openai", ["the fixer's call", RESOLVED])
+    c = ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), openai], fixer_kw={"call_first": True})
     qa.run(c)
     assert pushed == [(gh.prs[7]["head"]["ref"], HEAD1)]         # the fix passed its tests and was pushed
     fix = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "fix"]
     assert len(fix) == 1 and fix[0]["ok"] is False and fix[0]["pushed"] is None
     calls = len(openai.calls)
+    c.providers = [p for p in c.providers if p.vendor != "x-ai"]
     assert qa.run(c)[0]["status"] == "a person decides (no vendor)"
     assert len(openai.calls) == calls                            # and it was not asked to judge its own work
 

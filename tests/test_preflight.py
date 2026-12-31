@@ -128,6 +128,19 @@ def test_a_limit_above_the_share_warns_and_stops_nothing(monkeypatch, capsys):
     assert shown.err == f"::warning title=Quadrahelm settings::{warned[0]}\n"
 
 
+def test_without_a_share_the_limit_is_compared_with_the_weekly_budget(monkeypatch):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport",
+                        transport_for(dict(KEY_META, limit=900, limit_remaining=760)))
+    out, warned = [], []
+    env = {k: v for k, v in GOOD.items() if k != "LEDGERSLAB_QA_REPOS"}
+    env["LEDGERSLAB"] = json.dumps({k: v for k, v in json.loads(GOOD["LEDGERSLAB"]).items()
+                                    if k not in ("agents_weekly_usd", "missions_weekly_usd")})
+    out = preflight.problems(env, warned)
+    assert not [p for p in out if p.startswith("openrouter")]
+    assert len(warned) == 1 and "limit is above weekly_usd" in warned[0] and "agents_weekly_usd" not in warned[0]
+
+
 def test_a_limit_inside_the_share_gives_no_warning(monkeypatch):
     from runtime import pilot_spend
     monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
