@@ -298,6 +298,7 @@ def test_the_question_after_the_briefing_can_be_answered(page):
         page.locator("#acts button", has_text=answer).click()
         page.wait_for_timeout(500)
         assert ("#/tasks/" in page.url) == (answer == "Yes")
+        assert page.inner_text("#it") == ("Here it is." if answer == "Yes" else "OK. I'm here when you need me.")
         assert page.locator("#acts button").count() == 0
     assert page.confirmed == []
 
