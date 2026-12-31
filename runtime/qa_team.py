@@ -15,7 +15,7 @@ request, and all parts together stay inside the pull request's one limit (what a
 request in flight could cost is held until its answer is counted). A vendor that
 fails is left out and only its part goes to another; until a vendor has answered
 once it gets one part at a time, so one that is down or slow costs one request, not
-several. At most ``MAX_VENDORS`` take part and one independent vendor is left free
+several. One failure puts it behind the others; ``MISSES`` end its part in this review. At most ``MAX_VENDORS`` take part and one independent vendor is left free
 to fix what they find, unless a part could otherwise not be read at all.
 
 When not every part could be read, no verdict is given. The parts that were read
@@ -35,6 +35,7 @@ TEAM_FROM = 30_000          # a diff longer than this is reviewed by a team
 PART_CHARS = 25_000         # the diff one reviewer reads; one hunk is never cut in two
 MAX_PARTS = 8               # beyond it the parts grow instead, so all are always read
 MAX_VENDORS = 3
+MISSES = 2                  # outages after which a vendor is not asked again in this review
 PART_CONTEXT = 40_000       # changed files shown whole to the reviewer of a part
 OUTLINE_CHARS = 12_000
 FIT = "fit"                 # the part that checks how the others fit together
@@ -186,7 +187,7 @@ class _PartSpend:
     """One part's view of the shared spend, with the parts of ``qa.Spend`` a review uses."""
 
     def __init__(self, purse: _Purse, key: str):
-        self.purse, self.key, self.last = purse, key, 0.0
+        self.purse, self.key, self.last, self.sent = purse, key, 0.0, False
 
     @property
     def counted(self) -> float:
@@ -199,7 +200,7 @@ class _PartSpend:
     def add(self, cost, worst=None) -> None:
         with self.purse.lock:
             self.purse.spend.add(cost, worst)
-            self.last = self.purse.spend.last
+            self.last, self.sent = self.purse.spend.last, True
             self.purse.held.pop(self.key, None)
 
     def note(self, record: dict, remainder: bool = False) -> dict:
@@ -311,24 +312,32 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: li
     answers = _saved(history, head, parts, {p.vendor for p in allowed})
     tried = {p["key"]: {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head
                         and r.get("part") == p["key"]} for p in parts}
-    purse, spends, lost, proven, parked = _Purse(ctx, counted, spend), {}, set(), set(), []
-    waiting, running, stop, failed = [p for p in parts if p["key"] not in answers], {}, None, False
+    purse, spends, missed, given, proven, parked = _Purse(ctx, counted, spend), {}, {}, {}, set(), []
+    unasked = set()                  # parts whose request was refused before it was sent
+    waiting, running, stop = [p for p in parts if p["key"] not in answers], {}, None
+    ended = 0                        # requests that have ended, each giving back what it held
     seats = {p["key"]: i for i, p in enumerate(parts)}
 
     def choose(part):
-        """The next vendor for a part: the least busy one it has not had, within the team's size."""
+        """The next vendor for a part: one that has not failed here, then the least busy."""
         busy = [p.vendor for _, p, _ in running.values()]
         team = {r.vendor for r in answers.values()} | set(busy)
-        able = [p for p in allowed if p.vendor not in tried[part["key"]] | lost
+        able = [p for p in allowed if p.vendor not in tried[part["key"]] and missed.get(p.vendor, 0) < MISSES
                 and (p.vendor in team or len(team) < most or not busy)
                 and (p.vendor in proven or p.vendor not in busy)]
-        able.sort(key=lambda p: p.vendor not in team and len(team) >= most)
-        return min(able, key=lambda p: busy.count(p.vendor), default=None)
+        return min(able, default=None, key=lambda p: (
+            missed.get(p.vendor, 0), p.vendor not in team and len(team) >= most,
+            busy.count(p.vendor), given.get(p.vendor, 0)))
 
     def one(part, provider, lane, purse_view):
         return qa._ask(lane, pr, part["m"], ci, "\n\n".join(t for t in (part["note"], lessons) if t), known,
                        part["previous"], set(), None, head, counted, purse_view)
 
+    def dead(key) -> bool:
+        """Every vendor that may read this part was asked, and none could be read."""
+        return key not in answers and key not in unasked and all(p.vendor in tried[key] for p in allowed)
+
+    failed = any(dead(key) for key in seats)       # known from an earlier pass: nothing is paid for
     with ThreadPoolExecutor(MAX_PARTS + 1, thread_name_prefix="qa-part") as pool:
         while True:
             held_back = []
@@ -339,24 +348,27 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: li
                     held_back.append(part)
                     continue
                 key = part["key"]
+                given[provider.vendor] = given.get(provider.vendor, 0) + 1
                 lane = replace(ctx, providers=[provider], events=[])
                 lane.afford = lambda _counted, reserve, key=key: purse.afford(key, reserve)
                 view = _PartSpend(purse, key)
-                running[pool.submit(one, part, provider, lane, view)] = (part, provider, (lane, view))
-            waiting = held_back
+                running[pool.submit(one, part, provider, lane, view)] = (part, provider, (lane, view, ended))
+            waiting = held_back + waiting
             if not running:
                 break
             done, _ = wait(running, return_when=FIRST_COMPLETED)
             for future in done:
-                part, provider, (lane, view) = running.pop(future)
+                part, provider, (lane, view, before) = running.pop(future)
                 key = part["key"]
                 purse.drop(key)
                 ctx.events.extend(lane.events)
                 try:
                     result = future.result()
                 except qa.LimitReached as exc:
-                    # What the others hold may come back: tried again once one of them ends.
-                    if running:
+                    # What the others held may be back already, or comes back when one of them ends.
+                    if ended > before:
+                        waiting.append(part)
+                    elif running:
                         parked.append(part)
                     else:
                         stop = stop or exc
@@ -365,16 +377,18 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: li
                     if not lane.events:                      # a stop switch, a budget, the end of the run
                         stop = stop or exc
                         continue
-                    lost.add(provider.vendor)                # an outage: left out of the whole review
+                    missed[provider.vendor] = missed.get(provider.vendor, 0) + 1
+                    if not view.sent:
+                        unasked.add(key)
                     result = None
                 except Exception as exc:  # noqa: BLE001  the others are finished and signed first
                     stop = stop or exc
                     continue
+                ended += 1
                 waiting, parked = waiting + parked, []       # this one's money is counted: room again
                 if result is None:
-                    if provider.vendor not in lost:
-                        tried[key].add(provider.vendor)
-                    if all(p.vendor in tried[key] | lost for p in allowed):
+                    tried[key].add(provider.vendor)
+                    if all(p.vendor in tried[key] or missed.get(p.vendor, 0) >= MISSES for p in allowed):
                         failed = True                        # no verdict can come of it: nothing more is paid for
                     waiting.append(part)
                 else:
@@ -386,6 +400,6 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons: str, known: bool, previous: li
     _save(ctx, n, head, parts, answers, spends)
     if stop is not None:
         raise stop
-    if any(p.vendor in lost and p.vendor not in tried[w["key"]] for w in waiting for p in allowed):
-        raise qa.Deferred("no reviewer reachable now for every part")
-    return None
+    if any(dead(key) for key in seats):
+        return None
+    raise qa.Deferred("not every part could be read now; a later pass goes on with the rest")

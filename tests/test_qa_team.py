@@ -154,10 +154,10 @@ def test_one_part_with_a_bug_is_enough_to_ask_for_changes():
 
 
 def test_nobody_who_reviewed_a_part_may_fix_or_sign_off():
-    gh, ctx = setup(three(reply=lambda t: answer("changes")))
+    gh, ctx = setup(three(reply=lambda t: answer("changes"), pause=0.05))
     qa.step(ctx, pr())
     last = recs(gh, "review")[0]
-    assert qa._fixer_excluded(last, recs(gh), set(), True) >= {"openai", "x-ai", "deepseek"}
+    assert qa._fixer_excluded(last, recs(gh), set(), True) >= set(last["qa_vendors"])
     assert qa.pick(ctx.providers, qa._fixer_excluded(last, recs(gh), set(), True)).vendor == "z-ai"
 
 
@@ -181,6 +181,37 @@ def test_a_vendor_that_is_down_costs_one_request_not_one_per_part():
     assert len(down.calls) == 1
 
 
+def test_one_outage_does_not_rule_a_vendor_out_two_do():
+    once = []
+
+    def flaky(text):
+        if not once:
+            once.append(1)
+            return RuntimeError("down for a moment")
+        return answer()
+    only = Vendor("openai", reply=flaky)
+    gh, ctx = setup([only, Vendor("deepseek", reply=lambda t: "" if part_of(t) == "2" else answer(), pause=0.02)])
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"        # it still reads what the other could not
+    down = Vendor("openai", reply=lambda t: RuntimeError("down"))
+    gh, ctx = setup([down, Vendor("deepseek", reply=lambda t: "")])
+    with pytest.raises(qa.Deferred, match="not every part"):
+        qa.step(ctx, pr())
+    assert len(down.calls) <= 2
+
+
+def test_a_head_that_moves_during_the_review_gets_no_verdict():
+    vendors = three()
+    gh, ctx = setup(vendors)
+
+    def move(text):
+        gh.prs[7] = pr(head="b" * 40)
+        return answer()
+    for p in vendors:
+        p.reply = move
+    assert "head moved" in qa.step(ctx, pr())["status"]
+    assert not recs(gh, "review") and qa._counted(recs(gh)) == pytest.approx(0.5)
+
+
 def test_a_slow_vendor_holds_only_one_part():
     slow = Vendor("openai", pause=0.6)
     gh, ctx = setup([slow, *three(pause=0.01)[1:]])
@@ -191,7 +222,7 @@ def test_a_slow_vendor_holds_only_one_part():
 def test_an_unread_part_means_no_verdict_and_the_rest_is_not_paid_for_twice():
     gh, ctx = setup(three(reply=lambda t: "" if part_of(t) == "2" else answer()))
     out = qa.step(ctx, pr())
-    assert "no independent reviewer" in " ".join(gh.bodies()) and not recs(gh, "review")
+    assert "is incomplete" in " ".join(gh.bodies()) and not recs(gh, "review")
     assert "reviewed" not in out["status"]
     kept = {r["part"] for r in recs(gh, "part")}
     assert kept and "2" not in kept
@@ -215,6 +246,19 @@ def test_a_later_pass_goes_on_from_the_parts_already_read():
     assert sorted(asked) == ["1", "2", "3", "4", "fit"]      # none of them twice
     assert recs(gh, "review")[0]["cost_usd"] == pytest.approx(0.2)
     assert qa._counted(recs(gh)) == pytest.approx(0.5)
+
+
+def test_a_part_nobody_can_read_is_not_paid_for_again():
+    vendors = three(reply=lambda t: "" if part_of(t) == "2" else answer())
+    gh, ctx = setup(vendors)
+    m = qa.material(gh, pr(), HEAD1, {AJ})
+
+    def ask():
+        return qa_team.ask(ctx, pr(), m, "passed", "", True, [], {"anthropic"}, None, HEAD1, 0.0,
+                           qa.Spend(1.0), history=recs(gh))
+    assert ask() is None
+    calls = sum(len(p.calls) for p in vendors)
+    assert ask() is None and sum(len(p.calls) for p in vendors) == calls
 
 
 def test_a_saved_part_does_not_count_for_a_changed_diff_or_another_head():

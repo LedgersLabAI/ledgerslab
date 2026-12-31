@@ -1764,7 +1764,7 @@ def step(ctx: Context, pr: dict) -> dict:
     team = qa_team.wanted(ctx, m)
     # A vendor whose reply a team could not read is left out of that part only.
     silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"
-              and not (team and r.get("part") and not r.get("error"))}
+              and not (team and r.get("part"))}
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
@@ -1787,6 +1787,10 @@ def step(ctx: Context, pr: dict) -> dict:
         _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
         raise
     if result is None:
+        if team:
+            return _stop(ctx, n, head, f"review of {head[:7]} is incomplete", "no independent vendor could read "
+                         "every part of this change, so there is no verdict. The parts that were read are "
+                         "recorded above. A person decides.", "no vendor", spend.note({}, remainder=True))
         return _stop(ctx, n, head, f"no independent reviewer for {head[:7]}", "every configured vendor "
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
