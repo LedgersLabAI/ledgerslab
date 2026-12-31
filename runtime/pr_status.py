@@ -158,7 +158,7 @@ def summary(history: list, head: str, limit: float, counted: float) -> dict:
             "open": [i for i in items if isinstance(i, dict)],
             "counted": counted, "limit": limit,
             "roles": {"built": names(authors or ["unknown"]),
-                      "reviewed": names(r.get("qa_vendor") for r in reviews),
+                      "reviewed": names(v for r in reviews for v in (r.get("qa_vendors") or [r.get("qa_vendor")])),
                       "fixed": names(fixers),
                       "signed": names(r.get("qa_vendor") for r in history if r.get("kind") == "signoff")}}
 

@@ -5,6 +5,10 @@
 // and every action goes through the server, which asks for confirmation and
 // verifies the result on GitHub. Unknown values stay unknown.
 (() => {
+  // Half a page is worse than none: with a part missing, restart.js opens the page again instead.
+  const Restart = window.QuadrahelmRestart;
+  if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QBall)) Restart.missing();
+  if (Restart && Restart.incomplete) return;
   // ------------------------------------------------------------------ helpers
   const $ = (id) => document.getElementById(id);
   function h(tag, attrs, ...kids) {
@@ -68,7 +72,10 @@
     if (r.status === 401 && body !== undefined) throw Object.assign(new Error("your session has ended; sign in again"), {status: 401});
     if (r.status === 401 && body === undefined && !extra.soft) { window.location.assign("/login"); throw new Error("sign in"); }
     if (extra.raw) { if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || "HTTP " + r.status), {status: r.status}); return r; }
-    const data = await r.json().catch(() => ({error: "unreadable response"}));
+    const data = await r.json().catch(() => null);
+    // The host's own error page, not an answer from Quadrahelm: its server is down, most often for a restart.
+    if (!data && [502, 503, 504].includes(r.status)) throw Object.assign(new Error("Quadrahelm’s server isn’t answering. It’s probably restarting, which takes a minute or two"), {status: r.status, down: true});
+    if (!data) throw Object.assign(new Error("unreadable response"), {status: r.status});
     if (!r.ok) throw Object.assign(new Error(data.error || "HTTP " + r.status), {status: r.status, data});
     return body === undefined ? renamed(data) : data;
   }
@@ -2988,6 +2995,23 @@
     renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(m);
     return m;
   }
+  // The server went away while you were talking or typing: say so once, and say when it's back.
+  let gone = null;
+  function serverDown(busy) {
+    if (gone && busy) { Object.assign(busy, {busy: false, err: true, text: "Still no answer from the server. I’ll tell you when it’s back.", at: Date.now()}); renderConvo(); }
+    if (gone) return;
+    const text = "Quadrahelm’s server isn’t answering. It’s probably restarting, which takes a minute or two. I’ll tell you when it’s back.";
+    if (busy) { Object.assign(busy, {busy: false, err: true, text, at: Date.now()}); renderConvo(); } else say("jarvis", text, {err: true});
+    const look = async () => {
+      let back = await api("/healthz", undefined, {soft: true, timeout: 10000}).then((r) => r.ok === true, () => false);
+      // It can go away again before the page has caught up: only a page that has caught up says it's back.
+      if (back) try { await refresh(); back = !(stateError && (stateError.down || !stateError.status)); } catch (err) { console.error(err); }
+      if (!back) { gone = setTimeout(look, 3000); return; }
+      gone = null;
+      if (!asleep) say("jarvis", "I’m back. Please ask me again.");
+    };
+    gone = setTimeout(look, 3000);
+  }
   async function confirmPending(proposal) {
     proposal = proposal || pending;
     if (!proposal) return;
@@ -3283,7 +3307,7 @@
       const spoken = reply(res, busy);
       // Two-way conversation: once the answer has been spoken, listen again.
       if (opts.voice && conversation) { const done = await spoken; if (conversation && !pending && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350); }
-    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (turn !== askTurn) return; if (live) speak("I couldn't reach the command service, so nothing happened.", true); else if (conversation) endConversation(); }
+    } catch (err) { if (err.down) { serverDown(busy); if (conversation) endConversation(); return; } Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (turn !== askTurn) return; if (live) speak("I couldn't reach the command service, so nothing happened.", true); else if (conversation) endConversation(); }
   }
   $("ask").addEventListener("submit", (e) => { e.preventDefault(); if (innerWidth <= 760) Home.typing(false); try { ensureAudio(); } catch (_) { /* no Web Audio */ } const t = $("ask-text").value; $("ask-text").value = ""; $("ask-text").dispatchEvent(new Event("input")); ask(t); });
   // Enter sends; Shift+Enter starts a new line.
@@ -3439,7 +3463,7 @@
           const res = await api("/api/jarvis/voice/transcribe", new Blob(chunks, {type}), {timeout: 40000});
           if (res.text) { note.text = "Heard: “" + res.text + "”"; renderConvo(); ask(res.text, {voice: true}); }
           else { note.text = "I didn't catch any words. Try again, a little closer."; renderConvo(); voiceLabel("Ready"); endConversation(); }
-        } catch (err) { say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel("Ready"); endConversation(); }
+        } catch (err) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel("Ready"); endConversation(); }
         pauseWake(false);
       };
       recorder.start(); listenState(true);
@@ -3549,7 +3573,7 @@
     const n = ++me.clip; let text = "";
     if (!me.quiet && !speaking) voiceLabel("Working on it");
     try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
-    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
+    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
     if (live !== me) return;
     const what = Talk.order(text);
     if (me.quiet) {
