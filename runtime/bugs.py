@@ -42,7 +42,8 @@ CODE_FAULTS = (ArithmeticError, AssertionError, AttributeError, LookupError, Nam
 VIEWS = frozenset({
     "dashboard", "deploy", "needs-you", "agents", "tasks", "prs", "qa", "runs", "learning", "journal",
     "ledger", "controls", "guide", "missions", "connect-github", "projects", "map", "replay", "performance",
-    "memory", "settings", "command"})
+    "memory", "settings", "command",
+    "behind", "calls", "log", "merge", "more", "newtask", "record", "tour", "you"})
 STATUSES = ("open", "fixed", "ignored")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}")
 MAX_BUGS = 500              # different faults kept; the one seen longest ago makes room
