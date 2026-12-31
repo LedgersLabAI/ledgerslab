@@ -231,7 +231,9 @@ def test_the_workflow_is_manual_free_and_passes_input_as_data():
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "workflow_dispatch" in code and "schedule" not in code and "LEDGERSLAB_PAID_CALLS" not in code
     assert "OPENROUTER" not in code and "github.ref == 'refs/heads/main'" in code
-    assert "${{" not in code.split("run: |", 1)[1]       # what a person typed is never part of the script
+    scripts = re.findall(r"run: \|\n((?:          .*\n?)+)", code)
+    assert len(scripts) == code.count("run:") == 2 and "lessons replace" in scripts[1]
+    assert not any("${{" in script for script in scripts)      # what a person typed is never part of a script
 
 
 def test_the_command_connects_with_a_token_that_cannot_change_code(monkeypatch):
@@ -287,9 +289,8 @@ def test_too_many_reactions_to_check_for_a_veto_means_not_given(hub):
 
 def test_no_workflow_has_a_value_github_cannot_parse():
     """An unquoted value that holds ": " is not YAML: GitHub then refuses the whole file (lessons.yml, #394)."""
-    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
     bad = []
-    for path in sorted(root.glob("*.yml")):
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
         block = None                                   # the indent of a "|" or ">" block we are inside
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             indent = len(line) - len(line.lstrip())
