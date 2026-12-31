@@ -110,14 +110,31 @@ def test_key_and_label_must_match(monkeypatch):
     assert any("does not match LEDGERSLAB_PILOT_KEY_LABEL" in p for p in found)
 
 
-def test_a_limit_above_the_share_is_named(monkeypatch):
+def test_a_limit_above_the_share_warns_and_stops_nothing(monkeypatch, capsys):
     from runtime import pilot_spend
     monkeypatch.setattr(pilot_spend, "urllib_transport",
                         transport_for(dict(KEY_META, limit=300, limit_remaining=160)))
     app = Installed()
     monkeypatch.setattr(qa_repos, "review_app", lambda e: (app, app.installation()))
-    found = preflight.problems(dict(GOOD))
-    assert any("limit is above agents_weekly_usd" in p for p in found)
+    warned = []
+    assert preflight.problems(dict(GOOD), warned) == []
+    assert len(warned) == 1 and "limit is above agents_weekly_usd" in warned[0] and "$250" in warned[0]
+    import runtime.__main__ as m
+    for name, value in {**GOOD, "GITHUB_ACTIONS": "true"}.items():
+        monkeypatch.setenv(name, value)
+    assert m.cmd_preflight(None) == 0
+    shown = capsys.readouterr()
+    assert json.loads(shown.out) == {"ok": True, "problems": [], "warnings": warned}
+    assert shown.err == f"::warning title=Quadrahelm settings::{warned[0]}\n"
+
+
+def test_a_limit_inside_the_share_gives_no_warning(monkeypatch):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
+    app = Installed()
+    monkeypatch.setattr(qa_repos, "review_app", lambda e: (app, app.installation()))
+    warned = []
+    assert preflight.problems(dict(GOOD), warned) == [] and warned == []
 
 
 def test_wrong_app_permissions_are_named(monkeypatch):

@@ -772,12 +772,15 @@ def test_round_four_edge_cases():
     gh = GH([pr()], files=[CODE, helper])
     c = ctx(gh, [Model("anthropic"), Model("openai", [PASS])])
     assert qa.run(c)[0]["status"] == "reviewed: qa:pass" and c.made["ws"] == []
-    # A budget refusal inside the fixer is recorded (never repeated blindly).
+    # A budget refusal inside the fixer is recorded and not held against it (never repeated blindly).
     gh = GH([pr()])
     c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])], fixer_kw={"boom": BudgetRefused("cap"), "call_first": True})
     qa.run(c)
-    assert qa.run(c)[0]["status"] == "a person decides (no fixer)"     # fix errored; nobody else may fix
-    assert qa.records(gh, 7, LOGIN, SECRET)[-2]["kind"] == "fix"
+    assert qa.run(c)[0]["status"] == "deferred: not sent: cap"
+    cut = qa.records(gh, 7, LOGIN, SECRET)[-1]
+    assert cut["kind"] == "fix" and cut["stopped"] and cut["reason"] == "budget" and cut["cost_usd"] > 0
+    said = len(gh.comments[7])
+    assert qa.run(c)[0]["status"] == "waiting for the budget" and len(gh.comments[7]) == said
     # Absurd numbers in a reply are unreadable, not a crash after billing.
     assert qa.parse('{"verdict":"changes","findings":[{"severity":"major","line":1e999,"problem":"p"}]}') is not None
     # One unreadable reply plus one outage defers instead of parking the head.
