@@ -347,6 +347,30 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 
 The classic tables remain at `/tower`; the Control Centre stays at `/admin`.
 
+## On display glasses
+
+`/glasses` is one 600 by 600 screen for glasses with a small display, first of
+all Meta Ray-Ban Display. It moves with the arrow keys and Enter, which is how
+the wrist band's swipes and pinch arrive. In a browser, swipe and tap work too.
+
+- **It only reads.** It asks for `/api/jarvis/state` and `/api/jarvis/events`,
+  listens to `/api/jarvis/stream`, and sends nothing. Decisions are made on a
+  phone or computer.
+- **It is behind the same sign-in** as the dashboard, for administrators only. If
+  the session ends while it is open, it clears what it was showing.
+- **The figures are the server's `summary`**, for every connected project
+  together: agents working, open tasks, tasks that need you, and stages passed
+  in 24 hours. A figure that wasn't read shows as unknown, never 0, and old data
+  says how old it is.
+- **Spend is what finished stages cost in the last 24 hours**, in dollars, from
+  their journal records. When a stage didn't say, or a task has more records
+  than the page is sent, it reads "at least".
+- **The small graphs** show only what the page has seen since it was opened.
+
+**Not proven yet.** It has been tried in Chrome, not on real glasses. A sign-in
+lasts 12 hours, and typing a password with a wrist band is not practical, so
+signing in on the glasses still needs its own design.
+
 ## Limitations (Phase 1)
 
 - Missions are planned, not run, on connected repositories. Memory, simulation
