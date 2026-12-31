@@ -547,3 +547,14 @@ result, and a lesson is `worse` when fewer runs were accepted with it or more
 defects were missed. `--flag` then tells the maintainers on the memory issue,
 naming the earlier version. A person decides: a :-1: withdraws the lesson, and
 removing it undoes that. No lesson is withdrawn or promoted by itself.
+
+`runtime/lesson_trial.py` makes those pairs. It retrieves lessons as a live build
+does, then gives each held-out task they match to the same builder and reviewer
+twice, with the lessons and without. Only the builder's brief differs. It reports
+accepted work, defects the reviewer missed, retries and cost including the
+review. A task no lesson matches is not run. It says memory `helps` or `harms`
+only when at least 10 pairs are known and luck alone would split the pairs that
+differ this unevenly at most 5% of the time, so at least five must differ, all the
+same way. With three held-out tasks, runs of one task are not fully independent:
+read a narrow result with care. No command or workflow calls it yet, so it cannot
+spend anything.
