@@ -717,17 +717,18 @@
   }};
 
   // ---- Behind the scenes: what runs by itself, and the parts inside every task
-  const JOBS = [["ledgerslab", "Picks up ready tasks", "Builds, reviews and tests each one with different AIs.", "Every hour, and when a task is ready"], ["missions", "Works on your other repositories", "Moves approved missions forward. It never merges.", "Every hour"],
-    ["self-improve", "Weekly self-improvement", "Agents study their own results and propose one change.", "Looks every day, works once a week"], ["elastic", "Bigger agent teams", "Splits one large task between many agents.", "When you start it"], ["bench", "Benchmark tests", "Measures whether a change made the agents better.", "When you start it"], ["preflight", "Settings check", "A free check before any paid work.", "When you start it"]];
+  const JOBS = [["", "Watchdog alerts", "Tells you when the agents stop or stall.", "On where it is set up"], ["self-improve", "Weekly self-improvement", "Agents study their own results and propose changes.", "Off unless switched on"], ["elastic", "Bigger agent teams", "More agents share one task when it needs them.", "Off unless switched on"],
+    ["", "Two AIs compete", "Two companies build the same task and the better one goes forward.", "For tasks you label"], ["bench", "Benchmark tests", "Measure whether a change made the agents better.", "Runs when asked"], ["preflight", "Settings check", "A free check before any paid work.", "Before paid work"],
+    ["", "Spend and waste report", "Shows where money went and what was redone.", "Report"], ["ledgerslab", "Picking up tasks", "Builds, reviews and tests each ready task with different AIs.", "Every hour, and when a task is ready"], ["missions", "Your other repositories", "Moves approved missions forward. It never merges.", "Every hour"]];
   const PARTS = {scout: ["A free look first", "Reads the task before any money is spent, and flags what is unclear."], router: ["Choosing the model", "Picks the builder from measured results, not by turn."], redteam: ["Red team", "Tries to break each change after the review and before the final check."], compete: ["Two builds compared", "Two AI companies build the same task, and the better one goes forward."], evidence: ["What is proven", "Shows what a task’s signed records actually prove, and nothing more."], context: ["Shared task context", "Saves a signed picture of the project, so agents don’t lose their place."], elastic: ["Splitting big tasks", "Breaks a large task into parts and sizes the team to fit."], workforce: ["Calling in help", "Adds another agent when a team is stuck."], bench: ["Exam before changes", "Every change to models or prompts must pass a fixed set of tasks first."], rsi: ["Judging a new version", "Tests a proposed agent version against the current one before a person decides."], repo_profile: ["Learning a new repository", "Reads a newly connected repository to understand how it is built."], worker: ["Long jobs", "Keeps work going when a job would run out of time."]};
-  PAGES.behind = {title: "Behind the scenes", sub: "What runs quietly in the background, and when I last saw it run", mount(root) {
+  PAGES.behind = {title: "Behind the scenes", sub: "What runs quietly in the background. I can’t see from here which are switched on for you.", mount(root) {
     const jobs = h("div", {class: "card-grid bh"});
-    root.append(jobs, h("p", {class: "muted"}, "I read only the latest runs, and I can’t see which switches are on. ", h("a", {href: link("runs"), text: "All the runs I can see"})),
+    root.append(jobs, h("p", {class: "muted"}, "I read only the latest runs, so an older one shows as not seen. ", h("a", {href: link("runs"), text: "All the runs I can see"})),
       panel("Inside every task", {note: `${Object.keys(PARTS).length} parts`}, h("div", {class: "drows"}, Object.entries(PARTS).map(([k, [name, text]]) => drillRow(recordHref("part", k), name, text)))));
     return {update() {
       const seen = state ? state.runs || [] : [];
-      jobs.replaceChildren(...JOBS.map(([flow, name, text, often]) => { const last = seen.filter((x) => x.workflow === flow).sort((a, b) => (b.started || 0) - (a.started || 0))[0], word = last && (last.conclusion || last.status || "unknown").replace(/_/g, " ");
-        return h(last ? "a" : "article", {class: "glass stat", href: last ? recordHref("run", last.id) : null}, h("h3", {text: name}), h("p", {text}), h("p", {class: "muted", text: often}), badge(last ? `${word}${last.started ? ", " + ago(last.started) : ""}` : "no recent run seen", !last ? "" : word === "success" ? "good" : word === "failure" ? "bad" : ACTIVE_RUN.includes(last.status) ? "live" : "")); }));
+      jobs.replaceChildren(...JOBS.map(([flow, name, text, often]) => { const last = flow && seen.filter((x) => x.workflow === flow).sort((a, b) => (b.started || 0) - (a.started || 0))[0], word = last && (last.conclusion || last.status || "unknown").replace(/_/g, " ");
+        return h(last ? "a" : "article", {class: "glass stat", href: last ? recordHref("run", last.id) : null}, h("h3", {text: name}), h("p", {text}), badge(often, "live"), !flow ? null : badge(last ? `${word}${last.started ? ", " + ago(last.started) : ""}` : "no recent run seen", !last ? "" : word === "success" ? "good" : word === "failure" ? "bad" : ACTIVE_RUN.includes(last.status) ? "live" : "")); }));
     }};
   }};
 
@@ -791,7 +792,15 @@
       const nodes = h("div"), ags = h("div"), beam = h("div", {class: "lbeam", hidden: true}), bar = h("div", {class: "lbar", role: "region", "aria-label": "Quadrahelm suggests"});
       const est = h("div", {class: "lest", role: "tooltip", hidden: true});
       box.append(h("div", {class: "core", "aria-hidden": "true"}), nodes, ags, beam, bar);
-      root.append(box); document.body.append(est);
+      const mine = h("div", {class: "dep-agents"}), waiting = h("div", {class: "drows"}), free = h("span", {class: "muted"});
+      root.append(h("section", {class: "glass panel"}, h("header", {}, h("h2", {text: "Your agents"}), free), mine), panel("Work they could pick up", {note: "say who should take it"}, waiting), box); document.body.append(est);
+      function lists() {
+        const tm = team(), list = work(), busy = tm.filter((x) => x.busy).length;
+        free.textContent = !tm.length ? "none seen yet" : busy ? `${busy} working, ${tm.length - busy} free` : tm.length === 1 ? "free" : `all ${tm.length} are free`;
+        mine.replaceChildren(...tm.map((x) => h("a", {class: "dep-agent", href: x.busy ? agentHref(x.busy.peer) : link("agents")}, vav(x.v, 34), h("b", {text: vendorName(x.v)}), h("small", {text: x.busy ? `${FN[x.busy.current.function] || "Working"} #${x.busy.current.number}` : "Free"}))));
+        const idle = list.filter((t) => !t.job && (t.phase || {}).state !== "working" && !t.prs.some((p) => p.state === "open"));
+        waiting.replaceChildren(...(idle.length ? idle.map((t) => drillRow(taskHref(t), t.title, `Task ${t.number} · ${t.project}`, badge(needsYou(t) ? "needs you" : "waiting", needsYou(t) ? "warn" : "live"))) : [h("p", {class: "muted", text: "Nothing is waiting for an agent."})]));
+      }
       let picked = null, drag = null, dragged = false, declined = false, layout = {};
       const W = () => box.clientWidth, H = () => box.clientHeight;
       // Only real agent work (labelled agent-task): settings issues such as Missions never appear.
@@ -903,7 +912,7 @@
       const onKey = (e) => { if (e.key === "Escape" && picked) { picked = null; draw(); } };
       window.addEventListener("keydown", onKey);
       const onResize = () => draw(); window.addEventListener("resize", onResize);
-      return {update: draw, leave() { window.removeEventListener("resize", onResize); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); window.removeEventListener("keydown", onKey); est.remove(); }};
+      return {update() { if (state) lists(); draw(); }, leave() { window.removeEventListener("resize", onResize); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", cancel); window.removeEventListener("keydown", onKey); est.remove(); }};
     },
   };
 
@@ -1252,34 +1261,25 @@
 
   // ---- Pull requests
   PAGES.prs = {
-    title: "Work", nav: "tasks", sub: "Pull requests linked to tasks",
+    title: "Pull requests", nav: "tasks", sub: "Pull requests linked to tasks",
     mount(root, r) {
-      const f = PR_FILTERS[r.q.get("f")] ? r.q.get("f") : "open";
-      let q = (r.q.get("q") || "").toLowerCase();
-      const head = h("div", {class: "toolbar"}), count = h("div", {class: "count-line"}), tbody = h("tbody");
-      root.append(h("p", {class: "lede", text: "Pull requests Quadrahelm links to a task (up to two per task). Review and merging happen on GitHub; merges to main stay with you."}), head,
-        h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), count,
-        h("div", {class: "glass table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Pull request", "State", "Task", "Branch", "GitHub"].map((x) => h("th", {text: x})))), tbody)));
-      function draw() {
-        if (!needState(tbody)) return;
-        const all = prs(), counts = Object.fromEntries(Object.entries(PR_FILTERS).map(([k, [, fn]]) => [k, all.filter(fn).length]));
-        head.replaceChildren(filterChips("prs", PR_FILTERS, f, counts));
-        const list = all.filter(PR_FILTERS[f][1]).filter((p) => !q || `#${p.number} ${p.number} ${p.title} ${p.branch}`.toLowerCase().includes(q.replace(/^#/, "")) || `#${p.number}` === q);
-        count.textContent = `${plural(list.length, "pull request")} · ${PR_FILTERS[f][0].toLowerCase()}`;
-        tbody.replaceChildren(...list.map((p) => {
-          const task = state.tasks.find((t) => t.project === p.project && t.prs.some((x) => x.number === p.number));
-          const tr = h("tr", {},
-            h("td", {class: "title-cell"}, h("b", {}, p.url ? h("a", {class: "gh", href: p.url, target: "_blank", rel: "noopener noreferrer", title: "Open on GitHub", text: `#${p.number} ${p.title}`}) : `#${p.number} ${p.title}`), h("div", {class: "muted", text: p.project})),
-            h("td", {"data-label": "State"}, badge(p.state + (p.draft ? " · draft" : ""), p.state === "merged" ? "good" : p.state === "open" ? "live" : "")),
-            h("td", {"data-label": "Task"}, task ? h("a", {href: taskHref(task), text: `#${task.number}`}) : "—"),
-            h("td", {"data-label": "Branch", class: "mono", text: p.branch || "unknown"}),
-            h("td", {"data-label": "GitHub"}, ext("Open", p.url)));
-          rowLink(tr, recordHref("pr", p.id));
-          return tr;
-        }));
-        if (!list.length) tbody.append(h("tr", {}, h("td", {colspan: "5", class: "muted", text: "No pull requests match."})));
+      let q = (r.q.get("q") || "").toLowerCase(), gone = false;
+      const body = h("div", {class: "stack"});
+      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task). Review and merging happen on GitHub; merges to main stay with you."}));
+      function row(p) {
+        const task = state.tasks.find((t) => t.project === p.project && t.prs.some((x) => x.number === p.number)), qa = qaRow(p.project + "#" + p.number);
+        const yours = p.state === "open" && !p.draft && ((task && needsYou(task)) || (qa && ["passed", "advisory", "person"].includes(qa.state)));
+        return drillRow(recordHref("pr", p.id), p.title, `Pull request ${p.number}${task ? ` for task ${task.number}` : ""} · ${p.project}`, badge(yours ? "needs you" : p.state + (p.draft ? ", draft" : ""), yours ? "warn" : p.state === "merged" ? "good" : p.state === "open" ? "live" : ""));
       }
-      return {update: draw};
+      function draw() {
+        if (gone || !needState(body)) return;
+        const all = prs().filter((p) => !q || `#${p.number} ${p.number} ${p.title} ${p.branch}`.toLowerCase().includes(q.replace(/^#/, "")) || `#${p.number}` === q);
+        const groups = [["Open now", all.filter(PR_FILTERS.open[1]), 1], ["Merged", all.filter(PR_FILTERS.merged[1]), 0], ["Closed, not merged", all.filter(PR_FILTERS.closed[1]), 0]];
+        body.replaceChildren(...groups.filter(([, l, always]) => l.length || (always && !q)).map(([name, l, now]) => panel(name, {note: now || l.length <= 40 ? String(l.length) : `latest 40 of ${l.length}`}, h("div", {class: "drows"}, l.length ? l.sort((a, b) => b.number - a.number).slice(0, now ? 200 : 40).map(row) : h("p", {class: "muted", text: "Nothing is open."})))));
+        if (!body.children.length) body.append(stateBox("No pull requests match."));
+      }
+      if (!qaBoard) readHome().then(draw);
+      return {update: draw, leave() { gone = true; }};
     },
   };
 
@@ -1294,7 +1294,7 @@
     waiting: ["No verdict on this version", (p) => !["changes", "passed", "advisory"].includes(p.state)],
   };
   PAGES.qa = {
-    title: "Work", nav: "tasks", sub: "What independent QA found on each open pull request",
+    title: "QA reviews", nav: "tasks", sub: "What independent QA found on each open pull request",
     mount(root, r) {
       const f = QA_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase(), data = null, gone = false;
@@ -1348,7 +1348,7 @@
 
   // ---- Runs
   PAGES.runs = {
-    title: "Work", nav: "tasks", sub: "GitHub Actions jobs for the autonomous workforce",
+    title: "Runs", nav: "tasks", sub: "GitHub Actions jobs for the autonomous workforce",
     mount(root, r) {
       const f = RUN_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1448,7 +1448,7 @@
 
   // ---- Journal
   PAGES.journal = {
-    title: "Work", nav: "tasks", sub: "Signed stage records written by the runtime",
+    title: "Journal", nav: "tasks", sub: "Signed stage records written by the runtime",
     mount(root, r) {
       const f = JOURNAL_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1557,7 +1557,7 @@
 
   // ---- Controls
   PAGES.controls = {
-    title: "Settings", nav: "settings", sub: "Controls: kill switches, pauses and the audit trail",
+    title: "Safety", nav: "settings", sub: "Kill switches, pauses and the audit trail",
     mount(root) {
       const body = h("div", {class: "stack"}, stateBox("Loading controls…"));
       root.append(body);
@@ -1625,7 +1625,7 @@
 
   // ---- Missions
   PAGES.missions = {
-    title: "Projects", nav: "projects", sub: "Missions: plan work on connected repositories",
+    title: "Missions", nav: "projects", sub: "Plan work on connected repositories",
     mount(root) {
       const app = h("p", {class: "muted"}), tenants = h("ul", {class: "items"}), list = h("ul", {class: "items"}), detail = h("section", {class: "glass panel", hidden: true});
       const install = h("a", {class: "primary", target: "_blank", rel: "noopener", hidden: true, text: "Connect a repository on GitHub ↗"});
@@ -2096,7 +2096,7 @@
   // ---- Map
   let agentFilter = null, showDone = false;
   PAGES.map = {
-    title: "Deploy", nav: "deploy", sub: "The dependency graph of agents, tasks and pull requests",
+    title: "Agent map", nav: "deploy", sub: "The dependency graph of agents, tasks and pull requests",
     mount(root, r) {
       agentFilter = r.q.get("agent") ? "agent:" + r.q.get("agent") : null;
       const chips = h("div", {class: "chips"});
@@ -2336,7 +2336,7 @@
   }
 
   PAGES.replay = {
-    title: "Work", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : "Time Machine · Historical replay",
+    title: "History", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : "Time Machine · Historical replay",
     mount(root, r) {
       if (r.q.get("live") === "1") return watchLive(root, r);
       const range = h("select", {"aria-label": "Window"}, [["6", "last 6 hours"], ["24", "last 24 hours"], ["72", "last 3 days"], ["168", "last 7 days"]].map(([v, t]) => h("option", {value: v, text: t})));
@@ -2346,8 +2346,11 @@
       const scrub = h("input", {type: "range", class: "replay-scrub", min: "0", max: "1000", value: "0", "aria-label": "Timeline"});
       const log = h("ol", {class: "feed replay-log"});
       const slot = h("div", {class: "map-slot"});
-      // As drawn: the Time Machine controls on top; the map and the timeline below.
-      root.append(panel("Time Machine", {note: "replays recorded events on the map"}, h("div", {class: "replay-controls"}, play, scrub, h("label", {}, "From ", range), h("label", {}, "Speed ", speed),
+      // As approved: what happened, newest first; then the Time Machine that plays it back on the map.
+      const past = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      const TONE = {"pr.merged": "good", "stage.passed": "good", "stage.rejected": "bad", "stage.failed": "bad"};
+      root.append(panel("What happened", {note: past.length > 40 ? `the latest 40 of ${past.length} real records` : `${plural(past.length, "real record")}, newest first`}, h("div", {class: "drows"}, past.length ? past.slice(0, 40).map((e) => drillRow(recordHref("event", e.id), describeEvent(e), stamp(e.ts), badge(VERB[e.kind].toLowerCase(), TONE[e.kind] || "live"))) : h("p", {class: "muted", text: "Nothing recorded yet."}))),
+        panel("Time Machine", {note: "replays recorded events on the map"}, h("div", {class: "replay-controls"}, play, scrub, h("label", {}, "From ", range), h("label", {}, "Speed ", speed),
           h("a", {class: "btn", href: link("replay", {live: 1}), text: "Watch live"}))),
         h("div", {class: "grid-2 replay-grid"}, h("div", {class: "stack"}, slot), panel("Timeline", {note: "historical, not live"}, log)));
       const shell = $("map-shell");
@@ -2547,7 +2550,7 @@
 
   // ---- Performance
   PAGES.performance = {
-    title: "Spend", nav: "ledger", sub: "Performance, measured from observed journal outcomes",
+    title: "Performance", nav: "ledger", sub: "Measured from observed journal outcomes",
     mount(root) {
       const box = h("div", {class: "card-grid"});
       root.append(h("p", {class: "lede", text: "Unknown values stay unknown. Single-agent baselines are not yet measured, so no comparison is claimed."}), box);
@@ -2580,7 +2583,7 @@
 
   // ---- Collective memory
   PAGES.memory = {
-    title: "Learning", nav: "learning", sub: "Collective memory: lessons validated against real outcomes",
+    title: "Collective memory", nav: "learning", sub: "Lessons validated against real outcomes",
     mount(root, r) {
       const f = ["all", "validated", "unverified"].includes(r.q.get("f")) ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase();
@@ -2621,8 +2624,9 @@
       // As drawn: Voice and Appearance on the left, Data sources on the
       // right; capabilities and the session controls kept below them.
       const sources = h("ul", {class: "src-list"}), caps = h("div"), prefsBox = h("div"), looks = h("div"), session = h("div");
-      root.append(h("div", {class: "grid-2 settings-grid"},
-        h("div", {class: "stack"}, panel("You and voice", {note: "switches are kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
+      const youBox = h("div");
+      root.append(panel("You and me", {note: "kept with your sign-in"}, youBox), h("div", {class: "grid-2 settings-grid"},
+        h("div", {class: "stack"}, panel("Voice", {note: "kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
         h("div", {class: "stack"}, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
@@ -2636,10 +2640,14 @@
       const soundBox = h("input", {type: "text", id: "say-as", maxlength: "30", autocomplete: "off", value: prefs.sayAs && prefs.sayAs.name === myName() ? prefs.sayAs.as : "", placeholder: "Vid-yah", on: {change: (e) => {
         const as = Talk.nameIn(e.target.value); if (e.target.value.trim() && !as) { saved.textContent = "Letters only, please, written the way it sounds."; return; }
         prefs.sayAs = as ? {name: myName(), as} : null; savePrefs(); saved.textContent = as ? "Saved: I'll say it like that." : "Saved: I'll say it as it's spelt."; }}});
-      prefsBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
+      const dots = h("div", {class: "dots", role: "group", "aria-label": "Colour"}, [["blue", "#1C7DFF"], ...["red", "orange", "gold", "yellow", "green", "teal", "purple", "pink", "silver"].map((n) => [n, Look.parse(n).hex])].map(([n, hex]) => {
+        const on = n === "blue" ? !prefs.look : prefs.look === hex;
+        return h("button", {type: "button", title: n, "aria-label": n, "aria-pressed": String(on), on: {click: () => change({do: "colour", to: n})}}, h("i", {style: "background:" + hex})); }));
+      youBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
         h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox),
         h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
-        whoBox,
+        h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox);
+      prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
         pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap anywhere or clap twice to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
@@ -2650,10 +2658,6 @@
       looks.append(h("div", {class: "btn-row", role: "group", "aria-label": "Appearance"}, [["dark", "Dark"], ["light", "Light"], ["system", "Match my system"]].map(([k, l]) =>
             h("button", {type: "button", class: "chip" + ((prefs.theme || "dark") === k ? " on" : ""), "aria-pressed": (prefs.theme || "dark") === k ? "true" : "false", text: l,
               on: {click: () => { prefs.theme = k; savePrefs(); applyTheme(); saved.textContent = `Saved: appearance ${l.toLowerCase()}.`; mount(); }}}))),
-        h("div", {class: "dots", role: "group", "aria-label": "Colour"}, [["blue", "#3F6BFF"], ...["red", "orange", "gold", "green", "teal", "purple", "pink", "silver"].map((n) => [n, Look.parse(n).hex])].map(([n, hex]) => {
-          const on = n === "blue" ? !prefs.look : prefs.look === hex;
-          return h("button", {type: "button", title: n, "aria-label": n, "aria-pressed": String(on), on: {click: () => change({do: "colour", to: n})}}, h("i", {style: "background:" + hex})); })),
-        h("p", {class: "muted", text: "Or say “make it red”, any colour you like. “Go back to blue” undoes it."}),
         h("p", {class: "muted", text: "Motion is kept to a minimum, and switched off when your device asks for reduced motion."}));
       return {
         update() {
