@@ -20,7 +20,7 @@
       shown.forEach((n, k) => { out[n] = {x: 14 + (k % cols) * (w + g), y: base + Math.floor(k / cols) * (h + g), w, h, yaw: 0}; });
       base -= 12;
     } else {
-      const lanes = (W >= 1060 ? WIDE : NARROW).map((l) => l.filter((n) => names.includes(n))), two = lanes.length === 4, g = 20;
+      const lanes = (W >= 1060 ? WIDE : NARROW).map((l) => l.filter((n) => names.includes(n))), two = lanes.length === 4, g = Math.max(20, W / 55);  // they lean, so a wider screen needs a wider gap
       width = Math.max(330, W * (two ? .37 : .44));
       const side = (W - width) / 2 - 16, inner = two ? (side - g) * .57 : side, outer = side - g - inner;
       lanes.forEach((lane, l) => {

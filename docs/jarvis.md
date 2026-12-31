@@ -107,12 +107,20 @@ button work. Filters and searches are kept in the address (for example
 
 | Address | What it holds |
 |---|---|
-| `#/` | Dashboard. Each number links to the filtered records it counts |
+| `#/` | Home: the globe with small panels round it. Each opens the screen behind its figure |
+| `#/more` | Every screen, the project filter, light or dark, stop all agents, and your account |
 | `#/needs-you` | Decisions (tasks labelled `needs-human` or awaiting approval), warnings, security concerns and informational signals, kept apart. Decisions show the reason, the agent’s recommendation, issue and PR links, and the actions you are allowed to take |
 | | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and listed under Up next as "On hold", after the work that can start. This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. Up next shows the first six rows and says how many more are in All work |
 | `#/agents`, `#/agents/<peer>` | The workforce and each agent’s profile: assignment, model and provider, tests, budget, blockers and retries, recent activity |
 | `#/tasks`, `#/tasks/<n>` | Searchable tasks with filters; each task’s facts, blockers, PRs and journal |
-| `#/prs`, `#/runs`, `#/journal`, `#/ledger` | Evidence records |
+| `#/merge` | Pull requests that passed QA and are yours to merge, on GitHub |
+| `#/newtask` | A new agent task, with its limit, and a cost and time estimate once five similar jobs have finished |
+| `#/prs`, `#/qa`, `#/runs`, `#/journal`, `#/ledger`, `#/calls` | Evidence records. `#/calls` lists single paid calls from `/api/control/calls` |
+| `#/record/<kind>/<id>` | One original record, with its link to GitHub where it has one |
+| `#/you` | What it remembers about you |
+| `#/behind` | What runs in the background and the parts inside every task |
+| `#/log` | What it changed for you, with undo, then what the agents did |
+| `#/tour` | The first-visit tour |
 | `#/map`, `#/replay`, `#/performance` | Live map, Time Machine and outcomes |
 | `#/controls`, `#/missions`, `#/memory`, `#/settings` | Control Centre switches and audit trail, missions, collective memory, data sources and preferences |
 | `#/command` | The full conversation with Quadrahelm |
@@ -152,7 +160,8 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **“Shut up”, “quiet” or “stop”** silences it straight away. The panel says *Quiet*, and it then acts only on its name or “wake up” (add a request in the same breath if you like). **“Bye”** closes the microphone; tap to start again. “Stop everything” is not one of these: it still proposes stopping the agents.
 - **What leaves the device.** While the microphone is open its level is measured in the page. A clip is sent to ElevenLabs only when someone speaks, *including while it is quiet*, because that is how it hears its name; those words are not shown, kept or given to the model. It closes the microphone by itself after ten minutes without a request, or after 40 things said while quiet that weren't meant for it. Each spoken turn uses two of the day's `JARVIS_VOICE_DAILY_LIMIT` requests.
 - **One voice.** Replies use the ElevenLabs voice throughout. If it fails, the words stay on screen, the panel says why, and no other voice takes over. The browser's own voice is used only when no ElevenLabs voice is set up.
-- **Your name.** “Call me …” changes what it calls you, says it back and saves it on this device. It is in Settings under **What I call you**, and “what's my name?” answers from there.
+- **Your name.** “Call me …” changes what it calls you, says it back and keeps it with your sign-in. It is in Settings under **You and me**, and “what's my name?” answers from there.
+- **What it remembers about you.** “Remember that …” keeps up to 60 short facts, your name, how it sounds and your colour, and “forget …” removes one (`runtime/personal.py`, `/api/jarvis/me`). They follow your sign-in to any device and are filed under a hash of your Google email or GitHub account, never the address itself. Everyone who uses the administrator password shares one memory. Facts go to the model with your questions, as things you said, not as instructions. Passwords, keys and card numbers are refused, and a memory unused for a year is deleted.
 - **Asking for changes.** The model can act on the page as well as answer: change its colours, light or dark, who answers, your name and the switches in Settings, or play the briefing. “Undo that” puts the last change back. These touch only your own page. Anything that spends, merges, deploys or deletes is still a proposal you confirm.
 - **Colours.** “Make it red” (or yellow, green and so on) recolours the page and the globe at once; text keeps its contrast, and colours with a meaning, such as red for a failure, stay. “Go back to blue” returns to normal (`look.js`).
 - **Who answers.** On automatic, the LLM Layer picks the model for each answer and the reply shows which one it was. Name a company or a model (“use Claude”, “switch to Grok”) and it is used until you say “go back to automatic”. If that company can't answer, the reply says so instead of quietly using another.
@@ -162,7 +171,7 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - One controller owns the microphone, the wake word and Quadrahelm's voice, so they never fight; the wake word pauses while you talk. Quadrahelm's own voice is kept out of the microphone (echo cancellation, and its audio is never routed into the microphone's level meter), and a turn ends when you stop talking, measured against the room's own noise level.
 - If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated, and no second model call is made. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
 - The spend meter's "AI answers today" adds up only the costs that were reported. An answer with no reported cost, or a call that failed after it was sent, is shown as cost unknown, never as $0. A request that was never sent (no key on the host, or a connection that never opened) is not counted.
-- The conversation stays in the Quadrahelm panel on the right; replies never pop up and vanish. Hide the panel with its ⇥ button.
+- What it says stays under the globe. **Conversation** (`#/command`) holds everything said.
 - **Deploy (the live map):** drag or tap an agent onto a task or pull request to send it there. Quadrahelm asks you to confirm, then adds an `agent:<vendor>` (build and fix) or `reviewer:<vendor>` (review) label, replacing any earlier choice for that role. The writer may add or remove only these eight labels (`agent:` and `reviewer:` with `anthropic`, `openai`, `google` or `xai`). The runtime treats it as an order preference only, and only for the first build: a fix round, a failover or a recruited builder is never redirected, and a vendor already involved in the change is still excluded, so no model reviews its own work, and the red team is never chosen by hand. Ledger's Lab tasks only, and only when writes are configured.
 - **The background** shows real work: a pulse of light for each run or stage that starts (teal), each review result (violet) and each merge (green, with a ring). The pulses are decoration; Live activity on Home is the record you can open. After five minutes with nothing happening, the grid dims. All motion stops when your device asks for reduced motion.
 - **The microphone** asks one question by voice.
@@ -204,8 +213,7 @@ multi-agent orchestration layer), reads a briefing and waits for a question. Say
 - **Music** (`stage-music.js`) is an original piece made in the browser from notes in the
   code, so there is no recording and nothing licensed.
 - **Settings** has switches for the intro and its music, and “Play the intro now”.
-  It does not open by itself when the device asks for reduced motion, and it does
-  not open at all without WebGL.
+  It does not open by itself when the device asks for reduced motion. It needs no 3D graphics.
 
 ### Voice details
 

@@ -23,7 +23,8 @@ h1 .welcome { display: block; }
 .sign-pair .eyebrow { display: flex; margin: 0; }
 .ll-logo { display: block; overflow: visible; }
 .card { width: min(380px, 100%); display: grid; gap: 12px; padding: 20px; text-align: left; background: #0A1029E6; border: 1px solid #3E9BFF66; border-radius: 18px; box-shadow: 0 0 40px #1C7DFF3D; }
-.card + .card { margin-top: 12px; }
+.card form, .card .team { display: grid; gap: 12px; }
+body:has(#team:not([hidden])) #spot { width: min(340px, 26vh, 70vw); height: min(340px, 26vh, 70vw); }
 label { font-weight: 600; font-size: 14px; }
 .field { display: flex; align-items: center; border: 1px solid #3E9BFF66; border-radius: 12px; background: #050A1CE6; }
 .field:focus-within { border-color: #6FBEFF; box-shadow: 0 0 0 3px #1C7DFF55; }
