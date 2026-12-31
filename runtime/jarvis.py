@@ -337,7 +337,9 @@ class EventLog:
       data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS jarvis_events_ts ON jarvis_events(ts);
     CREATE TABLE IF NOT EXISTS jarvis_memory (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS jarvis_abilities (ts REAL NOT NULL, name TEXT NOT NULL, outcome TEXT NOT NULL);
     """
+    ABILITY_DAYS = 90
 
     def __init__(self, path=":memory:", clock=time.time):
         self.clock = clock
@@ -397,6 +399,23 @@ class EventLog:
     def put(self, k, v):
         with self._lock:
             self.db.execute("INSERT OR REPLACE INTO jarvis_memory(k,v) VALUES (?,?)", (k, json.dumps(v)))
+
+    def note_ability(self, name, outcome):
+        """Something Quadrahelm was asked for that no command covers: when, a general name, and how it went."""
+        if outcome not in ("worked", "failed", "refused"):
+            raise ValueError("outcome must be worked, failed or refused")
+        now = self.clock()
+        with self._lock:
+            self.db.execute("DELETE FROM jarvis_abilities WHERE ts<?", (now - self.ABILITY_DAYS * 86400,))
+            self.db.execute("INSERT INTO jarvis_abilities(ts,name,outcome) VALUES (?,?,?)", (now, name, outcome))
+
+    def abilities(self, limit=40):
+        """The names used in the last 90 days, most asked for first."""
+        with self._lock:
+            rows = self.db.execute("SELECT name FROM jarvis_abilities WHERE ts>=? GROUP BY name "
+                                   "ORDER BY COUNT(*) DESC, name LIMIT ?",
+                                   (self.clock() - self.ABILITY_DAYS * 86400, int(limit))).fetchall()
+        return [r[0] for r in rows]
 
     @staticmethod
     def _row(r):

@@ -3,7 +3,9 @@
 // Quadrahelm (D minor pentatonic, 132 beats a minute), three bars that build and then eight that
 // repeat. It is synthesised from the notes below, so there is no recording and nothing licensed.
 // It runs as a worker, so the page never waits for it.
-const RATE = 44100, BEAT = 60 / 132, STEP = BEAT / 4, BAR = 4 * BEAT, BARS = 11;
+const RATE = 44100, BARS = 11;
+// The same tune whatever the day: slower with lighter drums when it is calm, faster and harder when something is urgent.
+const MOODS = {calm: [112, .8], busy: [132, 1], urgent: [144, 1.15]};
 const D = 38, F = 41, G = 43, C = 48, B = 46;
 // Each bar's notes: [sixteenth it starts on, note, length in sixteenths, 1 when the hand mutes it]
 const RIFF_A = [[0, D, 2, 0], [2, D, 1, 1], [3, D, 1, 1], [4, D, 1, 1], [6, F, 2, 0], [8, G, 3, 0], [11, D, 1, 1], [12, D, 1, 1], [13, D, 1, 1], [14, F, 2, 0]];
@@ -12,7 +14,8 @@ const RIFF_C = [[0, B, 6, 0], [6, B, 2, 1], [8, C, 6, 0], [14, C, 2, 1]];
 const RIFF_D = [[0, G, 6, 0], [6, F, 2, 0], [8, D, 4, 0], [12, D, 1, 1], [13, D, 1, 1], [14, C - 12, 2, 0]];
 const LOOP = [RIFF_A, RIFF_B, RIFF_A, RIFF_B, RIFF_A, RIFF_B, RIFF_C, RIFF_D];
 
-function song() {
+function song(mood) {
+  const [tempo, force] = MOODS[mood] || MOODS.busy, BEAT = 60 / tempo, STEP = BEAT / 4, BAR = 4 * BEAT;
   const total = Math.round(BAR * BARS * RATE), hz = (note) => 440 * Math.pow(2, (note - 69) / 12);
   const random = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 2147483648 - 1; };
   // A second-order Butterworth filter, in place.
@@ -72,16 +75,16 @@ function song() {
   for (let i = 0; i < 16; i++) { add(drums, 2 * BAR + i * STEP, snare, .12 + .75 * Math.pow(i / 15, 2)); if (i % 4 === 0) add(drums, 2 * BAR + i * STEP, kick, .8); }
   for (let b = 0; b < 8; b++) {
     const t = (3 + b) * BAR; if (b % 4 === 0) splash(t, .42);
-    for (const s of b % 2 ? [0, 6, 8, 10] : [0, 3, 8, 10]) add(drums, t + s * STEP, kick, 1);
+    for (const s of force > 1 ? [0, 4, 6, 8, 10, 12] : force < 1 ? [0, 8] : b % 2 ? [0, 6, 8, 10] : [0, 3, 8, 10]) add(drums, t + s * STEP, kick, 1);
     for (const s of b === 7 ? [4, 12, 13, 14, 15] : [4, 12]) add(drums, t + s * STEP, snare, s > 12 ? .6 : .95);
-    for (let s = 0; s < 16; s += 2) add(drums, t + s * STEP, hat, s % 4 ? .2 : .34);
+    for (let s = 0; s < 16; s += force > 1 ? 1 : 2) add(drums, t + s * STEP, hat, s % 4 ? .2 : .34);
   }
   const rise = high(shape(BAR, (q) => (hiss() + hiss()) * 1.2 * Math.pow(q / BAR, 2)), 2500); add(drums, 2 * BAR, rise, .29);
 
-  const out = [[left, right], [right, left]].map(([near, far], c) => { const x = new Float32Array(total); for (let i = 0; i < total; i++) x[i] = Math.tanh(1.05 * (.34 * near[i] + .13 * far[i] + .5 * deep[i] + .62 * drums[i] + .8 * cymbals[c][i])); return x; });
+  const out = [[left, right], [right, left]].map(([near, far], c) => { const x = new Float32Array(total); for (let i = 0; i < total; i++) x[i] = Math.tanh(1.05 * (.34 * near[i] + .13 * far[i] + .5 * deep[i] + .62 * force * drums[i] + .8 * cymbals[c][i])); return x; });
   let peak = 0; for (const x of out) for (const v of x) peak = Math.max(peak, Math.abs(v));
   for (const x of out) for (let i = 0; i < total; i++) x[i] *= .89 / peak;
   return {rate: RATE, build: 3 * BAR, end: total / RATE, sides: out};
 }
 if (typeof module !== "undefined") module.exports = {song};
-else self.onmessage = () => { const made = song(); self.postMessage(made, made.sides.map((x) => x.buffer)); };
+else self.onmessage = ({data}) => { const made = song(data); self.postMessage(made, made.sides.map((x) => x.buffer)); };
