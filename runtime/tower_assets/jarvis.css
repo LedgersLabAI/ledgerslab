@@ -676,6 +676,15 @@ body.page-wide.panel-shown .dock { display: flex; z-index: 50; box-shadow: 0 30p
 .settings-grid { align-items: start; }
 .pref { flex-direction: row-reverse; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .pref:last-of-type { border-bottom: 0; }
+.pref input[type=text], .pref select { min-height: 40px; box-sizing: border-box; margin: 0; padding: 8px 12px; font: inherit; color: var(--ink); background: var(--field); border: 1px solid var(--line-strong); border-radius: 10px; }
+.pref > span { flex: 1 1 auto; min-width: 0; }
+.pref.wide { flex-direction: column; align-items: stretch; gap: 8px; }
+.pref.wide input[type=text], .pref.wide select { flex: none; width: 100%; max-width: 320px; }
+.dots { display: flex; flex-wrap: wrap; gap: 6px; }
+.dots button { width: 40px; height: 40px; padding: 8px; border: 1px solid transparent; border-radius: 50%; background: none; cursor: pointer; }
+.dots button i { display: block; width: 100%; height: 100%; border-radius: 50%; }
+.dots button[aria-pressed=true] { border-color: var(--ink); }
+.msg .by { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
 .pref b { font-weight: 600; }
 .pref .muted { font-size: 13px; }
 input.switch { appearance: none; -webkit-appearance: none; flex: none; width: 40px; height: 24px; margin: 2px 0 0; border-radius: 999px; background: var(--line-strong); position: relative; cursor: pointer; transition: background .15s; }
@@ -1255,3 +1264,6 @@ ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
 .model-pick .seg { display: flex; }
 .model-pick .seg button { flex: 1; min-height: 32px; white-space: nowrap; }
 .model-note { margin: 5px 2px 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+/* Where the panel floats over a page instead of sitting beside it, the page must not show through. */
+body.page-wide.panel-shown .dock, body.folded.panel-shown .dock { background: var(--glass-strong); }
+@media (max-width: 760px) { body.panel-shown .dock { background: var(--glass-strong); } body.panel-shown .panel-open { display: none; } }

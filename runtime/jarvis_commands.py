@@ -17,7 +17,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from .budget import BudgetRefused
-from .providers import ProviderError, model_choice
+from .providers import ProviderError, company_choice, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.commands")
 
@@ -586,6 +586,13 @@ def assistant_failure(exc, adapter=None) -> str:
     found = _HTTP_STATUS.match(message)
     if found:
         status = int(found.group(1))
+        company = company_choice() if adapter == "layer" else None
+        if company and status in (402, 422, 429, 502, 503) and getattr(exc, "kind", None) != "refused":
+            # Only that company was asked. Say so, and how to go on.
+            from .jarvis_brain import COMPANIES
+            return (f"HTTP {status}: {COMPANIES[company]} couldn't answer; its key, credit or approval on the LLM "
+                    "Layer may need attention, or it isn't in the group of models you chose. "
+                    "Say \u201cgo back to automatic\u201d to carry on")
         if adapter == "layer" and model_choice() == "open":
             # Nothing else answers instead. A Layer without the choice refuses the request itself.
             if status == 422 and getattr(exc, "kind", None) == "invalid_request":
@@ -687,6 +694,8 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                     out[key] = result[key]
             out["reply"] = result.get("reply", "")
             out["assistant"] = True
+            who = getattr(jarvis.assistant.provider, "answered", None)
+            out["answered_by"] = who() if who else None
             return out
         except BudgetRefused as exc:
             note = (f"My language model is held by the spend controls ({str(exc)[:120]}), "
@@ -700,8 +709,11 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             # and the reason was only in the host's log (22 Dec 2026).
             log.warning("brain failed: %s", type(exc).__name__)
             res = respond(jarvis, text, context, can_write, name, owner, _brain=False)
-            res["reply"] = (f"My language model did not answer ({_failed(jarvis, exc)}), "
-                            "so I'm on built-in commands only. " + res.get("reply", ""))
+            why, own = _failed(jarvis, exc), res.get("reply", "")
+            if own.startswith("I didn't recognise") and "go back to automatic" in why:
+                own = ""                    # the reason says how to go on; the list of commands only buries it
+            res["reply"] = (f"My language model did not answer ({why}), "
+                            "so I'm on built-in commands only. " + own).strip()
             res["assistant_failed"] = True
             return res
 

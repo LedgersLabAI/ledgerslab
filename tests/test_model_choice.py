@@ -78,3 +78,46 @@ def test_the_page_gets_the_labels_and_only_where_there_is_a_choice():
     assert all(set(c) == {"id", "label", "note"} and c["label"] and c["note"] for c in shown)
     assert "keep or train" in shown[0]["note"] and "keep or train" in shown[1]["note"]
     assert Assistant(layer(Layer())).model_choices() is None
+
+
+def companies(monkeypatch, tmp_path, status=200, error=None, reply=None):
+    monkeypatch.setattr("runtime.providers.RETRY_DELAYS", ())
+    sent = []
+
+    def transport(method, url, headers, body, timeout):
+        sent.append(json.loads(body))
+        if error:
+            return status, json.dumps({"error": error}).encode()
+        return status, json.dumps({"text": '{"answer": "Hello."}', "provider": "anthropic", "model": "claude-x",
+                                   "selection": "proven", "cost_usd": 0.001, "usage": {}, **(reply or {})}).encode()
+    return chat(tmp_path, transport), sent
+
+
+def test_a_company_asked_for_by_name_is_the_only_one_asked(tmp_path, monkeypatch):
+    j, sent = companies(monkeypatch, tmp_path)
+    with choosing_models("all", "anthropic"):
+        out = respond(j, "how are things going, in a word")
+    assert sent[0]["providers"] == ["anthropic"] and sent[0]["model_pool"] == "all" and "model" not in sent[0]
+    assert out["answered_by"] == {"company": "anthropic", "model": "claude-x", "how": "proven"}
+
+
+@pytest.mark.parametrize("company", [None, "", "nobody", "Anthropic", ["anthropic"], 3])
+def test_with_no_known_company_the_request_is_unchanged(tmp_path, monkeypatch, company):
+    j, sent = companies(monkeypatch, tmp_path)
+    with choosing_models("private", company):
+        respond(j, "how are things going, in a word")
+    respond(j, "how are things going, in a word")
+    assert all("providers" not in s for s in sent)
+
+
+def test_a_company_that_cannot_answer_is_named_with_the_way_back(tmp_path, monkeypatch):
+    j, sent = companies(monkeypatch, tmp_path, 503, {"type": "not_configured"})
+    with choosing_models("all", "xai"):
+        said = respond(j, "how are things going, in a word")["reply"]
+    assert "Grok couldn't answer" in said and "go back to automatic" in said and len(sent) == 1
+
+
+def test_only_plain_values_about_who_answered_reach_the_page(tmp_path, monkeypatch):
+    j, _ = companies(monkeypatch, tmp_path, reply={"model": "<img src=x>", "selection": "Bad Value"})
+    with choosing_models("all"):
+        assert respond(j, "in a word?")["answered_by"] == {"company": "anthropic", "model": None, "how": None}
