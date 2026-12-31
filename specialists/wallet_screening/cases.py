@@ -29,6 +29,10 @@ CREATE TRIGGER IF NOT EXISTS entries_no_update BEFORE UPDATE ON entries
   BEGIN SELECT RAISE(ABORT, 'case entries are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS entries_no_delete BEFORE DELETE ON entries
   BEGIN SELECT RAISE(ABORT, 'case entries are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS wallets_no_update BEFORE UPDATE ON wallets
+  BEGIN SELECT RAISE(ABORT, 'the wallet index is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS wallets_no_delete BEFORE DELETE ON wallets
+  BEGIN SELECT RAISE(ABORT, 'the wallet index is append-only'); END;
 """
 DECISIONS = ("release", "refuse", "report")
 
@@ -77,7 +81,7 @@ class FileMark(Mark):
                 seq, digest = json.load(file)
         except FileNotFoundError:
             return 0, ""
-        except ValueError:
+        except (ValueError, TypeError):
             raise StoreDamaged("the mark can't be read") from None
         return seq, digest
 
@@ -116,8 +120,10 @@ class Cases:
                 cur.execute("ROLLBACK")
                 raise
 
-    def add_screening(self, payout: str, body: dict, wallets) -> None:
-        self._append(payout, "screening", body, wallets)
+    def add_screening(self, payout: str, customer: str, body: dict, wallets) -> None:
+        """``wallets`` are (how, key) pairs. They go in the entry too, so the index can be checked."""
+        self._append(payout, "screening", {**body, "customer": customer, "wallets": sorted(wallets)},
+                     [(customer, how, key, payout) for how, key in sorted(wallets)])
 
     def add_decision(self, payout: str, proof: object, decision: str, note: str) -> None:
         """Record what a signed-in reviewer decided. This tells no payment system anything.
@@ -154,12 +160,21 @@ class Cases:
             "AND payout != ? ORDER BY payout", (key, payout))]
 
     def intact(self) -> bool:
-        """True when no entry was changed and none is missing, the newest included."""
-        previous, expected = "", 1
+        """True when no entry was changed, none is missing, the newest included, and the
+        wallet index that finds linked customers holds exactly what the entries say."""
+        previous, expected, indexed = "", 1, set()
         for seq, payout, kind, at, body, before, digest in self._db.execute(
                 "SELECT seq, payout, kind, at, body, previous, hash FROM entries ORDER BY seq"):
             if (seq != expected or before != previous
                     or digest != _hash(previous, payout, kind, at, body)):
                 return False
             previous, expected = digest, seq + 1
-        return self._mark.load() == (expected - 1, previous)
+            if kind == "screening":
+                record = json.loads(body)
+                indexed |= {(record["customer"], how, key, payout) for how, key in record["wallets"]}
+        if set(self._db.execute("SELECT customer, how, key, payout FROM wallets")) != indexed:
+            return False
+        try:
+            return self._mark.load() == (expected - 1, previous)
+        except StoreDamaged:
+            return False

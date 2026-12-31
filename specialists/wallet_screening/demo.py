@@ -80,7 +80,8 @@ class World:
         found = self.paid.get((query["chains"][0], query["base"][0]), [])
         found = sorted(found, key=lambda row: -(row["historicalUSD"] or 0))[:int(query["limit"][0])]
         return {"transfers": [{**{k: v for k, v in row.items() if k != "from"},
-                               "fromAddress": self._who(row["from"])} for row in found]}
+                               "fromAddress": self._who(row["from"]),
+                               "toAddress": self._who(query["base"][0])} for row in found]}
 
     def _trmlabs(self, method, path, query, body):
         address = json.loads(body)[0]["address"]

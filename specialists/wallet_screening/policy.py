@@ -8,7 +8,7 @@ import json
 from dataclasses import dataclass, fields
 from decimal import Decimal, InvalidOperation
 
-from .records import LEVELS, OK, Payout, Report
+from .records import LEVELS, OK, Payout, Report, is_sanctions
 from .tracing import Trace
 
 CLEAR, HOLD, ESCALATE = "clear", "hold", "escalate"
@@ -76,8 +76,8 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
                 + (f" ({report.detail})" if report and report.detail else ""))
     for report in reports:
         contact = [e for e in report.exposures if e.sanctions]
-        if any(e.direct is not False for e in contact) or (
-                "sanction" in (report.owner_type or "").lower()):
+        if (any(e.direct is not False for e in contact)
+                or is_sanctions(report.owner, report.owner_type)):
             add("WS-2", ESCALATE, f"{report.provider} reports sanctions exposure that is direct, "
                 "or does not say that it is indirect")
         elif contact:
@@ -87,7 +87,7 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
     for t in traces:
         if t.failed:
             add("WS-1", HOLD, "the trace could not be finished")
-        if any("sanction" in f"{name} {kind}".lower() for name, kind in t.origins):
+        if any(is_sanctions(*origin) for origin in t.origins):
             add("WS-5", ESCALATE, "the trace reaches a sanctioned source")
         risky = sorted({name for name, kind in t.origins
                         if any(word in f"{name} {kind}".lower() for word in RISKY_SOURCES)})

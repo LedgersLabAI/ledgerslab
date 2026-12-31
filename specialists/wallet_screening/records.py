@@ -31,6 +31,13 @@ def is_service(owner_type: str | None) -> bool:
     return any(word in (owner_type or "").lower() for word in SERVICES)
 
 
+def is_sanctions(*names: str | None) -> bool:
+    """Whether any of these names or categories points to sanctions. One test for
+    every rule, so that no path is looser than another."""
+    said = " ".join(name or "" for name in names).lower()
+    return "sanction" in said or "ofac" in said
+
+
 @dataclass(frozen=True)
 class Payout:
     """A withdrawal waiting to be paid. ``customer`` is the caller's own
@@ -64,8 +71,7 @@ class Exposure:
 
     @property
     def sanctions(self) -> bool:
-        name = self.category.lower()
-        return "sanction" in name or "ofac" in name
+        return is_sanctions(self.category)
 
 
 @dataclass(frozen=True)
@@ -98,3 +104,7 @@ class Transfer:
     usd: Decimal | None
     owner: str | None = None
     owner_type: str | None = None
+
+    def __post_init__(self):
+        if self.usd is not None and not (self.usd.is_finite() and self.usd > 0):
+            raise ValueError("a payment's value is positive, or None when it isn't known")

@@ -47,7 +47,7 @@ A compliance officer sets three things in a private JSON file: `hold_level`, `so
 | Arkham | Risk scores, owner labels, owner groups, transfers and bridges | [Its own documentation](https://arkm.com/llms-full.txt), except `clusterIds`, the `chain` setting on the owner request and the type name it gives a bridge, which are **not confirmed**. Risk scores are a paid add-on in beta. |
 | TRM Wallet Screening | Risk, owner and exposure, split by ownership, counterparty and indirect | [An open-source client](https://beta.pkg.go.dev/github.com/synapsecns/sanguine/contrib/screener-api@v0.7.0/trmlabs) for the reply. The path, sign-in and chain names are **not confirmed**, because its reference needs a customer login. |
 
-Confirm the unconfirmed parts with one test wallet per provider before live use. Until then, a wrong guess shows up as a held withdrawal, because an unreadable answer never clears.
+Confirm the unconfirmed parts with one test wallet per provider before live use. Every provider's answer must also name the wallet that was asked about; Arkham documents this for risk scores, and the rest is **not confirmed**. Until then, a wrong guess shows up as a held withdrawal, because an unreadable answer never clears.
 
 The bot doesn't register withdrawals with Chainalysis KYT. A payment system that already does so would then count each one twice.
 
@@ -56,9 +56,9 @@ The bot doesn't register withdrawals with Chainalysis KYT. A payment system that
 - Keys are read from the host's secret settings: `WALLET_SCREENING_CHAINALYSIS_KEY`, `WALLET_SCREENING_ARKHAM_KEY` and `WALLET_SCREENING_TRM_KEY`. A person enters them on the host. They never go in chat, an issue or a repository.
 - `WALLET_SCREENING_LIVE=on` switches real calls on.
 - Providers get public chain data only: the wallet address, the chain and, for Arkham, the hash of a bridge transaction, because that is the only way to look up its other side. They never get the customer reference, the amount or the case.
-- A reply that repeats the key is thrown away, so the key can't reach a case record.
+- A reply that repeats the key, or the form of it that is sent, is thrown away, so the key can't reach a case record.
 - Chainalysis [reported](https://www.chainalysis.com/blog/security-incident-october-30/) in November 2026 that live tokens and password hashes for all its users had been exposed. It requires new API keys and an approved list of IP addresses, so use a key made after that and a host with a fixed outgoing address.
-- The case store keeps the newest entry's hash in a separate mark (`FileMark`). Put that file where nobody who can change the database can change it. If the two disagree, the store stops until a person has looked. A crash at the wrong moment can also cause that.
+- The case store keeps the newest entry's hash in a separate mark (`FileMark`). Put that file where nobody who can change the database can change it. `Cases.intact()` checks every entry against the mark, and the index used to find linked customers against the entries; run it regularly. If the two disagree, the store stops until a person has looked. A crash at the wrong moment can also cause that.
 - Reviewers are identified by the host's own sign-in, passed to the store as `sign_in`. Without it, nobody can close a case.
 - Case records hold customers' data. Run the bot and its database in the operator's own private environment, one per client.
 

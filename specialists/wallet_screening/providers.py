@@ -72,6 +72,15 @@ def rows(data: dict, field: str, optional: bool = False) -> list[dict]:
     return value
 
 
+def same_wallet(reply: dict, address: str, chain: str | None = None) -> None:
+    """Refuse a reply that doesn't name the wallet asked about, or names another chain."""
+    named = text(reply.get("address"))
+    if not named or wallet_key(named) != wallet_key(address):
+        raise Unavailable("the reply is not about this wallet")
+    if chain and reply.get("chain") not in (None, chain):
+        raise Unavailable("the reply is about another chain")
+
+
 def refuse(*request):
     """What a client has instead of a network until ``live_clients`` gives it one."""
     raise Unavailable("live screening is off")
@@ -110,8 +119,9 @@ class Client:
         except ValueError:
             raise Unavailable("unreadable reply") from None
         said = json.dumps(answer, ensure_ascii=False)
-        if any(json.dumps(secret, ensure_ascii=False)[1:-1] in said
-               for secret in (self._key, *self.headers().values())):
+        # The last word of a header is the credential itself, without a scheme such as "Basic".
+        secrets = (self._key, *(value.split()[-1] for value in self.headers().values()))
+        if any(json.dumps(secret, ensure_ascii=False)[1:-1] in said for secret in secrets):
             raise Unavailable("the reply repeats the key")  # so it can't reach a case record
         return answer
 
@@ -139,6 +149,7 @@ class Chainalysis(Client):
     def fetch(self, chain, address):
         self.call("POST", "/api/risk/v2/entities", {"address": address})
         data = obj(self.call("GET", f"/api/risk/v2/entities/{quote(address, safe='')}"))
+        same_wallet(data, address)
         cluster = obj(data.get("cluster"))
         # Every category is listed, most with no value: only real contact counts.
         found = [Exposure(str(e.get("category") or "unknown"), None, money(e.get("value")))
@@ -167,12 +178,14 @@ class Arkham(Client):
     def fetch(self, chain, address):
         path = quote(address, safe="")
         risk = obj(self.call("GET", f"/risk/address/{path}"))
+        same_wallet(risk, address)
         if risk.get("status") == "UNPROCESSED":
             return Report(self.name, PENDING, detail="not scored yet")
         if risk.get("status") not in ("SCORED", "NO_ACTIVITY"):
             raise Unavailable("unreadable risk status")
         who = obj(self.call("GET", f"/intelligence/address_enriched/{path}?"
                                    + urlencode({"chain": self.chains[chain]})))
+        same_wallet(who, address, self.chains[chain])
         entity, label = obj(who.get("arkhamEntity")), obj(who.get("arkhamLabel"))
         clusters = who.get("clusterIds") or []
         if not isinstance(clusters, list):
@@ -187,8 +200,8 @@ class Arkham(Client):
         named = False
         for row in rows(risk, "exposure", optional=risk["status"] == "NO_ACTIVITY"):
             total, direct = money(row.get("attributed_usd")), money(row.get("direct_usd"))
-            if total != 0 or direct:
-                hop = row.get("nearest_hop")
+            hop = row.get("nearest_hop")
+            if total != 0 or direct or hop == 1:  # one step away is contact, whatever the amount
                 # Only a real count of two or more steps shows that contact is indirect.
                 near = True if direct else hop == 1 if type(hop) is int and hop >= 1 else None
                 found = Exposure(str(row.get("category") or "unknown"), near, total)
@@ -211,6 +224,9 @@ class Arkham(Client):
         found = []
         for row in listed:
             usd, sender = money(row.get("historicalUSD")), obj(row.get("fromAddress"))
+            receiver = obj(row.get("toAddress"))
+            if receiver.get("address") is not None:  # a payment to someone else is not this trace
+                same_wallet(receiver, address)
             entity, label = obj(sender.get("arkhamEntity")), obj(sender.get("arkhamLabel"))
             tx, start, on = text(row.get("transactionHash")) or "", text(sender.get("address")), chain
             owner, kind = text(entity.get("name")) or text(label.get("name")), text(entity.get("type"))
@@ -259,9 +275,9 @@ class TRM(Client):
     def fetch(self, chain, address):
         answer = rows({"all": self.call("POST", "/public/v2/screening/addresses",
                                         [{"address": address, "chain": self.chains[chain]}])}, "all")
-        # TRM names the wallet it screened. A reply that doesn't is not a result, however empty.
-        if len(answer) != 1 or wallet_key(text(answer[0].get("address")) or "-") != wallet_key(address):
+        if len(answer) != 1:
             raise Unavailable("unreadable reply")
+        same_wallet(answer[0], address, self.chains[chain])
         entities, found, worst = rows(answer[0], "entities"), [], "none"
         for entity in entities:  # any of the wallet's owners being sanctioned is direct contact
             owner = Exposure(text(entity.get("category")) or "unknown", True)

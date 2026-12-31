@@ -68,9 +68,7 @@ class Screener:
             "links": [{"customer": link.customer, "how": link.how} for link in links],
             "earlier_payouts": earlier,
         }
-        self.cases.add_screening(payout.id, result,
-                                 [(payout.customer, how, key, payout.id)
-                                  for how, key in sorted(wallets)])
+        self.cases.add_screening(payout.id, payout.customer, result, wallets)
         return result
 
 

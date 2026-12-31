@@ -60,7 +60,9 @@ def test_a_provider_that_is_down_holds_the_withdrawal(world, host):
     ("arkham", {"risk_level": 7}), ("chainalysis", {"cluster": {"category": ["x"]}}), ("trm", {"entities": {}}),
     ("trm", {"entities": [{"riskScoreLevelLabel": "Unknown"}]}), ("trm", {"entities": None}),
     ("trm", {"addressRiskIndicators": None}), ("trm", {"address": None}),
-    ("trm", {"address": wallet("another")}), ("trm", {"address": ["x"]}), ("chainalysis", {"exposures": None}),
+    ("trm", {"address": wallet("another")}), ("trm", {"address": ["x"]}), ("trm", {"chain": "bitcoin"}),
+    *[(name, {"address": a}) for name in ("chainalysis", "arkham") for a in (wallet("another"), None, ["x"])],
+    ("chainalysis", {"exposures": None}),
     ("chainalysis", {"addressIdentifications": None}), ("arkham", {"exposure": None})])
 def test_an_unfinished_or_unreadable_answer_never_clears(world, provider, reply):
     world.risk[OUT] = {provider: reply}
@@ -89,6 +91,10 @@ def test_a_client_that_crashes_and_one_that_is_missing_both_hold(world):
     ("arkham", {"sanctions_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3, "exposure": [
         {"category": "sanctions", "attributed_usd": 40, "nearest_hop": 3}]}, "hold"),
+    ("arkham", {"exposure": [{"category": "sanctions", "attributed_usd": 0, "nearest_hop": 1}]}, "escalate"),
+    ("arkham", {"exposure": [{"category": "sanctions", "attributed_usd": 0, "nearest_hop": 3}]}, "clear"),
+    ("chainalysis", {"cluster": {"name": "Shop", "category": "ofac"}}, "escalate"),
+    ("chainalysis", {"cluster": {"name": "OFAC list", "category": None}}, "escalate"),
     *[("arkham", {"exposure": [{"category": "sanctions", "attributed_usd": 40, "nearest_hop": hop}]},
        "escalate") for hop in (1, 0, -2, "3", True, 2.5, None)],
     ("trm", {"entities": [{"entity": "A", "category": "Exchange", "riskScoreLevelLabel": "Low"},
@@ -335,7 +341,9 @@ def test_the_shares_in_the_record_and_the_note_total_100(world):
 @pytest.mark.parametrize("provider, reply", [
     ("chainalysis", {"cluster": {"name": "made-up-key", "category": "exchange"}}),
     ("chainalysis", {"riskReason": "token made-up-key"}),
-    ("trm", {"note": "Basic bWFkZS11cC1rZXk6bWFkZS11cC1rZXk="})])
+    ("trm", {"note": "Basic bWFkZS11cC1rZXk6bWFkZS11cC1rZXk="}),
+    ("trm", {"entities": [{"entity": "bWFkZS11cC1rZXk6bWFkZS11cC1rZXk=", "category": "Exchange",
+                           "riskScoreLevelLabel": "Low"}]})])
 def test_a_reply_that_repeats_the_key_never_reaches_the_record(world, provider, reply):
     world.risk[OUT] = {provider: reply}
     case = world.screener().screen(payout())
@@ -348,3 +356,79 @@ def test_a_client_made_directly_has_no_network(client, monkeypatch):
     monkeypatch.setattr("urllib.request.OpenerDirector.open", lambda *a, **k: pytest.fail("network"))
     report = client("made-up-key").screen("ethereum", OUT)
     assert (report.status, report.detail) == ("unavailable", "live screening is off")
+
+
+@pytest.mark.parametrize("change", [{"address": wallet("another")}, {"address": None}, {"chain": "bitcoin"}])
+def test_an_owner_answer_about_another_wallet_or_chain_never_clears(world, change):
+    real = world._who
+    world._who = lambda address: {**real(address), **(change if address == OUT else {})}
+    assert rules(world.screener().screen(payout())) == {"WS-1"}
+
+
+def test_payments_to_another_wallet_are_not_traced(world):
+    real = world._arkm
+
+    def swapped(method, path, query, body):
+        answer = real(method, path, query, body)
+        for row in answer.get("transfers", ()):
+            row["toAddress"] = {"address": wallet("another")}
+        return answer
+    world._arkm = swapped
+    assert rules(world.screener().screen(payout())) == {"WS-1"}
+
+
+@pytest.mark.parametrize("name, kind", [("OFAC Blocked", "ofac"), ("Shop", "OFAC SDN"), ("X", "sanctioned")])
+def test_a_trace_to_any_sanctions_name_escalates(world, name, kind):
+    world.own(wallet("listed"), name, kind)
+    world.pay("ethereum", wallet("listed"), IN, 1)
+    case = world.screener().screen(payout())
+    assert case["outcome"] == "escalate" and rules(case) == {"WS-5"}
+
+
+@pytest.mark.parametrize("usd", ["0", "-1", "NaN"])
+def test_a_payment_without_a_positive_value_is_refused_and_fails_the_trace(world, usd):
+    with pytest.raises(ValueError):
+        Transfer("t", "ethereum", wallet("payer"), Decimal(usd))
+    screener = world.screener()
+    screener.incoming = lambda c, a: ([Transfer("t", "ethereum", wallet("payer"), Decimal(usd))], True)
+    assert rules(screener.screen(payout())) == {"WS-1"}
+
+
+@pytest.mark.parametrize("text", ["123", "null", "{}", "[1]", '["1", "x"]', "[true, 5]", "x"])
+def test_a_mark_that_cannot_be_read_stops_the_store(world, tmp_path, text):
+    cases = Cases(mark=FileMark(str(tmp_path / "mark")))
+    world.screener(cases).screen(payout())
+    (tmp_path / "mark").write_text(text)
+    assert not cases.intact()
+    with pytest.raises(StoreDamaged):
+        world.screener(cases).screen(payout("2"))
+
+
+@pytest.mark.parametrize("sql", ["DELETE FROM wallets", "UPDATE wallets SET customer = 'z'",
+                                 "INSERT INTO wallets VALUES ('z', 'payer', 'k', 'W-1')"])
+def test_a_changed_wallet_index_is_found(world, tmp_path, sql):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    cases = Cases(path, mark)
+    world.screener(cases).screen(payout())
+    assert cases.intact()
+    db = sqlite3.connect(path)
+    if not sql.startswith("INSERT"):
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(sql)
+        db.execute(f"DROP TRIGGER wallets_no_{sql.split()[0].lower()}")
+    db.execute(sql)
+    db.commit()
+    assert not cases.intact()
+
+
+def test_equal_shares_at_different_depths_do_not_depend_on_order():
+    a, b, c, d, top = (wallet(n) for n in ("a", "b", "c", "d", "top"))
+    paid = {top: [(a, 2), (b, 1), (c, 1)], a: [(d, 1), (c, 1)], b: [(d, 1)], c: [(d, 1)], d: [(top, 1), (wallet("e"), 1)]}
+    seen = set()
+    for turn in (1, -1):
+        def incoming(chain, address):
+            return [Transfer("t", chain, s, Decimal(v)) for s, v in paid.get(address, [])[::turn]], True
+        for limit in range(1, 9):
+            t = trace(incoming, "ethereum", top, max_hops=3, max_lookups=limit)
+            seen.add((limit, tuple(sorted(t.unexplained.items()))))
+    assert len(seen) == 8
