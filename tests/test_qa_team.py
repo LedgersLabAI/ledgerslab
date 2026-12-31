@@ -375,3 +375,85 @@ def test_the_live_command_reads_the_setting():
     source = Path("runtime/__main__.py").read_text()
     assert 'team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on"' in source
     assert qa.Context(None, "", b"", [], set()).team is False
+
+
+# ------------------------------------------- what Quadrahelm is told meanwhile ---
+
+def test_each_part_reports_its_own_lane_and_never_a_verdict(tmp_path):
+    from runtime import qa_progress
+    from tests.test_qa_progress import ENV, Server, only_run
+    path = tmp_path / "t.db"
+    down = Vendor("openai", reply=lambda t: type("E", (Exception,), {"possibly_billed": True})())
+    gh, ctx = setup([down, *three(pause=0.05)[1:]])
+    with qa_progress.reporting(ENV, 3000, Server(path)):
+        out = qa.run(ctx)
+    assert [r["status"] for r in out] == ["reviewed: qa:pass"]
+    ends = {lane["part"]: lane["outcome"] for lane in only_run(path)["lanes"]}
+    assert ends == {"": "passed", **{k: "part_done" for k in ("1", "2", "3", "4", "fit")}}
+    steps = qa_progress.recent_steps(path)["steps"]
+    lost = [s for s in steps if s["outcome"] == "not_finished"]
+    assert len(lost) == len(down.calls) and all(s["part"] for s in lost)     # then taken up by another vendor
+    assert all(s["outcome"] != "passed" for s in steps if s["part"])
+
+
+# ------------------------------------------------ gaps an independent review found ---
+
+def test_a_major_finding_blocks_even_when_its_reviewer_says_pass():
+    for severity, verdict in (("blocker", "changes"), ("major", "changes"), ("minor", "pass")):
+        f = {"severity": severity, "file": "a.py", "line": 1, "problem": "p", "fix": "f"}
+        assert joined([review(findings=[f]), review(vendor="x-ai")]).verdict == verdict
+
+
+def test_a_change_in_two_parts_is_also_checked_across_them():
+    gh, ctx = setup(three(), files=big(2))
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert [t["part"] for t in recs(gh, "review")[0]["team"]] == ["1", "2", "fit"]
+
+
+def test_a_team_starts_above_its_size_not_at_it():
+    ctx = SimpleNamespace(team=True, once=False)
+    assert not qa_team.wanted(ctx, {"diff": "x" * qa_team.TEAM_FROM})
+    assert qa_team.wanted(ctx, {"diff": "x" * (qa_team.TEAM_FROM + 1)})
+
+
+def test_a_saved_part_does_not_settle_the_reservation_of_a_step_that_died():
+    """A crash after a part was signed: what the step reserved still counts in full."""
+    held = {"kind": "reserve", "nonce": "n1", "counted_usd": 2.0}
+    part = {"kind": "part", "reserve": "n1", "counted_usd": 0.3}
+    assert qa._counted([held, part]) == pytest.approx(2.0)
+
+
+def test_nobody_on_the_team_may_give_the_final_sign_off():
+    vendors = three()
+    gh, ctx = setup(vendors)
+    before = [{"kind": "review", "qa_vendor": "deepseek", "counted_usd": 0.1,
+               "qa_vendors": ["openai", "x-ai", "deepseek"]},
+              {"kind": "fix", "fixer_vendor": "google", "counted_usd": 0.1}]
+    qa._signoff(ctx, pr(), {"authors": ["anthropic"], "round": 2}, before)
+    assert {v.vendor: bool(v.calls) for v in vendors} == {
+        "openai": False, "x-ai": False, "deepseek": False, "z-ai": True}
+
+
+def test_one_vendor_stays_free_to_fix():
+    vendors = three(pause=0.02)[:3]
+    gh, ctx = setup(vendors)
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert len(recs(gh, "review")[0]["qa_vendors"]) == 2
+
+
+def test_parts_refused_for_the_limit_end_the_review_and_never_loop(monkeypatch):
+    """Each refused part is tried again only after another request really ended."""
+    monkeypatch.setattr(qa, "worst_case", lambda *a: 1.0)
+    tries, afford = count(), qa_team._Purse.afford
+    asked = []
+
+    def counted(self, key, reserve):
+        asked.append(next(tries))
+        assert len(asked) < 60, "the same parts are refused again and again"
+        return afford(self, key, reserve)
+    monkeypatch.setattr(qa_team._Purse, "afford", counted)
+    for limit in (0.5, 1.0, 1.5, 2.0):
+        asked.clear()
+        gh, ctx = setup(three(pause=0.01, cost=0.45), files=big(8), per_pr_usd=limit)
+        assert "limit" in qa.step(ctx, pr())["status"]
+        assert not recs(gh, "review")

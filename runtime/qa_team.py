@@ -30,7 +30,7 @@ import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, replace
 
-from . import qa
+from . import qa, qa_progress
 
 TEAM_FROM = 30_000          # a diff longer than this is reviewed by a team
 PART_CHARS = 25_000         # the diff one reviewer reads; one hunk is never cut in two
@@ -338,14 +338,22 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, e
             busy.count(p.vendor), given.get(p.vendor, 0)))
 
     def one(part, provider, lane, purse_view):
-        return qa._ask(lane, pr, part["m"], ci, lambda: "\n\n".join(t for t in (part["note"], lessons()) if t), known,
-                       part["previous"], set(), None, head, counted, purse_view)
+        with qa_progress.lane(ctx.gh.repo, pr["number"], part["key"]) as shown:
+            result = None
+            try:
+                result = qa._ask(lane, pr, part["m"], ci,
+                                 lambda: "\n\n".join(t for t in (part["note"], lessons()) if t), known,
+                                 part["previous"], set(), None, head, counted, purse_view)
+                return result
+            finally:                                 # one part is never a verdict on the pull request
+                shown.end("not_finished" if result is None else "part_done")
 
     def dead(key) -> bool:
         """Every vendor that may read this part was asked, and none could be read."""
         return key not in answers and key not in unasked and all(p.vendor in tried[key] for p in allowed)
 
     failed = any(dead(key) for key in seats)       # known from an earlier pass: nothing is paid for
+    qa_progress.update("Review", "Several models are reading its parts")
     with ThreadPoolExecutor(MAX_PARTS + 1, thread_name_prefix="qa-part") as pool:
         while True:
             held_back = []
@@ -374,6 +382,7 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, e
                     result = future.result()
                 except qa.LimitReached as exc:
                     # What the others held may be back already, or comes back when one of them ends.
+                    # Only a request that ended adds to ``ended``, so a refused part is never retried for nothing.
                     if ended > before:
                         waiting.append(part)
                     elif running:

@@ -69,6 +69,17 @@ One model reading a whole large change is slow, and its reply is often cut off o
 
 What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. Tested with fake models only; it has not yet reviewed a real pull request.
 
+## What a run reports while it works
+
+With `LEDGERSLAB_TOWER_INGEST_URL` and `LEDGERSLAB_TOWER_INGEST_SECRET` set, the QA job tells Quadrahelm what it is doing (`runtime/qa_progress.py`). Each post is signed, like the ledger's. Without the two settings it says nothing and QA works the same.
+
+- **What is sent:** the run's ID, stage, status and limits; the same for each pull request that it is working on; and each change as a numbered step. Stages, reasons and outcomes are fixed words. No title, finding, code, model output or error text is sent. Repository names are, including private ones, so only an administrator can read them.
+- **Several at once:** each pull request has its own lane, so parallel work never overwrites itself. With the team on, each part of a large pull request has a lane too, which says that the part was read, never a verdict.
+- **Failures:** a post that fails is sent again until it is accepted, and a step sent twice is kept once. At the end, a run has up to 20 seconds to deliver what is left. A run that is killed can't say so: it goes stale.
+- **Outcomes:** the process and each pull request end with a code. A finished process says whether it worked on pull requests, reviewed nothing, was switched off or was stopped. None of them is a verdict: the signed records on GitHub are.
+- **Three limits, never mixed:** `run_timeout` is the whole pass (50 minutes). `request_timeout` is one model request with its retries (10 minutes). `wait_timeout` is the longest silence during an attempt. 0 means unknown.
+- **It never decides anything:** a failure to report can't stop, delay or change a review, and reporting makes no model call. Records are kept for 30 days.
+
 ## Learning memory
 
 QA uses the signed collective memory (`runtime/memory.py`):

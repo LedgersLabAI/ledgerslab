@@ -286,6 +286,9 @@ jobs:
           LEDGERSLAB_QA_STATUS: ${{ vars.LEDGERSLAB_QA_STATUS }}
           LEDGERSLAB_QA_RANKING: ${{ vars.LEDGERSLAB_QA_RANKING }}
           LEDGERSLAB_QA_TEAM: ${{ vars.LEDGERSLAB_QA_TEAM }}
+          # Where this run says what it is doing (runtime/qa_progress.py). Without them it says nothing.
+          LEDGERSLAB_TOWER_INGEST_URL: ${{ vars.LEDGERSLAB_TOWER_INGEST_URL }}
+          LEDGERSLAB_TOWER_INGEST_SECRET: ${{ secrets.LEDGERSLAB_TOWER_INGEST_SECRET }}
           # AJ's own LLM Layer instead of OpenRouter, and his other repositories (docs/qa.md).
           LEDGERSLAB_QA_PROVIDER: ${{ vars.LEDGERSLAB_QA_PROVIDER }}
           LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
