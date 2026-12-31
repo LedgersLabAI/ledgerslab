@@ -1282,8 +1282,18 @@ def test_the_scout_lets_a_task_mention_held_or_protected_work():
     from runtime.scout import scout
     for body in ("Test zero, missing, held and active cases.",                          # 183
                  "Dispatch only when released from hold and labelled ready.",            # 182
-                 "A good example and a bad one (impossible because it needs a protected file)."):  # 172
+                 "A good example and a bad one (impossible because it needs a protected file).",  # 172
+                 "This requires an authorised implementation of the signing flow."):
         assert scout(body)["ok"], body
+
+
+def test_a_task_that_is_held_and_names_a_protected_file_is_told_both():
+    from runtime.scout import reason, report, scout
+    body = "Edit `runtime/jarvis.py`. No dispatch from this issue while held."
+    verdict = scout(body)
+    for text in (reason(verdict), report(verdict, body)):
+        assert "runtime/jarvis.py" in text and "protected or held" in text
+    assert reason(verdict).startswith("scout: ")                # the pause keeps its class
 
 
 def test_a_held_task_stops_before_any_model_is_called(remote):  # noqa: F811

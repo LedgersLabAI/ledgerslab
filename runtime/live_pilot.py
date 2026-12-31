@@ -866,7 +866,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             and not any(signed.attempts.values())):
         # The scout: a free read of the issue before the first build. A task
         # that needs files agents may not edit pauses before any spend.
-        from .scout import marker, report, scout
+        from .scout import marker, report, scout, reason as scout_reason
         verdict = scout(task.body, [str(l.get("name")) for l in issue.get("labels") or []])
         if not verdict["skipped"]:
             # One verdict per wording of the issue, from this runtime's own login only.
@@ -883,10 +883,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             if not seen:
                 gh.write("POST", f"/issues/{number}/comments", {"body": report(verdict, task.body)})
             if not verdict["ok"]:
-                raise AppAuthError(
-                    "scout: the task asks for changes to protected files "
-                    + ", ".join(verdict["blocked_by"][:3]) if verdict["blocked_by"] else
-                    "scout: the task says its own work is protected or held")
+                raise AppAuthError(scout_reason(verdict))
 
     url = clone_url if allow_local and clone_url else f"https://github.com/{project.repository}.git"
     runner = PilotRunner(gh, [], store, login, url, max_steps, allow_local, project)

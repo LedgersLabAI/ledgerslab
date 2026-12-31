@@ -330,8 +330,9 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). Before that, 30% of the task budget must
   still be unspent and spendable this week. Before any signed build, the new
   builder starts from the same empty head. After one (a revision round), it
   starts afresh from `staging`, as a recruit does, so the stuck builder never

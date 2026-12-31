@@ -42,7 +42,7 @@ _NOT_BEFORE = re.compile(r"\bnot\s*$|\bexcept\s*$|\bbut not\s*$", re.I)
 # The issue's own words for "agents may not build this yet". Fixed phrases, so an
 # issue that only mentions held or protected work (a test case, say) still runs.
 _HELD = re.compile(r"\bprotected (?:\w+ )?work stays held\b|\bno dispatch (?:from this issue )?while held\b|"
-                   r"\bkeep (?:it |this )?held until\b|\brequires (?:an )?authori[sz]ed implementation\b", re.I)
+                   r"\bkeep (?:it |this )?held until\b", re.I)
 
 
 def _sentences(text: str) -> list[str]:
@@ -126,6 +126,17 @@ def scout(body: str, labels=()) -> dict:
             "size": size(body, named_files(body)), "files": files}
 
 
+def reason(verdict: dict) -> str:
+    """Why the task was paused, with every cause: a person fixes them together."""
+    causes = []
+    if verdict["held"]:
+        causes.append("the task says its own work is protected or held")
+    if verdict["blocked_by"]:
+        causes.append("the task asks for changes to protected files "
+                      + ", ".join(verdict["blocked_by"][:3]))
+    return "scout: " + "; ".join(causes)
+
+
 def marker(body: str) -> str:
     """The scout's comment marker for this wording of the issue: a reworded
     issue gets a fresh verdict, the same wording never gets a second one."""
@@ -135,6 +146,8 @@ def marker(body: str) -> str:
 
 def report(verdict: dict, body: str = "") -> str:
     """The issue comment the scout leaves (once) before the first build."""
+    held = (" It also says its own work is protected or held: take that wording out too."
+            if verdict["held"] else "")
     if verdict["blocked_by"]:
         return (f"{MARKER}{marker(body)}\n**Scout: paused before any spend.** This task asks for changes to "
                 f"{', '.join('`' + f + '`' for f in verdict['blocked_by'][:5])}, which the agents "
@@ -142,7 +155,7 @@ def report(verdict: dict, body: str = "") -> str:
                 "maintainer can make that change first in a human-reviewed PR, or reword the "
                 "issue (editing it restarts the task). Removing `needs-human` alone pauses it again. "
                 f"If the scout misread the issue, add the `{SKIP_LABEL}` label (it skips only this free "
-                "check: the agents still cannot edit protected files).")
+                "check: the agents still cannot edit protected files)." + held)
     if verdict["held"]:
         return (f"{MARKER}{marker(body)}\n**Scout: paused before any spend.** This task says its own "
                 "work is protected or held, so builders would give up on it (as they did on #190, "
