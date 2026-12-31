@@ -131,6 +131,7 @@ def test_a_large_change_is_reviewed_by_three_vendors_at_once():
     assert Vendor.most >= 3
     assert record["qa_vendors"] == ["deepseek", "openai", "x-ai"]       # z-ai stays free to fix
     assert [t["part"] for t in record["team"]] == ["1", "2", "3", "4", "fit"]
+    assert all(re.fullmatch(r"[0-9a-f]{16}", t["digest"]) for t in record["team"])     # exactly what each one read
     assert record["cost_usd"] == pytest.approx(0.5) and record["counted_usd"] == pytest.approx(0.5)
     assert qa._counted(recs(gh)) == pytest.approx(0.5)
     comment = next(b for b in gh.bodies() if "by a team" in b)
@@ -150,6 +151,7 @@ def test_one_part_with_a_bug_is_enough_to_ask_for_changes():
     assert qa.step(ctx, pr())["status"] == "reviewed: qa:changes"
     record = recs(gh, "review")[0]
     assert [i["problem"] for i in record["items"]] == ["Loses money."]
+    assert record["items"][0]["by"] == record["team"][2]["vendor"]        # who raised it
     assert [t["verdict"] for t in record["team"]] == ["pass", "pass", "changes", "pass", "pass"]
 
 

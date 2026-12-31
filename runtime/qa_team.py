@@ -264,7 +264,7 @@ def combine(m: dict, parts: list, answers: dict, previous: list, fresh: set) -> 
             key = (f["file"], f["line"], f["problem"])
             if key not in seen:
                 seen.add(key)
-                findings.append(f)
+                findings.append({**f, "by": r.vendor})
     criteria, unmet = [], False
     for i, cid in enumerate(m.get("criteria_ids") or []):
         given = [r.criteria[i] for _, r in reviews]
@@ -293,7 +293,7 @@ def combine(m: dict, parts: list, answers: dict, previous: list, fresh: set) -> 
                              for p, r in reviews)[:3000],
                     findings[:qa.MAX_FINDINGS], checklist, criteria, lead.vendor, lead.model,
                     None if any(c is None for c in costs) else sum(costs))
-    out.team = [{"part": p["key"], "vendor": r.vendor, "model": r.model, "files": len(p["names"]),
+    out.team = [{"part": p["key"], "vendor": r.vendor, "model": r.model, "files": len(p["names"]), "digest": p.get("digest"),
                  "verdict": "changes" if _objects(r) else "pass"} for p, r in reviews]
     return out
 
