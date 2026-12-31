@@ -130,3 +130,14 @@ def test_a_version_that_was_reviewed_in_the_end_leaves_no_such_lesson():
     seen = Recorder()
     qa.run(ctx(GH([pr()]), [Model("anthropic"), Model("openai", [""]), Model("x-ai", [""]), Model("z-ai", [PASS])], seen))
     assert seen.recorded == []
+
+
+@pytest.mark.parametrize("parts,learned", [((1, 2), 0), ((1, 1), 1), ((None, None), 1)])
+def test_a_teams_misses_count_for_each_part(parts, learned, monkeypatch):
+    gh, seen = GH([{**pr(), "additions": 5, "deletions": 5}]), Recorder()
+    rows = [{"kind": "attempt", "vendor": v, "why": "empty", "head": gh.prs[7]["head"]["sha"],
+             **({"part": p} if p else {})} for v, p in zip(("openai", "x-ai"), parts)]
+    monkeypatch.setattr(qa, "records", lambda *a: rows)
+    qa._learn_missing_reviews(ctx(gh, [Model("openai")], seen), gh.prs[7])
+    assert len(seen.recorded) == learned
+    assert all((x.evidence["lines"] == 10) is (parts[0] is None) for x in seen.recorded)

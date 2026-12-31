@@ -2244,8 +2244,13 @@ def _learn_missing_reviews(ctx: Context, pr: dict) -> None:
             return
         live = ctx.gh.get(f"{ctx.gh.base}/pulls/{n}") or {}       # the list has no line counts
         lines = [live.get("additions"), live.get("deletions")]
-        lesson = lesson_from_missing_reviews([r for r in here if r.get("kind") == "attempt"], pr=n, head=head,
-                                             lines=sum(lines) if all(type(x) is int for x in lines) else None)
+        size = sum(lines) if all(type(x) is int for x in lines) else None
+        groups: dict = {}       # a team's calls each read one part: misses on different parts are no pattern
+        for r in here:
+            if r.get("kind") == "attempt":
+                groups.setdefault(str(r.get("part")), []).append(r)
+        part, worst = max(groups.items(), key=lambda g: len(g[1]), default=("None", []))
+        lesson = lesson_from_missing_reviews(worst, pr=n, head=head, lines=size if part == "None" else None)
         if lesson is None:
             return
         ok = ctx.memory.record(lesson)
