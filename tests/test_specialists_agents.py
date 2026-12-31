@@ -10,14 +10,15 @@ from pathlib import Path
 import pytest
 
 from specialists import (affiliates, bonuses, chargebacks, checklists, complaints, compliance, finance, fraud,
-                         games, harm, integrity, kyc, market_creation, market_disputes, mlro, payments, pricing, privacy,
-                         results, retention, settlement, support, vip)
+                         games, geo_guard, harm, integrity, kyc, law_watch, market_creation, market_disputes, market_rules,
+                         mlro, payments, pricing, privacy, results, retention, settlement, support, vip)
 from specialists.core.cases import Cases, NotAllowed, Person
 from specialists.core.offers import recheck
 from specialists.core.protection import CLEAR, STOPPED, UNREADABLE, marketing_stop
 
 AGENTS = ["affiliates", "bonuses", "chargebacks", "checklists", "complaints", "compliance", "finance", "fraud",
-          "games", "harm", "integrity", "kyc", "market_creation", "market_disputes", "mlro", "payments",
+          "games", "geo_guard", "harm", "integrity", "kyc", "law_watch", "market_creation", "market_disputes",
+          "market_rules", "mlro", "payments",
           "pricing", "privacy", "results", "retention", "settlement", "support", "vip"]
 PEOPLE = {role: Person(role, "Example Person", frozenset({role})) for role in (
     "vip_lead", "vip_manager", "risk_lead", "kyc_reviewer", "mlro", "payments_lead", "integrity_lead",
@@ -461,3 +462,41 @@ def test_the_agent_that_prices_and_the_agent_that_polices_share_nothing():
             for name in ("pricing", "integrity")}
     assert "from .integrity" not in code["pricing"] and "from .pricing" not in code["integrity"]
     assert not {"account", "customer", "trades"} & set(pricing.Market.__dataclass_fields__)
+
+
+# Blocked countries, new laws and rules with gaps
+
+def test_a_blocked_person_is_refused_and_an_unclear_one_reaches_a_person(cases):
+    args = (("example",), geo_guard.BOOK, geo_guard.TODAY, geo_guard.OWN)
+    good = geo_guard.questions()[-1].facts
+    refused, unclear = replace(good, ref="a", network="ZZ"), replace(good, ref="b", hidden=True)
+    assert geo_guard.record(refused, *geo_guard.decide(refused, *args), cases) is None
+    assert geo_guard.record(unclear, *geo_guard.decide(unclear, *args), cases)
+    withdrawal = replace(refused, step=geo_guard.WITHDRAW)
+    assert geo_guard.decide(withdrawal, *args)[0] == geo_guard.ASK
+    assert [ref for ref, _, _ in geo_guard.got_through([good, refused, unclear, withdrawal], *args)] == ["a"]
+
+
+def test_a_ban_lists_the_way_out_and_the_nearest_work_comes_first(cases):
+    ban = law_watch.questions()[0].facts
+    later = replace(ban, ref="n2", effect="tighter", starts=date(2027, 6, 30))
+    first, second = law_watch.brief([later, ban], law_watch.WHERE, law_watch.TODAY)
+    assert (first.ref, first.players, first.balances_eur, first.brands) == ("n1", 1500, 100000, ("blue", "red"))
+    assert set(law_watch.EXIT) < set(first.steps) and "pay out balances" not in second.steps
+    assert law_watch.open_case(first, cases)
+    assert law_watch.open_case(law_watch.assess(law_watch.questions()[8].facts, law_watch.WHERE,
+                                                law_watch.TODAY), cases) is None
+
+
+def test_our_own_drafts_pass_the_rules_check_that_every_market_gets():
+    assert market_creation.make().problems == ()
+    drafted = market_creation.make()
+    bare = market_rules.Rules("m", drafted.question, "", (market_rules.Outcome("yes"), market_rules.Outcome("no")), ())
+    assert {rule for rule, _ in market_rules.gaps(bare)} >= {"MR-1", "MR-2", "MR-3", "MR-4", "MR-8"}
+
+
+def test_mixed_and_backwards_ranges_are_caught():
+    rain = market_rules.questions()[-2].facts
+    mixed = replace(rain, outcomes=(*rain.outcomes, market_rules.Outcome("other")))
+    backwards = replace(rain, outcomes=(market_rules.Outcome("a", Decimal(5), Decimal(1)), rain.outcomes[0]))
+    assert [r for r, _ in market_rules.gaps(mixed)] == [r for r, _ in market_rules.gaps(backwards)] == ["MR-9"]

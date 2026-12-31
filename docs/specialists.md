@@ -13,6 +13,8 @@ Agents for online casinos, sportsbooks and prediction markets. They live in [`sp
 | Fraud and bonus abuse | Ties accounts to one person, and finds repeated bonuses, opposite bets and money that passes straight through | Risk lead | `python -m specialists.fraud` |
 | Responsible gambling | Flags signs of harm to a trained person, and blocks every offer until that person clears the player | Player protection | `python -m specialists.harm` |
 | Compliance reporting | Keeps the reporting calendar for several licences and brands, and checks each return | Compliance officer | `python -m specialists.compliance` |
+| Blocked-country guard | Says whether someone may sign up, pay or play from where they are, and finds who got through | Compliance officer | `python -m specialists.geo_guard` |
+| Law watch | Lists what a new law touches and what to do by when, with an exit list for a ban | Compliance officer | `python -m specialists.law_watch` |
 | Payments | Matches the platform's record of each payment with the provider's | Payments lead | `python -m specialists.payments` |
 | Chargebacks and disputes | Says which disputes to contest, and drafts the answer from evidence on file | Payments lead | `python -m specialists.chargebacks` |
 | VIP management | Lists who needs a reply, whose withdrawal is stuck and who is going quiet | VIP lead | `python -m specialists.vip` |
@@ -33,6 +35,7 @@ Integrity, results and settlement also work for a sportsbook. These agents share
 | Agent | What it does | Who decides | Try it |
 |---|---|---|---|
 | Market creation | Turns a story, already broken into parts, into a question with exact rules, and drops banned topics | Markets lead | `python -m specialists.market_creation` |
+| Market rules checker | Finds what a market's rules don't cover, before it opens | Markets lead | `python -m specialists.market_rules` |
 | Pricing and liquidity | Watches gaps, depth and our own risk, and suggests prices | Trading lead | `python -m specialists.pricing` |
 | Market integrity | Finds insider trading, wash trading, well-timed long shots and coordinated bets | Integrity lead | `python -m specialists.integrity` |
 | Results | Compares independent sources and keeps the proof | Settlement lead | `python -m specialists.results` |
@@ -56,6 +59,8 @@ Every agent has an exam of planted faults and ordinary cases. It passes when it 
 
 - Support reads English only, by fixed word lists. Anything it doesn't recognise goes to a person, but a cry for help in other words could be missed, so a person must still read every message.
 - Market creation can't read raw news, and its banned topics are English word lists. A person must check each draft for topics the words miss.
+- The market rules checker finds subjects that are missing from the text. It can't tell whether the wording is sound.
+- Law watch reads notices that a person or a feed has written down. It doesn't search for them.
 - The checklists, reporting duties and limits are starting points. The operator's own lawyers and auditors must complete them.
 - The game payback check assumes stakes of similar size.
 
