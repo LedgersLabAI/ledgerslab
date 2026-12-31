@@ -286,3 +286,14 @@ def test_limit_status_for_unreadable_providers():
     from runtime.providers import provider_limit_status
     r = provider_limit_status([OpenAIProvider("gpt-6.2-sol", budget(), api_key=KEY)])
     assert r["openai"]["verified_via_api"] is False
+
+
+@pytest.mark.parametrize("metadata, shown", [
+    ({"provider_name": "Google", "raw": "secret prompt text"}, " from Google"),
+    ({"provider_name": "quoted\nprompt"}, ""), ({"provider_name": 7}, ""), ("text", ""), (None, "")])
+def test_a_refusal_logs_which_host_refused_and_never_its_text(caplog, metadata, shown):
+    t = FakeTransport(status=404, body={"error": {"code": 404, "message": "secret prompt text", "metadata": metadata}})
+    with caplog.at_level(logging.WARNING), pytest.raises(ProviderError) as refused:
+        OpenRouterProvider("google/gemini-3.6-flash", budget(), api_key=KEY, transport=t).complete("s", "p", 64)
+    assert f"HTTP 404 (404){shown}" in caplog.text and ("from" in caplog.text) == bool(shown)
+    assert "secret prompt" not in caplog.text + str(refused.value) and refused.value.kind == "404"

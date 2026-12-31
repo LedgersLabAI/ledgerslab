@@ -1,0 +1,74 @@
+# Wallet screening
+
+A bot that checks a crypto withdrawal before it is paid. It asks Chainalysis, Arkham and TRM about the wallet, traces where the money came from, looks for other customers who share a wallet, applies fixed rules and writes the case note. The code is in [`specialists/wallet_screening/`](../specialists/wallet_screening/).
+
+**Status:** built and tested with made-up data only. It has never called a provider, and it is not connected to any payment system. Live use is off until a person switches it on.
+
+See it work, for free and with nothing leaving the machine:
+
+```
+python -m specialists.wallet_screening
+```
+
+## What it can and can't do
+
+- Rules decide, not a model. The same facts always give the same outcome, and the note is filled in from the record.
+- It gives one of three outcomes: `clear` (no rule was met), `hold` (a person must look) or `escalate` (sanctions: the compliance officer must look). `clear` is not an approval.
+- It has no way to pay, release or approve anything. Only a reviewer whom the host has signed in can record a decision, and recording it tells no payment system anything.
+- If any provider is down, slow, unsure or unreadable, the withdrawal is held.
+
+## The rules
+
+| Rule | Outcome | When |
+| --- | --- | --- |
+| WS-1 | hold | Any of the three providers has no finished answer, or a trace lookup failed |
+| WS-2 | escalate | A provider reports sanctions exposure that is direct, or doesn't say that it is indirect |
+| WS-3 | hold | A provider reports only indirect sanctions exposure |
+| WS-4 | hold | A provider rates the wallet at or above the set level (`high` by default) |
+| WS-5 | escalate | The trace reaches a sanctioned source |
+| WS-6 | hold | A large withdrawal whose money mostly has no known source, was not traced, or was only partly read |
+| WS-7 | hold | Another customer shares the payout wallet, a funding wallet, a payer or an owner group |
+| WS-8 | hold | The trace reaches a mixer, darknet market, scam, hack or similar source |
+
+One provider is enough to stop a withdrawal, and no provider can overrule another.
+
+A compliance officer sets three things in a private JSON file: `hold_level`, `source_check_usd` and `min_explained_pct`. The defaults in the code are placeholders, not advice. Real values never go in this repository, because they would show people how to stay under them. The sanctions rules, and holding until all three providers have answered, can't be switched off.
+
+## How links and traces work
+
+- **Links.** The same payout address always counts, even at an exchange, because a deposit address there belongs to one account. An exchange's owner group, or an exchange paying two customers, doesn't count.
+- **Traces.** Each wallet's money is split across the payments into it by value, and each payer is followed back, across bridges too, until an owner is known or a limit is met. The shares always add up to 100%, and anything that could not be followed is shown as unexplained. It is an estimate, because coins mix in a wallet. Payments with no known value, such as spam tokens, are counted in the note but are outside the shares. Arkham allows one transfer lookup a second, so a long trace can take up to about 45 seconds.
+
+## What each provider is used for
+
+| Provider | Used for | Where the request shape comes from |
+| --- | --- | --- |
+| Chainalysis Address Screening | Risk, owner, exposure, sanctions identifications | Two open-source clients ([1](https://codeclimate.com/github/synapsecns/sanguine/contrib/screener-api/chainalysis/chainalysisapi.go/source), [2](https://pkg.go.dev/github.com/0xFredZhang/chainalysis-go)). **Not confirmed** against its own reference. |
+| Arkham | Risk scores, owner labels, owner groups, transfers and bridges | [Its own documentation](https://arkm.com/llms-full.txt), except `clusterIds`, the `chain` setting on the owner request and the type name it gives a bridge, which are **not confirmed**. Risk scores are a paid add-on in beta. |
+| TRM Wallet Screening | Risk, owner and exposure, split by ownership, counterparty and indirect | [An open-source client](https://beta.pkg.go.dev/github.com/synapsecns/sanguine/contrib/screener-api@v0.7.0/trmlabs) for the reply. The path, sign-in and chain names are **not confirmed**, because its reference needs a customer login. |
+
+Confirm the unconfirmed parts with one test wallet per provider before live use. Every provider's answer must also name the wallet that was asked about; Arkham documents this for risk scores, and the rest is **not confirmed**. Until then, a wrong guess shows up as a held withdrawal, because an unreadable answer never clears.
+
+To test a key, set `WALLET_SCREENING_KEY_CHECK=on` where the keys are kept, then run `python -m specialists.wallet_screening`. It asks each provider whose key is set about Ethereum's zero address, which belongs to nobody. It prints only the names and kinds of the fields in the reply, never their values, and it needs no other setting.
+
+The bot doesn't register withdrawals with Chainalysis KYT. A payment system that already does so would then count each one twice.
+
+## Keys and privacy
+
+- Keys are read from the host's secret settings: `WALLET_SCREENING_CHAINALYSIS_KEY`, `WALLET_SCREENING_ARKHAM_KEY` and `WALLET_SCREENING_TRM_KEY`. A person enters them on the host. They never go in chat, an issue or a repository.
+- `WALLET_SCREENING_LIVE=on` switches real calls on.
+- Providers get public chain data only: the wallet address, the chain and, for Arkham, the hash of a bridge transaction, because that is the only way to look up its other side. They never get the customer reference, the amount or the case.
+- A reply that repeats the key, or the form of it that is sent, is thrown away, so the key can't reach a case record.
+- Chainalysis [reported](https://www.chainalysis.com/blog/security-incident-october-30/) in November 2026 that live tokens and password hashes for all its users had been exposed. It requires new API keys and an approved list of IP addresses, so use a key made after that and a host with a fixed outgoing address.
+- The case store keeps the newest entry's hash in a separate mark (`FileMark`). Put that file where nobody who can change the database can change it. `Cases.intact()` checks every entry against the mark, and the index used to find linked customers against the entries; run it regularly. If the two disagree, the store stops until a person has looked. A crash at the wrong moment can also cause that.
+- Reviewers are identified by the host's own sign-in, passed to the store as `sign_in`. Without it, nobody can close a case.
+- Case records hold customers' data. Run the bot and its database in the operator's own private environment, one per client.
+
+## Not built yet
+
+- The connection to a payment system, the alert to reviewers and a review screen.
+- Screening the customer's funding wallets themselves: they are traced, not scored.
+- Checking again after a payout, when a wallet is flagged later. The note does list earlier withdrawals to the same wallet.
+- Retention and deletion of case records.
+
+Principles: [FB-G](AGENTIC_PLATFORM_VISION.md#10-human-governance), [FB-A](AGENTIC_PLATFORM_VISION.md#7-platform-architecture-and-observability).

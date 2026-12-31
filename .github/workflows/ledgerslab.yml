@@ -242,6 +242,10 @@ jobs:
     concurrency:
       group: ledgerslab-qa
       cancel-in-progress: false
+      # Every pass waits its turn. By default GitHub keeps one waiting pass and cancels
+      # it for a newer one, and a pass started by one pull request's CI doesn't cover
+      # AJ's other repositories, so the hourly pass that does was lost (29 Dec 2026).
+      queue: max
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
