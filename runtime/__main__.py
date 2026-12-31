@@ -26,6 +26,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 from urllib.parse import quote
 
@@ -881,7 +882,6 @@ def cmd_missions(args) -> int:
 
 
 def cmd_tower(args) -> int:
-    from .github_app import InstallationClient
     from .pilot_telemetry import caliber_pilot_usage
     from .projects import CALIBER_CHECKS, configured_projects
     from .providers import urllib_transport
@@ -899,9 +899,9 @@ def cmd_tower(args) -> int:
     except ValueError as exc:
         _emit({"error": str(exc)})
         return 2
-    from .jarvis import PublicReader
+    from .jarvis import PublicReader, TokenReader
     reader_kind = "token" if token else "anonymous (public repositories only, rate-limited)"
-    reader = InstallationClient(token, {}, urllib_transport) if token else PublicReader()
+    reader = TokenReader(token) if token else PublicReader()
     pilot_run = os.environ.get("LEDGERSLAB_PILOT_RUN", "")
     if reader and pilot_run and projects["Ledger’s Lab"] and projects["Caliber"]:
         history["Caliber"] = caliber_pilot_usage(reader, projects["Ledger’s Lab"], pilot_run)
@@ -1029,7 +1029,7 @@ def _control_centre(state_path):
     path = os.environ.get("LEDGERSLAB_CONTROL_DB")
     if not path:
         return None
-    publisher = None
+    publisher = restore = None
     issue, key = os.environ.get("LEDGERSLAB_CONTROL_ISSUE"), os.environ.get("LEDGERSLAB_CONTROL_KEY", "")
     token = os.environ.get("LEDGERSLAB_CONTROL_PUBLISH_TOKEN", "")
     if issue and key and token:
@@ -1041,30 +1041,51 @@ def _control_centre(state_path):
         "LEDGERSLAB_PILOT_MODELS", "").split(",") if m.strip()]
     store = LocalControlStore(path)
     if publisher is not None:
-        _restore_controls(store, publisher.repository, int(issue), key.encode(), token)
+        def restore():
+            return _restore_controls(store, publisher.repository, int(issue), key.encode(), token)
+        if not restore():
+            threading.Thread(target=_keep_restoring, args=(restore,), name="control-restore", daemon=True).start()
     from .hosting import admin_secret_digest
     return ControlCentre(store, state_path, AdminAuth(admin_secret_digest()),
-                         publisher=publisher, known_models=models)
+                         publisher=publisher, known_models=models, restore=restore)
 
 
-def _restore_controls(store, repository, issue, key, token):
-    """A fresh control store (for example after a host restart without a
-    persistent disk) takes the newest signed record from the control issue,
-    so a restart never resets or relaxes the administrator's controls."""
+def _restore_controls(store, repository, issue, key, token) -> bool:
+    """A fresh control store (for example after a redeploy without a persistent
+    disk) adopts the newest signed record from the locked control issue, so
+    kill switches and budgets survive a restart. False when it is still to do."""
     from .control import ControlUnavailable, GitHubControlSource
     from .github_app import InstallationClient
     from .providers import urllib_transport
-    if store.current()[0] != 1:
-        return
-    ids = {int(x) for x in re.findall(r"\d+", os.environ.get("LEDGERSLAB_CONTROL_TRUSTED_IDS", ""))}
     try:
+        if store.current()[0] != 1:
+            return True
+        ids = {int(x) for x in re.findall(r"\d+", os.environ.get("LEDGERSLAB_CONTROL_TRUSTED_IDS", ""))}
         source = GitHubControlSource(InstallationClient(token, {}, urllib_transport), repository,
                                      issue, ids, key)
         _, state = source.current()
     except (ControlUnavailable, ValueError) as exc:
-        logging.getLogger("ledgerslab").warning("control restore skipped: %s", type(exc).__name__)
-        return
-    store.restore(state, "restore", "restored from the signed control issue")
+        # Our own words and, from GitHub, the HTTP status: never a credential.
+        cause = f" ({exc.__cause__})" if isinstance(exc.__cause__, AppAuthError) else ""
+        logging.getLogger("ledgerslab").warning(
+            "control restore skipped: %s: %s%s", type(exc).__name__, exc, cause)
+        return False
+    store.restore(state, "restore", "restored from the signed control issue", only_fresh=True)
+    return True
+
+
+def _keep_restoring(restore, wait=time.sleep, every=60) -> None:
+    """Try again until the signed controls are adopted. GitHub can refuse at the
+    moment of a start (its hourly limit, for example), and one refused read must
+    not leave the host on default controls until somebody restarts it."""
+    while True:
+        wait(every)
+        try:
+            if restore():
+                logging.getLogger("ledgerslab").info("controls restored from the signed control issue")
+                return
+        except Exception as exc:  # noqa: BLE001  keep trying; the type only
+            logging.getLogger("ledgerslab").warning("control restore failed: %s", type(exc).__name__)
 
 
 def cmd_ledger_push(args) -> int:

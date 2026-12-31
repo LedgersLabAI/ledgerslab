@@ -82,7 +82,9 @@ class Publisher:
 class ControlCentre:
     def __init__(self, store: LocalControlStore, ledger_path: str | None, auth: AdminAuth,
                  repos: dict[str, str] | None = None, publisher: Publisher | None = None,
-                 clock=time.time, known_models=()):
+                 clock=time.time, known_models=(), restore=None):
+        # Adopts the signed record if this store is still fresh (see runtime.__main__).
+        self.restore = restore
         self.store, self.auth, self.publisher, self.clock = store, auth, publisher, clock
         self.ledger = Path(ledger_path).resolve() if ledger_path else None
         self.repos = repos if repos is not None else configured_repos()
@@ -100,6 +102,10 @@ class ControlCentre:
     def change(self, change: dict, reason: str, expected_version, actor: str = "administrator"):
         if expected_version is not None and not isinstance(expected_version, int):
             raise ControlError("expected_version must be an integer")
+        if self.restore is not None:
+            # A change made on a store that has not been restored yet would publish the
+            # defaults plus that change, and drop everything else in the signed record.
+            self.restore()
         with self._lock:
             version = self.store.update(change, actor, reason, expected_version)
             current_version, state = self.store.current()
@@ -126,6 +132,8 @@ class ControlCentre:
             return
         with self._lock:
             version, state = self.store.current()
+            if version == 1:
+                return      # a fresh store is never published over the controls runners follow
             pub = self.publication
             if pub["status"] == "confirmed" and pub["version"] == version:
                 return

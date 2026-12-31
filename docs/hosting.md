@@ -39,6 +39,12 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 - **Controls survive restarts.** On start, a fresh control store adopts the
   newest signed record from the locked control issue. A fresh store is never
   published over the runners' controls, so a restart cannot undo a kill switch.
+  If GitHub refuses the read at that moment, the host tries again every minute
+  until it has the record, and the log says why it was refused.
+- **GitHub's hourly allowance.** GitHub limits how many requests an account's
+  tokens make in an hour, all of them together. The dashboard asks
+  conditionally, and GitHub doesn't count an unchanged answer. If the allowance
+  is used up anyway, the page says so and when GitHub answers again.
 
 ## Configuration
 
