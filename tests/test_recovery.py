@@ -425,6 +425,46 @@ def test_live_failover_in_a_revision_round_starts_afresh_and_stays_independent(
     assert reviewers == {"anthropic", "openai"} and "google" not in reviewers
 
 
+def test_a_give_up_before_a_signed_build_does_not_make_a_revision_impossible(
+        remote, monkeypatch):  # noqa: F811
+    """One vendor gives up, another builds, its revision is rejected and it gives up too: the
+    task was buildable, so a third vendor gets it (Grok's review of #353, N1)."""
+    api, gh = _staging(remote)
+    store = Store()
+    providers = team(Budget(store, None, enabled=True, env={}))
+    tests = {"action": "run_tests"}
+    passed = {"action": "verdict", "verdict": "pass", "summary": "Checked"}
+    reject = {"action": "verdict", "verdict": "reject", "summary": "X must be 7"}
+
+    def build(value):
+        return [{"action": "write", "path": "docs/notes.md", "content": f"X = {value}\n"},
+                tests, {"action": "finish", "summary": "Done"}]
+    give_up = {"action": "abandon", "reason": "cannot"}
+    scripts = {"anthropic": [give_up, tests, reject, tests, passed],
+               "google": build(1) + [give_up] + [tests, passed], "openai": build(7)}
+    seen = []
+    for provider in providers:
+        provider.transport = Scripted(provider.vendor, provider.vendor != "anthropic",
+                                      scripts[provider.vendor], seen)
+    monkeypatch.setattr(PilotRunner, "_test_command",
+                        lambda *_: f'{sys.executable} -B -c "open(\'docs/notes.md\').read()"')
+
+    def advance():
+        return advance_pilot(gh, lambda *, workforce: providers, store, LOGIN,
+                             replace(PROJECT, base_branch=STAGING), 7,
+                             task_digest(REPO, api.issues[7]), {AUTHOR}, SECRET, 8, 0,
+                             allow_local=True, clone_url=str(remote), autonomous=True,
+                             sleep=lambda _: None, reserve=lambda usd: True)
+    assert advance()["stage_failed"] == "ready"          # anthropic gives up
+    out = advance()
+    assert out["failovers"] == [{"from": "anthropic", "to": "google"}]
+    assert out["stage_failed"] == "review:1"             # google built it; the review rejects it
+    assert advance()["stage_failed"] == "ready"          # google can't revise it: not "impossible"
+    out = advance()
+    assert out["failovers"] == [{"from": "google", "to": "openai"}]
+    assert out["merged_to_staging"] is True and all(not q for q in scripts.values()), out
+
+
 # -- unreadable replies do not use steps; refusals are recorded ------------------------
 
 class Replies:
