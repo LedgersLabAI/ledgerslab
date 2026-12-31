@@ -73,6 +73,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote
 
+from . import qa_progress
 from .projects import same_repo
 from .memory import Lesson, brief, clean, lesson_from_failures, lesson_from_missing_reviews
 
@@ -1601,6 +1602,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         excluded = excluded | {provider.vendor}
         try:
             seen: dict = {}
+            qa_progress.update("Sign-off" if signoff else "Review", "Waiting for a model’s reply", provider)
             result, cost = review(provider, m, ci, told, known, previous, signoff, seen, tokens)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
@@ -1608,9 +1610,12 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             ctx.events.append({"pr": n, "vendor": provider.vendor, "error": type(exc).__name__,
                                "why": failure_reason(exc)})
             errors += 1
+            qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked")
             _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
             continue
         spend.add(cost, worst)
+        qa_progress.update("Sign-off" if signoff else "Review",
+                           "Recording the result" if result is not None else "Unreadable reply; the next model is asked")
         if result is not None:
             ctx.answered(provider.vendor)
             return result
@@ -1941,6 +1946,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     if provider is None:
         return _no_fixer(ctx, pr)
     ctx.check(provider, "build")
+    qa_progress.update("Fix", "Preparing the checkout")
     base_record = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "fix", "from_head": head,
                    "fixer_vendor": provider.vendor, "round": rounds + 1, "at": ctx.clock(),
                    "qa_fixes": ctx.qa_fixes}
@@ -1971,6 +1977,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             raise OutOfTime("too little of this run is left for " + ("a fix" if first else "another model call"))
         worst = worst_case(provider, text, max_tokens)
         ctx.afford(_counted(history) + spend.counted, spend.reserve(worst))
+        qa_progress.update("Fix", "A model is writing and testing the fix", provider)
         return worst
     counted = _Counted(provider, before, spend)
 
@@ -2395,6 +2402,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
     and record, and all share the budgets, limits and stop switches."""
     if ctx.stopped and ctx.stopped():
         return [{"status": "stopped"}]
+    qa_progress.update("Reading open pull requests")
     private_route(ctx)
     prs = ([ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else
            _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2))
@@ -2406,18 +2414,27 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
         if halted.is_set():
             return None
         lane = replace(ctx, providers=list(ctx.providers), spends=[])
-        try:
-            res = _one(lane, pr)
-        finally:
-            _settle_slot(lane, pr["number"])
+        with qa_progress.lane(ctx.gh.repo, pr["number"]) as shown:
+            try:
+                res = _one(lane, pr)
+            finally:
+                _settle_slot(lane, pr["number"])
+            if res.get("busy"):
+                qa_progress.update("Waiting", "Waiting for room in this repository’s limit for one pass")
+            else:
+                shown.result(res)
         if res.get("status") == "deferred: stopped":
             halted.set()                  # no other pull request is started
         return res
     lanes = min(max(1, ctx.lanes), len(prs) or 1)
+    qa_progress.update("Working on pull requests")
     if lanes == 1:
         results = [one(pr) for pr in prs]
     else:
         results = _in_lanes(ctx, prs, one, lanes)
+        for res in filter(None, results):    # one closed while it waited had no turn in which to say so
+            with qa_progress.lane(ctx.gh.repo, res["pr"]) as shown:
+                shown.result(res)
     return [r for r in results if r is not None]
 
 
@@ -2470,6 +2487,7 @@ def _one(ctx: Context, pr: dict) -> dict:
     if not trusted_pr(pr, ctx.gh.repo, ctx.trusted):
         # Paid reviews only for this repository's own trusted authors.
         return {"pr": pr["number"], "status": "not a trusted author or branch: not reviewed"}
+    qa_progress.update("Checking", "Reading the pull request, its tests and QA’s history")
     try:
         if ctx.publish_status:
             # A new head shows qa:pending before any paid work on it (free:

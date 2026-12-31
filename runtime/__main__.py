@@ -1174,6 +1174,18 @@ def cmd_lessons(args) -> int:
         return 2
 
 
+def cmd_qa_reported(args) -> int:
+    """``qa``, telling Quadrahelm what it is doing (runtime/qa_progress.py). The free
+    status pass reviews nothing, so it reports nothing."""
+    if getattr(args, "pending_only", False):
+        return cmd_qa(args)
+    from . import qa, qa_progress
+    with qa_progress.reporting(os.environ, run_timeout=qa.PASS_S) as progress:
+        code = cmd_qa(args)
+        progress.failed = code != 0
+    return code
+
+
 def cmd_qa(args) -> int:
     """Quadrahelm QA (#220): review every open pull request into staging, fix
     what an independent reviewer finds, and review again until it passes.
@@ -1182,9 +1194,10 @@ def cmd_qa(args) -> int:
     from .github_app import select_installation, write_client
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .projects import dispatch_project
-    from . import qa, qa_repos
+    from . import qa, qa_progress, qa_repos
     ends = time.time() + qa.PASS_S
     if os.environ.get("LEDGERSLAB_QA", "").strip().lower() != "on":
+        qa_progress.outcome("off")
         _emit({"qa": "off", "hint": "set the repository variable LEDGERSLAB_QA to on"})
         return 0
     pending_only = bool(getattr(args, "pending_only", False))
@@ -1192,6 +1205,7 @@ def cmd_qa(args) -> int:
         _emit({"error": "paid calls disabled"})
         return 2
     if _env_stop():
+        qa_progress.outcome("stopped")
         _emit({"stopped": True})
         return 0
     try:
@@ -1231,6 +1245,7 @@ def cmd_qa(args) -> int:
         # the paid environment deploys only from the base branch.
         verify_github_gates(gh, project, per_run_approval=False)
         if open_flag(gh, "team:stop"):
+            qa_progress.outcome("stopped")
             _emit({"stopped": True})
             return 0
         if pending_only:
@@ -1303,6 +1318,7 @@ def cmd_qa(args) -> int:
         _emit({"error": str(exc)[:200]})
         return 2
     out, code = qa_outcome(report, others, ctx.events)
+    qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
     _emit(out)
     return code
 
@@ -2029,7 +2045,7 @@ def main(argv=None) -> int:
                    help="with --pending-only: only the pull request from this branch of the repository")
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
-    s.set_defaults(fn=cmd_qa)
+    s.set_defaults(fn=cmd_qa_reported)
     s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")
