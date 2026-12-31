@@ -4,8 +4,9 @@ Operational facts only, in fixed words: no findings, code, prompts, titles or er
 never raises into QA, spends nothing and decides nothing. The signed records on GitHub stay the
 only source of a verdict (docs/quadrahelm-qa.md).
 
-A **run** is one QA process. Each pull request it works on is a **lane**, and a pull request reviewed
-in parts by several models at once has a lane for each part, so nothing overwrites anything else.
+A **run** is one QA process. Each pull request it works on is a **lane**, so nothing overwrites
+anything else. A lane can also be one part of a pull request. QA doesn't review in parts yet, so it
+opens none of those: a review in parts must open one in each of its workers.
 Every change of a run or lane is a numbered **step**. One post carries what the server has not yet
 acknowledged; a post that fails is sent again, and the server keeps each step once.
 """
