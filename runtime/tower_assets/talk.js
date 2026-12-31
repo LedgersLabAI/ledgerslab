@@ -32,7 +32,8 @@
   // you said. Anything more, such as "please stop everything", is a request of its own: "".
   const YES = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|absolutely|definitely|of course|go ahead|go on|go for it|do it|do that|do so|let us|let'?s|open it|open that|show me|start with (?:it|that|the first(?: one)?)|start there|the first one|unblock it|unblock that|first|now|then|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
   const NO = /^(?:(?:no|nope|nah|not now|not yet|not today|later|maybe later|cancel|cancel that|stop|never ?mind|leave it|skip it|ok|okay|please|for now|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
-  const reply = (text) => { const t = plain(text).trim(); return NO.test(t) && !/^(?:(?:ok|okay|please|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t) ? "no" : YES.test(t) ? "yes" : ""; };
+  const reply = (text) => { const t = plain(text).trim(); if (/^(?:(?:now|first|then|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t)) return "";      // neither, on their own
+    return NO.test(t) && !/^(?:(?:ok|okay|please|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t) ? "no" : YES.test(t) ? "yes" : ""; };
   const refuses = (text) => /^(?:no|cancel|stop|abort|never ?mind)\b/.test(plain(text));
 
   // What you say about yourself: what to call you, and what it knows about you. `asked` is true straight after

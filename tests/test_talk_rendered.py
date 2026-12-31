@@ -298,6 +298,7 @@ def test_the_question_after_the_briefing_can_be_answered(page):
         page.locator("#acts button", has_text=answer).click()
         page.wait_for_timeout(500)
         assert ("#/tasks/" in page.url) == (answer == "Yes")
+        assert page.inner_text("#it") == ("Here it is." if answer == "Yes" else "OK. I'm here when you need me.")
         assert page.locator("#acts button").count() == 0
     assert page.confirmed == []
 
@@ -346,6 +347,10 @@ def test_bye_quiets_the_page_until_you_come_back(page):
     page.click("#off")
     page.wait_for_function("() => document.getElementById('health').textContent === 'Off. Your agents carry on'")
     assert page.inner_text("#it") == "Tap to wake me" and page.locator("#off").is_hidden()
+    # "Bye." is spoken with a voice clip that arrives and plays a moment later; if it then fails, that must
+    # not overwrite the words with a generic voice-error message.
+    page.wait_for_timeout(1500)
+    assert page.inner_text("#it") == "Tap to wake me"
     type_in(page, "show me the agents")
     page.wait_for_function("() => location.hash.startsWith('#/agents')")
     assert page.locator("#off").is_visible() and page.inner_text("#health") != "Off. Your agents carry on"
