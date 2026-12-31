@@ -105,6 +105,9 @@ SOURCE = re.compile(r"\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|css|html|json|ya?ml|toml|s
 # The workflow stops the job after 55 minutes. A paid step cut off there is paid for and
 # posts nothing, so late in a pass a step is left for the next one instead.
 PASS_S = 50 * 60
+# Of an hourly pass, kept for AJ's other repositories. They come second, so without it a
+# busy Ledger's Lab could use the whole pass, hour after hour. One review needs 12 minutes.
+OTHERS_S = 20 * 60
 # On #358 (31 Dec 2026) five vendors gave no review of one version, and all five were asked
 # again, in the same order, for the next. A vendor with this many misses in a row goes last.
 MISSES_LAST = 2
