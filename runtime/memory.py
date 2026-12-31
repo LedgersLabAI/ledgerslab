@@ -558,11 +558,40 @@ def lesson_from_failures(failures: list[dict], *, issue: int, title: str,
     else:
         advice = "Split the task into smaller issues with explicit files and checks."
     return Lesson(
-        text=clean(f"Builds of {title[:120]!r} failed ({seen}). {advice}"),
+        text=clean(f"{f'Builds of {title[:120]!r}' if title else f'Fixes for #{int(issue)}'} failed ({seen}). {advice}"),
         kind="failure", status="unverified",
         confidence=0.8 if blocked else 0.5,
         applies_to=blocked[:20], task=title[:200],
         evidence={"issue": issue, "outcome": outcome, "vendors": sorted(by_vendor)})
+
+
+REVIEW_CODES = {"cut off": "cut-off", "empty": "empty", "not the agreed format": "wrong-format",
+                "ReplyTimeout": "timed-out", "ProviderError": "call-refused"}
+
+
+def lesson_from_missing_reviews(attempts: list[dict], *, pr: int, head: str, lines: int | None) -> Lesson | None:
+    """A version that several review calls left without a review (#358, 31 Dec 2026).
+    Only fixed codes, counts and known vendor names: never the reply, nor the title or
+    text of the pull request. One failed call is no pattern, so it takes two. It says the
+    version is still unreviewed: a missing review is never a reason to pass one."""
+    from .pilot_spend import VENDORS
+    codes: dict[str, int] = {}
+    vendors = set()
+    for a in attempts:
+        code = REVIEW_CODES.get(a.get("why") or a.get("error"), "call-failed")
+        codes[code] = codes.get(code, 0) + 1
+        vendors.add(a["vendor"] if a.get("vendor") in VENDORS else "other")
+    if sum(codes.values()) < 2:
+        return None
+    size = f" of {lines} changed lines" if type(lines) is int and lines > 0 else ""
+    seen = ", ".join(f"{c} {k}" for k, c in sorted(codes.items()))
+    return Lesson(
+        text=(f"Review calls on pull request #{int(pr)}, version {head[:7]}{size}, gave no review ({seen}; "
+              f"{', '.join(sorted(vendors))}). That version is still unreviewed. Split a large change into "
+              "smaller pull requests, so that a reviewer can read each one whole."),
+        kind="failure", status="unverified", confidence=0.5,
+        evidence={"issue": pr, "pr": pr, "head": head, "outcome": "qa-reviews-missing", "codes": codes,
+                  "vendors": sorted(vendors), "lines": lines if size else None})
 
 
 def brief(lessons: list[Lesson]) -> str:

@@ -184,9 +184,10 @@ class Memory:
         return True
 
 
-def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, reviewer_fixes=False):
+def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, qa_fixes=False):
     # The tests above pin the earlier flow (a different vendor fixes, a third signs
-    # off); tests/test_qa_reviewer_fixes.py pins AJ's 25 Dec flow, the default.
+    # off); tests/test_qa_reviewer_fixes.py pins the default: a
+    # vendor that neither wrote nor judged the change fixes it (AJ, 31 Dec 2026).
     made = {"ws": []}
 
     def make_ws(branch):
@@ -198,7 +199,7 @@ def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, reviewer_fixes=Fa
         made["fixer_vendor"] = provider.vendor
         return made["agent"]
     c = qa.Context(gh, LOGIN, SECRET, providers, {AJ}, make_ws=make_ws, make_agent=make_agent,
-                   memory=memory, clock=lambda: 1000.0, reviewer_fixes=reviewer_fixes)
+                   memory=memory, clock=lambda: 1000.0, qa_fixes=qa_fixes)
     c.made = made
     return c
 
