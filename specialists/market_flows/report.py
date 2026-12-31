@@ -68,6 +68,7 @@ def write(all_series: dict[str, a.Series], book: Book, end: str,
         lines += ["", "## Check against published figures", ""]
         for c, r in checked.items():
             if r:
-                lines.append(f"- **{c}:** we see {percent(min(r.values()))} to {percent(max(r.values()))} of the published "
-                             f"total over {len(r)} months.")
+                lines.append(f"- **{c}:** we see " + (
+                    f"{percent(min(r.values()))} to {percent(max(r.values()))} of the published total over {len(r)} months."
+                    if len(r) > 1 else f"{percent(*r.values())} of the published total, in one month."))
     return "\n".join(lines) + "\n"

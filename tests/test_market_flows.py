@@ -184,6 +184,9 @@ def test_alerts_fire_on_shifts_and_stay_silent_on_calm_days():
     spike[60] = 5000
     got = analysis.alerts(run(made("Acorn", spike)), since)
     assert {a.rule for a in got} == {"deposits-shift", "withdrawals-shift"}
+    calm[60] = 200
+    assert "down to" in analysis.alerts(run(made("Acorn", calm)), since)[0].text
+    calm[60] = 1000
     lost = analysis.alerts(run(made("Acorn", calm, count=[100] * 60 + [1] * 30)), since)
     assert [a.rule for a in lost] == ["coverage-lost"]
     assert "net-outflow" in {a.rule for a in analysis.alerts(run(made("Acorn", calm, out=2.0)), since)}

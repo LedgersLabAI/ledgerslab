@@ -195,7 +195,8 @@ def alerts(all_series: dict[str, Series], since: str) -> list[Alert]:
                     few = times >= 2 and calm and s.days[day].total(side, "low") / calm < 1.5
                     out.append(_alert(
                         f"{side}-shift", "warn", c, day,
-                        f"{c}'s {side} were {times:.1f} times the usual day"
+                        f"{c}'s {side} were " + (f"{times:.1f} times" if times > 1 else f"down to {100 * times:.0f}% of")
+                        + " the usual day"
                         + (", because of a few large transfers." if few else ".")
                         + " A single day can be chance or one customer.",
                         f"day ${s.days[day].total(side):,.0f}", f"usual ${math.exp(mid):,.0f}"))
