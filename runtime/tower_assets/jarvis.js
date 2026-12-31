@@ -3366,9 +3366,15 @@
     if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
     if (live || from !== left) { stream.getTracks().forEach((t) => t.stop()); return true; }      // already open, or you left the page
     if (ctx.state !== "running") { stream.getTracks().forEach((t) => t.stop()); return false; }      // levels can't be read: one question at a time instead
+    let first;
+    try { first = liveRecorder(stream); }
+    catch (_) {      // a browser that offers recording but can't do it: say so, and don't leave the microphone open
+      stream.getTracks().forEach((t) => t.stop()); micRefused = true;
+      say("jarvis", "This browser can't record sound, so I can't listen here. Typing still works.", {err: true}); endConversation(); return false;
+    }
     if (listening() && !live) stopListening();
     const node = ctx.createMediaStreamSource(stream); micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024; node.connect(micAnalyser);   // analysed only, never played
-    const me = live = {stream, node, gate: new Talk.Gate(), rec: liveRecorder(stream), quiet: false, ignored: 0, heardAt: Date.now(), clip: 0, over: false, peak: 0, timer: 0};
+    const me = live = {stream, node, gate: new Talk.Gate(), rec: first, quiet: false, ignored: 0, heardAt: Date.now(), clip: 0, over: false, peak: 0, timer: 0};
     stream.getTracks().forEach((t) => { t.onended = () => { if (live === me) endLive("The microphone was closed, so hands-free is off."); }; });
     conversation = true;
     pauseWake(true); listenState(true);

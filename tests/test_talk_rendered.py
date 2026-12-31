@@ -154,3 +154,18 @@ def test_a_long_title_wraps_instead_of_running_under_close(page, width):
     page.wait_for_selector("#win:not([hidden])")
     page.evaluate("() => { document.getElementById('page-title').textContent = 'QA run ' + 'LongRunIdentifier_'.repeat(4); }")
     assert page.evaluate("() => { const t = document.getElementById('page-title'); return t.scrollWidth <= t.clientWidth + 1; }")
+
+
+def test_a_browser_that_cannot_record_says_so_and_closes_the_microphone(page):
+    page.evaluate("() => { window.MediaRecorder = class { constructor() { throw new Error('unsupported'); } }; }")
+    page.locator("#foot button", has_text="Talk").first.click()
+    page.wait_for_function("() => document.body.textContent.includes(\"This browser can't record sound\")", timeout=8000)
+    assert page.evaluate("() => window.opened.length") == 1
+    assert page.evaluate(OPEN) == 0
+
+
+def test_drop_downs_keep_the_field_colour_and_draw_their_own_arrow(page):
+    page.goto(page.base + "/#missions")
+    page.wait_for_selector(".ms-field select")
+    look = page.evaluate("() => { const s = getComputedStyle(document.querySelector('.ms-field select')); return [s.appearance, s.backgroundImage.includes('gradient'), parseFloat(s.paddingRight) >= 24]; }")
+    assert look == ["none", True, True]
