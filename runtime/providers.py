@@ -455,6 +455,9 @@ _COMPANY_CHOICE: contextvars.ContextVar = contextvars.ContextVar("company_choice
 CHAT_COMPANIES = ("anthropic", "openai", "xai", "gemini", "deepseek", "mistral", "qwen", "moonshot", "zai", "meta")
 
 
+ANOTHER_COMPANY = "the Layer answered from another company than the one asked for:"
+
+
 def model_choice() -> str:
     return _MODEL_CHOICE.get()
 
@@ -606,6 +609,8 @@ class AJLayerProvider(Provider):
                                     f"not the pinned {self.pin}")
         elif self.model_pin and data.get("model") != self.model_pin:
             refused = ProviderError(f"the Layer answered from another model, not the pinned {self.model_pin}")
+        elif self.person_chooses and company_choice() and vendor != company_choice():
+            refused = ProviderError(f"{ANOTHER_COMPANY} {self._last.vendor or 'an unnamed provider'}")
         if refused is not None:
             # Billed and refused: the reported charge (already checked by
             # _plausible_cost) travels with the error; None when unknown.

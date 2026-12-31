@@ -311,7 +311,7 @@
     function key(e) { if (S.awake == null && !e.target.closest("button") && !["Escape", "Tab", "Shift", "Control", "Alt", "Meta"].includes(e.key)) { e.preventDefault(); app.unlock(); wake(); return; } if (e.key === "Escape") { e.stopPropagation(); settle(); } }
     root.addEventListener("keydown", key);
     root.addEventListener("click", (e) => { if (e.target.closest(".stage-panel a[href]")) settle(); });   // a panel's link opens its page
-    const moved = () => close(true); window.addEventListener("hashchange", moved);   // "show me the agents": the page takes over
+    const moved = () => close(true); window.addEventListener("hashchange", moved); const away = () => { if (S.ears) S.ears(); }; window.addEventListener("pagehide", away);   // "show me the agents": the page takes over
     // The way in to the page is one movement: the globe travels to where it lives there, each panel to the
     // panel it came from, and the dark lifts off the page that was already behind it.
     function settle(keepTalking) {
@@ -325,7 +325,7 @@
     }
     function close(keepTalking) {
       if (S.gone) return;
-      S.gone = true; if (live === S) live = null; if (S.left == null) app.music("end"); cancelAnimationFrame(frame); window.removeEventListener("hashchange", moved);
+      S.gone = true; if (live === S) live = null; if (S.left == null) app.music("end"); cancelAnimationFrame(frame); window.removeEventListener("hashchange", moved); window.removeEventListener("pagehide", away);
       if (S.ears) S.ears(); if (!keepTalking) app.quiet(S.ready);
       beside.forEach((x) => { x.inert = false; }); root.remove(); art.end(); app.closed();
       if (before && before.isConnected && before.focus) before.focus({preventScroll: true});

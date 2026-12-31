@@ -117,6 +117,14 @@ def test_a_company_that_cannot_answer_is_named_with_the_way_back(tmp_path, monke
     assert "Grok couldn't answer" in said and "go back to automatic" in said and len(sent) == 1
 
 
+def test_an_answer_from_another_company_than_the_one_asked_for_is_not_used(tmp_path, monkeypatch):
+    j, sent = companies(monkeypatch, tmp_path)          # it says Claude answered
+    with choosing_models("all", "xai"):
+        out = respond(j, "how are things going, in a word")
+    assert "Hello." not in out["reply"] and "another company answered instead of Grok" in out["reply"]
+    assert "go back to automatic" in out["reply"] and not out.get("answered_by") and len(sent) == 1
+
+
 def test_only_plain_values_about_who_answered_reach_the_page(tmp_path, monkeypatch):
     j, _ = companies(monkeypatch, tmp_path, reply={"model": "<img src=x>", "selection": "Bad Value"})
     with choosing_models("all"):

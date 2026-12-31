@@ -17,7 +17,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from .budget import BudgetRefused
-from .providers import ProviderError, company_choice, model_choice
+from .providers import ANOTHER_COMPANY, ProviderError, company_choice, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.commands")
 
@@ -602,6 +602,10 @@ def assistant_failure(exc, adapter=None) -> str:
         hint = _FAILURE_HINT.get(status) or (
             "it did not accept my request" if status < 500 else "it had an error of its own")
         return f"HTTP {status}: {hint}{_SETTING_HINT.get((adapter, status), '')}"
+    if message.startswith(ANOTHER_COMPANY) and company_choice():
+        from .jarvis_brain import COMPANIES
+        return (f"another company answered instead of {COMPANIES[company_choice()]}, so I left that answer out. "
+                "Say \u201cgo back to automatic\u201d to carry on")
     if message.endswith(" unreachable"):
         return "I could not reach it; it may be asleep or down"
     if message.endswith(" returned non-JSON"):
