@@ -273,7 +273,7 @@
       }
       state = s; stateError = null;
     } catch (err) { stateError = err; }
-    renderChrome(); renderSuggestions(); renderSpend();
+    renderChrome(); renderSuggestions(); renderSpend(); renderModelPick();
     if (current && current.update) current.update();
   }
   async function loadControl(force) {
@@ -2547,8 +2547,8 @@
       const suggestions = ["Brief me", "What needs me?", "Anything I should know?", "Who is working?", "What was completed overnight?", "Compare the agents", "Show the dependency view", "Help"];
       root.append(h("div", {class: "command-shell"},
         h("div", {class: "suggest"}, suggestions.map((s) => h("button", {class: "chip", type: "button", text: s, on: {click: () => ask(s)}}))),
-        panel("Conversation", {note: "actions always ask you to confirm; nothing bypasses the Control Centre or GitHub permissions"}, log, composer)));
-      renderConvo();
+        panel("Conversation", {note: "actions always ask you to confirm; nothing bypasses the Control Centre or GitHub permissions"}, log, h("div", {class: "model-pick", hidden: ""}), composer)));
+      renderConvo(); renderModelPick();
       setTimeout(() => input.focus(), 50);
       return {};
     },
@@ -2764,6 +2764,27 @@
     if (!gaps.length) return known;
     return (Number(a.usd) > 0 ? known + " known, plus " : "cost unknown: ") + gaps.join(" and ");
   }
+  // Who may answer in chat. The choices come from the host; this browser remembers yours.
+  function chosenModels() {
+    const list = (state && state.model_choices) || [];
+    return list.find((c) => c.id === prefs.models) || list[0] || null;
+  }
+  function renderModelPick() {
+    const list = (state && state.model_choices) || [], on = chosenModels();
+    for (const box of document.querySelectorAll(".model-pick")) {
+      box.hidden = !on;
+      const key = on ? on.id : "";
+      if (box.dataset.on === key) continue;                 // keep the keyboard's place between refreshes
+      box.dataset.on = key;
+      const held = box.contains(document.activeElement);
+      box.replaceChildren(...(on ? [
+        h("div", {class: "seg", role: "group", "aria-label": "Which models may answer"}, list.map((c) =>
+          h("button", {type: "button", class: c === on ? "on" : "", "aria-pressed": String(c === on), text: c.label,
+            on: {click: () => { prefs.models = c.id; savePrefs(); renderModelPick(); }}}))),
+        h("p", {class: "model-note", role: "status", text: on.note})] : []));
+      if (held) { const b = box.querySelector("button.on"); if (b) b.focus(); }
+    }
+  }
   function renderSpend() {
     const box = $("spend-meter"), s = state && state.spend_today; if (!box) return;
     if (!s || (!s.voice && !s.assistant)) { box.textContent = ""; return; }
@@ -2826,7 +2847,7 @@
         context.activity_window = previous.window;
         context.activity_project = previous.project;
       }
-      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context});
+      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id});
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
       const spoken = reply(res, busy);

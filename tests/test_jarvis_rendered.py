@@ -97,3 +97,29 @@ def test_hidden_agent_panels_take_no_room_from_the_map_at_any_width(dashboard):
         assert m["panels"] is False, (width, m)
         assert m["span"] > .55, (width, m)                                # the rings use the map, not a strip between absent panels
     assert abs(seen[830]["span"] - seen[825]["span"]) < .08                 # no jump across the width where it used to change
+
+
+@pytest.mark.skipif(not CHROME, reason="Chrome is not installed; the rendered page is checked where it is")
+@pytest.mark.parametrize("saved", ["private", "open", None])
+def test_the_model_choice_is_kept_when_the_buttons_have_not_loaded(dashboard, saved):
+    base, cookie = dashboard
+    sent = []
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(status=200, content_type="application/json", body='{"reply": "ok", "ui": []}')
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
+        context = browser.new_context(viewport={"width": 1440, "height": 950})
+        context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
+        context.add_init_script("localStorage.setItem('jarvis.tour.done', '1');"
+                                f"localStorage.setItem('jarvis.prefs', JSON.stringify({json.dumps({'models': saved} if saved else {})}));")
+        page = context.new_page()
+        page.route("**/api/jarvis/state*", lambda r: r.abort())
+        page.route("**/api/jarvis/command", answer)
+        page.goto(base + "/")
+        page.fill("#ask-text", "how are things")
+        page.press("#ask-text", "Enter")
+        page.wait_for_timeout(500)
+        browser.close()
+    assert [body.get("models") for body in sent] == [saved]      # not stated: the server takes it as Private
