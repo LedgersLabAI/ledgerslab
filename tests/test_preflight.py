@@ -128,6 +128,39 @@ def test_a_limit_above_the_share_warns_and_stops_nothing(monkeypatch, capsys):
     assert shown.err == f"::warning title=Quadrahelm settings::{warned[0]}\n"
 
 
+def test_without_a_share_the_limit_is_compared_with_the_weekly_budget(monkeypatch):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport",
+                        transport_for(dict(KEY_META, limit=900, limit_remaining=760)))
+    out, warned = [], []
+    env = {k: v for k, v in GOOD.items() if k != "LEDGERSLAB_QA_REPOS"}
+    env["LEDGERSLAB"] = json.dumps({k: v for k, v in json.loads(GOOD["LEDGERSLAB"]).items()
+                                    if k not in ("agents_weekly_usd", "missions_weekly_usd")})
+    out = preflight.problems(env, warned)
+    assert not [p for p in out if p.startswith("openrouter")]
+    assert len(warned) == 1 and "limit is above weekly_usd" in warned[0] and "agents_weekly_usd" not in warned[0]
+
+
+@pytest.mark.parametrize("share", [True, False])
+@pytest.mark.parametrize("in_round", [True, False])
+def test_a_missing_key_is_a_problem_only_where_a_share_or_a_round_needs_it(monkeypatch, share, in_round):
+    from runtime import pilot_spend
+    monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
+    app = Installed()
+    monkeypatch.setattr(qa_repos, "review_app", lambda e: (app, app.installation()))
+    settings = json.loads(GOOD["LEDGERSLAB"])
+    if not share:
+        del settings["agents_weekly_usd"]
+    env = {k: v for k, v in GOOD.items() if k != "LEDGERSLAB_PILOT_OPENROUTER_KEY"}
+    env["LEDGERSLAB"] = json.dumps(settings)
+    if in_round:
+        env["LEDGERSLAB_QA_NO_STORAGE_ROUND"] = "Caliber-AI-Work/Caliber:2027-01-08"
+    said = [p for p in preflight.problems(env, []) if p.startswith("openrouter")]
+    assert ("agents_weekly_usd is stated" in "".join(said)) is share
+    assert ("a no-storage round needs" in "".join(said)) is (in_round and not share)
+    assert len(said) == int(share or in_round)
+
+
 def test_a_limit_inside_the_share_gives_no_warning(monkeypatch):
     from runtime import pilot_spend
     monkeypatch.setattr(pilot_spend, "urllib_transport", transport_for(dict(KEY_META)))
