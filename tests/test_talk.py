@@ -235,3 +235,13 @@ def test_longer_requests_are_left_to_the_conversation():
     said = ["show me why task 34 is blocked", "which model is best for reviews?", "stop everything", "stop task 34",
             "what did the tour say about merging?", "hello, how is 34 doing?", "send Claude to task 34"]
     assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [None] * len(said)
+
+
+def test_only_a_plain_yes_or_no_answers_the_briefings_question():
+    said = {"yes": ["Yes", "yes please", "Sure.", "OK", "ok, let's", "Let\u2019s do it", "please do that", "Go ahead", "yeah, start with that", "please"],
+            "no": ["No", "Not now", "not yet, thanks", "No thanks", "ok, not now", "never mind", "stop", "Please, not today"],
+            "": ["please stop everything", "stop everything", "stop all the agents", "please show me the spending", "let's see the agents",
+                 "yes, but stop task 34", "no, show me the agents", "ok what is blocked", "cancel task 34", "sure, merge 36", ""]}
+    for answer, lines in said.items():
+        got = node(f"console.log(JSON.stringify({json.dumps(lines)}.map(T.reply)))")
+        assert dict(zip(lines, got)) == dict.fromkeys(lines, answer)

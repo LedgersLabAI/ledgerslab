@@ -248,6 +248,9 @@ def test_home_says_unknown_when_github_was_never_read(page):
     figures = dict(page.evaluate("() => [...document.querySelectorAll('#minis .mini')].map((x) => [x.querySelector('h2').textContent, x.querySelector('b').textContent])"))
     for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Behind the scenes"):
         assert figures[name] == "Unknown", figures
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
+    greeting = page.inner_text("#it")
+    assert "can’t read GitHub" in greeting and "nothing needs you" not in greeting
 
 
 WITH_INTRO = "localStorage.setItem('jarvis.prefs', JSON.stringify({intro: true, introMusic: false}));"
@@ -297,6 +300,46 @@ def test_the_question_after_the_briefing_can_be_answered(page):
         assert ("#/tasks/" in page.url) == (answer == "Yes")
         assert page.locator("#acts button").count() == 0
     assert page.confirmed == []
+
+
+def test_a_request_after_the_briefing_is_carried_out_not_taken_for_yes(page):
+    blocked(page)
+    type_in(page, "brief me")
+    page.wait_for_function("() => document.querySelector('.stage-words').textContent.includes('unblock that first')", timeout=60000)
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    with page.expect_request("**/api/jarvis/command") as sent:
+        type_in(page, "please stop everything")
+    assert sent.value.post_data_json["text"] == "please stop everything"
+    page.wait_for_function("() => [...document.querySelectorAll('#acts button')].some((b) => b.textContent === 'Yes, go ahead')")
+    assert "#/tasks/" not in page.url and page.confirmed == []          # the stop is proposed, and waits for you
+
+
+def test_a_briefing_left_before_its_question_offers_no_yes(page):
+    blocked(page)
+    type_in(page, "brief me")
+    page.wait_for_function("() => (document.querySelector('.stage-words') || {textContent: ''}).textContent.trim()", timeout=30000)
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    page.wait_for_timeout(500)
+    assert "?" not in page.inner_text("#it") and page.locator("#acts button").count() == 0
+
+
+def test_music_that_is_ready_after_the_intro_ended_never_starts(page):
+    page.evaluate(COUNT)
+    page.evaluate("""() => { window.makers = []; const Real = Worker; window.Worker = function (...a) {
+      const w = new Real(...a); w.terminate = () => {}; if (String(a[0]).includes('stage-music')) {
+        let mine; Object.defineProperty(w, 'onmessage', {set(f) { mine = f; }}); w.addEventListener('message', (e) => window.makers.push(() => mine(e))); }
+      return w; }; }""")                                            # the finished music is held back
+    page.mouse.click(5, 300)
+    page.evaluate("() => document.getElementById('mic').click()")
+    page.wait_for_timeout(800)
+    type_in(page, "brief me")
+    page.wait_for_function("() => window.makers.length > 0", timeout=30000)
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => !document.querySelector('.stage')", timeout=15000)
+    page.evaluate("() => window.makers.forEach((deliver) => deliver())")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => window.playing.size") == 0
 
 
 def test_bye_quiets_the_page_until_you_come_back(page):

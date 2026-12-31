@@ -3116,8 +3116,8 @@
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
     const asked = messages[messages.length - 2], next = asked && asked.next;
-    if (next && !pending && (Talk.agrees(bare) || /^(?:sure|ok(?:ay)?|please|let'?s)\b/i.test(bare))) { go(next); return say("jarvis", "Here it is."); }
-    if (next && !pending && (Talk.refuses(bare) || /^not (?:now|yet)\b/i.test(bare))) return say("jarvis", "OK. I'm here when you need me.");
+    if (next && !pending && Talk.reply(bare) === "yes") { go(next); return say("jarvis", "Here it is."); }
+    if (next && !pending && Talk.reply(bare) === "no") return say("jarvis", "OK. I'm here when you need me.");
     if (pending && Talk.agrees(bare)) return confirmPending();
     if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
@@ -3772,7 +3772,7 @@
     setInterval(refresh, 30000); setInterval(readHome, 180000);
     const n = state ? tasks().filter(needsYou).length : 0;
     const w = state ? agents().filter((a) => a.availability === "working").length : 0;
-    if (!intro) say("jarvis", state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
+    if (!intro) say("jarvis", state && nothingRead() ? "Good to see you. I can’t read GitHub yet, so I can’t say what needs you. I’ll keep trying." : state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
     if (intro) localStorage.setItem("jarvis.briefedOn", today);        // the intro reads the briefing, so today's is done
     if (prefs.dailyBrief && !intro && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }

@@ -28,6 +28,11 @@
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
+  // The briefing's last question ("Shall we start with that?") takes only a plain yes or no, the whole of what
+  // you said. Anything more, such as "please stop everything", is a request of its own: "".
+  const YES = /^(?:(?:yes|yeah|yep|yup|sure|ok|okay|please|absolutely|definitely|of course|go ahead|go on|go for it|do it|do that|do so|let us|let'?s|open it|open that|show me|start with (?:it|that|the first(?: one)?)|start there|the first one|unblock it|unblock that|first|now|then|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const NO = /^(?:(?:no|nope|nah|not now|not yet|not today|later|maybe later|cancel|cancel that|stop|never ?mind|leave it|skip it|ok|okay|please|for now|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/;
+  const reply = (text) => { const t = plain(text).trim(); return NO.test(t) && !/^(?:(?:ok|okay|please|thanks|thank you|quadrahelm|jarvis)(?: |$))+$/.test(t) ? "no" : YES.test(t) ? "yes" : ""; };
   const refuses = (text) => /^(?:no|cancel|stop|abort|never ?mind)\b/.test(plain(text));
 
   // What you say about yourself: what to call you, and what it knows about you. `asked` is true straight after
@@ -146,6 +151,6 @@
     const m = t.match(/^(?:open|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(task|issue|pr|pull request|p r)(?: number)? (\d{1,6})$/);
     return m ? {do: "record", kind: /^(?:task|issue)$/.test(m[1]) ? "task" : "pr", number: Number(m[2])} : null;
   }
-  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, sounded, Gate};
+  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, reply, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

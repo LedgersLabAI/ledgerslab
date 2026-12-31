@@ -223,7 +223,8 @@ multi-agent orchestration layer), reads a briefing and waits for a question. Say
 - **Nothing in it is fixed.** The panels, their order, the words and the length are chosen from what the page holds at that moment, so a quiet day is short and an urgent one starts with the problem. The music follows the speech and fades under the last line, and the panels settle into the page behind.
 - **Microphone:** the browser asks for it only after you have touched the page. If it is
   already allowed, you can talk over the intro from its first word.
-- **The last question** comes with Yes and Not now. Yes, pressed, typed or said, opens the task it was about; it changes nothing.
+- **The last question** comes with Yes and Not now. Yes, pressed, typed or said, opens the task it was about; it changes nothing. Only a plain yes or no
+  counts: anything more, such as “please stop everything”, is carried out as a request of its own.
 - **Bye** closes the microphone and quiets the page until you press Talk, type or touch the globe.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
