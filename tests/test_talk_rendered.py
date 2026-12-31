@@ -145,3 +145,12 @@ def test_plain_orders_work_without_a_model(page):
     assert "#/tasks/34" in page.url
     type_in(page, "take the tour")
     page.wait_for_selector(".tour-card")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_a_long_title_wraps_instead_of_running_under_close(page, width):
+    page.set_viewport_size({"width": width, "height": 844})
+    page.goto(page.base + "/#/tasks")
+    page.wait_for_selector("#win:not([hidden])")
+    page.evaluate("() => { document.getElementById('page-title').textContent = 'QA run ' + 'LongRunIdentifier_'.repeat(4); }")
+    assert page.evaluate("() => { const t = document.getElementById('page-title'); return t.scrollWidth <= t.clientWidth + 1; }")

@@ -71,7 +71,7 @@ body { position: relative; height: 100vh; height: 100dvh; min-height: 440px; dis
 #win { position: absolute; z-index: 20; left: max(29%, 280px); right: 18px; top: 4px; bottom: 16px; display: flex; flex-direction: column; overflow: hidden; transform-origin: 0 0; color: var(--ink); background: #070C20F5; border: 1.5px solid #4DB2FF; border-radius: 20px; box-shadow: 0 0 60px #1C7DFF55, inset 0 1px 0 #F0C46566; }
 :root[data-theme="light"] #win { background: #F4F6FEF7; }
 #win > header { display: flex; align-items: flex-start; gap: 14px; padding: 18px 22px 12px; border-bottom: 1px solid #3E9BFF33; } #win > header > div:first-child { flex: 1; min-width: 0; }
-#page-title { margin: 0; font: 700 28px/1.1 "Space Grotesk", sans-serif; text-shadow: 0 0 22px #3CBEFF88; } :root[data-theme="light"] #page-title { text-shadow: none; }
+#page-title { margin: 0; overflow-wrap: anywhere; font: 700 28px/1.1 "Space Grotesk", sans-serif; text-shadow: 0 0 22px #3CBEFF88; } :root[data-theme="light"] #page-title { text-shadow: none; }
 #page-sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
 #fnav { flex: none; display: flex; align-items: center; gap: 10px; } #fcount { min-width: 54px; text-align: center; font-size: 13.5px; color: #F0C465; white-space: nowrap; } :root[data-theme="light"] #fcount { color: #8E6316; }
 #fclose { flex: none; }
