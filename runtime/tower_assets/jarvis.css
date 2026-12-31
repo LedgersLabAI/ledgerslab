@@ -1249,3 +1249,9 @@ ul.plain { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
 .replay-transport .replay-scrub { accent-color: var(--neon); }
 .map-shell.replaying .map-legend { background: color-mix(in srgb, var(--void) 80%, transparent); border: 1px solid var(--line); color: var(--ink); }
 @media (prefers-reduced-motion: reduce) { .orbit-core .ping, .orbit-core .core-frame { animation: none; } .orbit-core .ping { display: none; } }
+
+/* Which models may answer in chat: three buttons above the box. */
+.model-pick[hidden] { display: none; }
+.model-pick .seg { display: flex; }
+.model-pick .seg button { flex: 1; min-height: 32px; white-space: nowrap; }
+.model-note { margin: 5px 2px 0; font-size: 11.5px; line-height: 1.4; color: var(--muted); }

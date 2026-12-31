@@ -919,6 +919,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 state["spend_today"] = {
                     "voice": voice.usage() if voice and voice.enabled() else None,
                     "assistant": assistant.usage() if assistant else None}
+                state["model_choices"] = assistant.model_choices() if assistant else None
                 return self._json(200, state)
             if parsed.path in ("/api/jarvis/events", "/api/jarvis/replay"):
                 try:
@@ -945,6 +946,16 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa":
+                # QA's results on open pull requests: GitHub reads only, operator
+                # only, because a reviewed repository may be private. As on every
+                # page, an administrator sees all of this host's projects.
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("project") or [""])[0]
+                if wanted and wanted not in jarvis.tower.projects:
+                    return self._json(404, {"error": "no such project"})
+                return self._json(200, jarvis.qa_board.board(wanted))
             if parsed.path in ("/api/jarvis/github/repositories", "/api/jarvis/projects/suggestions"):
                 # Connect GitHub and "Quadrahelm suggests": GitHub reads only, operator only.
                 if not self._operator():
@@ -1129,15 +1140,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._missions_post(path, body)
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
+                from .providers import choosing_models
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
                            if k in ("selected", "last_subject", "project", "view",
                                     "activity_window", "activity_project") and v}
-                return self._json(200, respond(jarvis, str(body.get("text") or ""), context,
-                                               can_write=self._operator(),
-                                               name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
-                                               owner=self._caller(),
-                                               attachment=body.get("attachment")))
+                with choosing_models(body.get("models")):
+                    answer = respond(jarvis, str(body.get("text") or ""), context,
+                                     can_write=self._operator(),
+                                     name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
+                                     owner=self._caller(),
+                                     attachment=body.get("attachment"))
+                return self._json(200, answer)
             if path == "/api/jarvis/confirm":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
