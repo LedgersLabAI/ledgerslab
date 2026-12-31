@@ -101,7 +101,7 @@
   }
   // The box in front, for the panels being talked about: beside the ball, or under it on a phone.
   function slots(n, aspect) {
-    const box = tall(aspect) ? {x: 0, y: -.19, w: aspect * 1.84, h: .78} : {x: aspect * .42, y: .12, w: aspect * .98, h: 1.36};
+    const box = tall(aspect) ? {x: 0, y: -.13, w: aspect * 1.84, h: .66} : {x: aspect * .42, y: .12, w: aspect * .98, h: 1.36};
     const cols = n === 1 ? 1 : tall(aspect) && n === 2 ? 1 : 2, rows = Math.ceil(n / cols), gap = .04;
     const w = (box.w - gap * (cols - 1)) / cols, hh = (box.h - gap * (rows - 1)) / rows;
     return Array.from({length: n}, (_, i) => { const r = Math.floor(i / cols), c = i % cols, last = r === rows - 1 ? n - r * cols : cols;

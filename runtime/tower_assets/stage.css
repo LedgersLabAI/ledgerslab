@@ -28,7 +28,7 @@
 .stage-talk { min-height: 44px; padding: 10px 24px; font-size: 16px; }
 .stage-mic, .stage-skip { min-height: 44px; }
 .stage-skip { position: absolute; z-index: 62; right: 16px; top: max(16px, env(safe-area-inset-top)); }
-@media (max-aspect-ratio: 85/100) { .stage-title { bottom: 33vh; } }
+@media (max-aspect-ratio: 85/100) { .stage-title { bottom: 33vh; } .stage-cap { font-size: clamp(16px, 2.2vh, 24px); } }
 .stage:focus { outline: none; }
 .stage :focus-visible { outline: 2px solid #8FD8EA; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) { .stage *, .stage-title.on span { animation: none !important; transition: none !important; } .stage-title.on span { opacity: 1; } }
