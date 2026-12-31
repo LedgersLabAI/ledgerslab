@@ -565,7 +565,7 @@ removing it undoes that. No lesson is withdrawn or promoted by itself.
 does, then gives each held-out task they match to the same builder and reviewer
 twice, with the lessons and without. Only the builder's brief differs. It reports
 accepted work, defects the reviewer missed, retries and cost including the
-review. A task no lesson matches is not run. It says memory `helps` or `harms`
+review. A task no lesson matches is left out of the comparison. It says memory `helps` or `harms`
 only when at least 10 pairs are known and luck alone would split the pairs that
 differ this unevenly at most 5% of the time. Pairs that end the same way say
 nothing, so at least five must differ: five of five is enough, four of four is not. If a

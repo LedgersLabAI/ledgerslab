@@ -165,6 +165,66 @@ def test_the_whole_comparison_is_reserved_first_and_the_allowance_only_goes_down
         compare(hub, fake, [task], runs=0)
 
 
+def test_a_revision_after_a_rejection_still_carries_the_lessons(task):
+    hub = Hub()
+    remember(hub, about(task))
+    fake = Models([task], reviews=("pass", "reject", "pass"))              # the "with" side is sent back
+    assert compare(hub, fake, [task])["with"]["retries"] == 1
+    revised = [c["text"] for c in fake.calls if "REVISION:" in c["text"] and c["system"].startswith("You are the builder")]
+    assert revised and all(NOTE in text for text in revised)
+
+
+def test_both_sides_of_a_pair_have_the_same_builder_and_only_the_brief_differs(task, monkeypatch):
+    hub, real, seen, briefs = Hub(), rsi.run_cell, [], []
+    remember(hub, about(task))
+
+    def run_cell(copy, version, baseline, builder, evaluator, **kw):
+        seen.append((builder.vendor, evaluator.vendor, kw["run"], kw["allowance"], bool(kw["told"])))
+        return real(copy, version, baseline, builder, evaluator, **kw)
+
+    class Watched(rsi.Agent):
+        def run(self, mode, brief):
+            briefs.append((mode, brief))
+            return super().run(mode, brief)
+
+    monkeypatch.setattr(rsi, "run_cell", run_cell)
+    monkeypatch.setattr(rsi, "Agent", Watched)
+    compare(hub, Models([task]), [task], runs=2)
+    assert [s[:4] for s in seen[::2]] == [s[:4] for s in seen[1::2]] and [s[4] for s in seen] == [False, True] * 2
+    assert seen[0][0] != seen[2][0]                                        # another builder takes the next run
+    built = [b for mode, b in briefs if mode == "build"]
+    assert built[0] == task.brief and built[1].startswith(task.brief + "\n\n") and NOTE in built[1]
+
+
+def test_work_the_reviewer_rejected_is_not_a_missed_defect(task):
+    hub = Hub()
+    remember(hub, about(task))
+    out = compare(hub, Models([task], reviews=("reject",)), [task])
+    assert (out["with"]["accepted"], out["with"]["missed"]) == (0, 0)
+
+
+def held(budget):
+    return budget.store.db.execute("SELECT COUNT(*) FROM spend WHERE status='reserved'").fetchone()[0]
+
+
+def test_what_was_reserved_and_not_used_is_given_back(task):
+    hub, budget = Hub(), ledger()
+    remember(hub, about(task))
+    out = compare(hub, Models([task]), [task], budget=budget)
+    assert held(budget) == 0
+    assert budget.spent() == pytest.approx(out["with"]["usd"] + out["without"]["usd"])
+
+
+def test_a_comparison_counts_against_self_improvements_weekly_share(task):
+    hub, fake, budget = Hub(), Models([task]), ledger()
+    remember(hub, about(task))
+    share = agent_definition.policy("evaluation")["weekly_share_usd"]
+    budget.open("earlier", share - 1, share, 1.0)                          # it needs $2
+    with pytest.raises(BudgetRefused, match="weekly share"):
+        compare(hub, fake, [task], budget=budget)
+    assert not fake.calls
+
+
 @pytest.mark.parametrize("stopped_at", [4, 5])          # before a pair, and between its two halves
 def test_a_stop_part_of_the_way_keeps_the_pairs_already_paid_for(task, monkeypatch, stopped_at):
     hub, real, calls = Hub(), rsi.run_cell, []
