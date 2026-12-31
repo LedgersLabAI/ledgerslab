@@ -142,11 +142,16 @@ def test_the_rest_of_a_verdict_is_never_softened():
         out = qa_verify.apply(r, found, {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
                               qa.BLOCKING, ci)
         assert len(out["dropped"]) == 1 and r.verdict == "changes"
-    r = qa.Review("changes", "s", [dict(MAJOR)], vendor="openai")
-    r.asked_for_changes = True             # a team part asked for changes without a finding
-    qa_verify.apply(r, r.findings[:], {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
-                    qa.BLOCKING, "passed")
-    assert r.verdict == "changes"
+    # A team: a part that asked for changes without a finding still blocks, and so does not knowing.
+    for team, unexplained, verdict in ((["parts"], None, "changes"), (["parts"], True, "changes"),
+                                       (["parts"], False, "pass"), ([], None, "pass")):
+        r = qa.Review("changes", "s", [dict(MAJOR)], vendor="openai")
+        r.team = team
+        if unexplained is not None:
+            r.unexplained = unexplained
+        qa_verify.apply(r, r.findings[:], {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
+                        qa.BLOCKING, "passed")
+        assert r.verdict == verdict
 
 
 def test_the_checker_never_fixes_and_a_fixer_is_always_left():

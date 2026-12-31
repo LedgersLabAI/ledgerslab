@@ -177,7 +177,10 @@ def apply(result, findings: list, replies: dict, shown: dict, blocking: tuple, c
 
 
 def _still_blocked(result, blocking: tuple, ci: str) -> bool:
-    return (ci != "passed" or getattr(result, "asked_for_changes", False) is True
+    # A team's result says whether any part asked for changes without a finding to check.
+    # When it doesn't say, that counts as yes. A single reviewer's findings are its reasons.
+    unexplained = getattr(result, "unexplained", bool(getattr(result, "team", None)))
+    return (ci != "passed" or unexplained
             or any(f["severity"] in blocking for f in result.findings)
             or any(i["status"] == "unresolved" and i["severity"] in blocking for i in result.previous)
             or any(c["status"] == "not met" for c in result.criteria))
