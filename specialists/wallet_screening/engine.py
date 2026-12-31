@@ -61,7 +61,8 @@ class Screener:
             "reports": [{"provider": r.provider, "status": r.status, "level": r.level,
                          "owner": r.owner, "owner_type": r.owner_type, "detail": r.detail,
                          "exposures": [{"category": e.category, "direct": e.direct,
-                                        "usd": None if e.usd is None else str(e.usd)}
+                                        "usd": None if e.usd is None else str(e.usd),
+                                        "direction": e.direction}
                                        for e in r.exposures]} for r in reports],
             "traces": [{"address": t.address, "chains": sorted(t.chains), "unpriced": t.unpriced,
                         "cut_short": t.cut_short,
@@ -90,7 +91,8 @@ def case_note(case: dict) -> str:
         for e in r["exposures"]:
             how = {True: "direct", False: "indirect", None: "direct or indirect not stated"}[e["direct"]]
             value = "amount not stated" if e["usd"] is None else f"{plain(e['usd'])} USD"
-            out.append(f"  - {plain(e['category'])}: {how}, {value}")
+            way = f", {plain(e['direction'])}" if e["direction"] else ""
+            out.append(f"  - {plain(e['category'])}: {how}{way}, {value}")
     if case.get("not_used"):
         out.append(f"- Not asked, because the policy leaves them out: {', '.join(case['not_used'])}")
     out += ["", "## Source of funds (estimate)", ""]

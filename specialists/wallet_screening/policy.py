@@ -13,7 +13,8 @@ from .tracing import Trace
 
 CLEAR, HOLD, ESCALATE = "clear", "hold", "escalate"
 RISKY_SOURCES = ("mixer", "mixing", "tumbler", "darknet", "ransom", "hack", "theft", "stolen",
-                 "exploit", "scam", "fraud", "terror")
+                 "exploit", "scam", "fraud", "terror", "abuse", "malware", "illicit", "privacy",
+                 "special measures")
 PROVIDERS = ("chainalysis", "arkham", "trm")
 
 

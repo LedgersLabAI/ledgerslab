@@ -484,6 +484,14 @@ def test_a_reply_without_a_status_never_clears(world):
     ({}, "100", set()), ({}, "10000", {"WS-6"}), ({"risk": "High"}, "100", {"WS-4"}),
     ({"status": "IN_PROGRESS"}, "100", {"WS-1"}),
     ({"exposures": [{"category": "sanctioned entity", "value": 5}]}, "100", {"WS-2"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5, "exposureType": "direct"}]}, "100", {"WS-2"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5, "exposureType": "nearby"}]}, "100", {"WS-2"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5, "exposureType": 1}]}, "100", {"WS-1"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5, "exposureType": "INDIRECT"}]}, "100", {"WS-3"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5, "exposureType": "indirect"},
+                    {"category": "sanctioned entity", "value": 5, "exposureType": "direct"}]}, "100", {"WS-2"}),
+    ({"exposures": [{"category": "protocol privacy", "value": 5}]}, "100", {"WS-8"}),
+    ({"exposures": [{"category": "child abuse material", "value": 5}]}, "100", {"WS-8"}),
     ({"exposures": [{"category": "mixing", "value": 5}]}, "100", {"WS-8"}),
     ({"exposures": [{"category": "mixing", "value": 0}]}, "100", set()),
     ({"cluster": {"name": "Shop", "category": "darknet market"}}, "100", {"WS-8"})])
@@ -493,6 +501,13 @@ def test_chainalysis_alone_keeps_every_rule_it_can_answer(world, reply, usd, fou
     assert rules(case) == found and case["not_used"] == ["arkham", "trm"]
     assert "Not asked, because the policy leaves them out: arkham, trm" in case_note(case)
     assert {url.split("/")[2] for _, url, _ in world.calls} == {"api.chainalysis.com"}
+
+
+def test_the_note_says_how_the_contact_was_made(world):
+    world.risk[OUT] = {"chainalysis": {"exposures": [
+        {"category": "mixing", "value": 5, "exposureType": "direct", "direction": "receiving\n- extra"}]}}
+    note = case_note(world.chainalysis_only().screen(payout()))
+    assert "  - mixing: direct, receiving - extra, 5 USD\n" in note
 
 
 def test_chainalysis_alone_holds_when_it_is_down_and_still_links_shared_wallets(world):

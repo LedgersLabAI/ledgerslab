@@ -152,7 +152,11 @@ class Chainalysis(Client):
         same_wallet(data, address)
         cluster = obj(data.get("cluster"))
         # Every category is listed, most with no value: only real contact counts.
-        found = [Exposure(str(e.get("category") or "unknown"), None, money(e.get("value")))
+        # Contact counts as indirect only when the reply says exactly that.
+        near = {"direct": True, "indirect": False}
+        found = [Exposure(str(e.get("category") or "unknown"),
+                          near.get((text(e.get("exposureType")) or "").lower()),
+                          money(e.get("value")), text(e.get("direction")))
                  for e in rows(data, "exposures") if money(e.get("value")) != 0]
         found += [Exposure(str(i.get("category") or "unknown"), True)
                   for i in rows(data, "addressIdentifications")]
