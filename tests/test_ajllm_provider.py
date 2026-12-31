@@ -101,6 +101,7 @@ def test_quadrahelm_prefers_the_layer_when_configured():
            "JARVIS_OPENROUTER_KEY": "or-key-0123456789", "JARVIS_MODEL": "google/x"}
     a = Assistant.from_env(FakeTransport(), budget(), env=env)
     assert isinstance(a.provider, AJLayerProvider) and a.provider.model == "standard"
+    assert a.provider.person_chooses and a.provider.data_class == "personal"
     a = Assistant.from_env(FakeTransport(), budget(), env=dict(env, JARVIS_LLM_LAYER_TIER="fast"))
     assert a.provider.model == "fast"
 

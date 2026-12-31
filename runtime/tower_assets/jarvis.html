@@ -7,8 +7,10 @@
   <title>Quadrahelm · Ledger’s Lab</title>
   <link rel="icon" href="/jarvis-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/jarvis.css">
+  <link rel="stylesheet" href="/stage.css">
   <script src="/theme.js"></script>
   <script src="/jarvis-map.js" defer></script>
+  <script src="/stage.js" defer></script>
   <script src="/jarvis.js" defer></script>
 </head>
 <body>
@@ -86,6 +88,7 @@
     <div class="dock-main">
       <div id="convo-peek" class="convo-peek" aria-live="polite"></div>
       <div class="chips-row" id="chips"><button type="button" data-ask="brief me">Brief me</button><button type="button" data-ask="what needs me?">What needs me?</button><button type="button" data-ask="what's stuck?">What’s stuck?</button></div>
+      <div class="model-pick" hidden></div>
       <form id="ask" class="ask composer">
         <span id="attach-chip" class="attach-chip" hidden></span>
         <label class="sr-only" for="ask-text">Message Quadrahelm</label>
