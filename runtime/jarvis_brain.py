@@ -249,6 +249,7 @@ class Brain:
             finally:
                 CALL_ATTRIBUTION.reset(token)
             assistant._count(done)
+            grade, call_id = getattr(assistant.provider, "grade", None), getattr(done, "call_id", None)
             move = _parse(done.text)
             from .jarvis_commands import (
                 EmptyAnswer,
@@ -281,7 +282,13 @@ class Brain:
                 result = run_command(command)
                 if not str(result.get("reply", "")).startswith(NOT_UNDERSTOOD):
                     result["understood_as"] = command
+                    token = (result.get("proposal") or {}).get("token")
+                    if token and grade:
+                        # Right only once the administrator confirms this proposal and it is done.
+                        jarvis.on_confirm(token, lambda: grade(call_id, True))
                     return result
+                if grade:
+                    grade(call_id, False)     # not one of the exact forms it was given
                 transcript.append(f"YOU: {json.dumps(move)}\nRESULT: that is not a command I accept. "
                                   "Use one of the exact command forms, or answer.")
                 continue

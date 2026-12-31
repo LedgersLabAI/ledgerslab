@@ -17,7 +17,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from .budget import BudgetRefused
-from .providers import ProviderError
+from .providers import ProviderError, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.commands")
 
@@ -586,6 +586,12 @@ def assistant_failure(exc, adapter=None) -> str:
     found = _HTTP_STATUS.match(message)
     if found:
         status = int(found.group(1))
+        if adapter == "layer" and model_choice() == "open":
+            # Nothing else answers instead. A Layer without the choice refuses the request itself.
+            if status == 422 and getattr(exc, "kind", None) == "invalid_request":
+                return "open source models aren't available yet; choose another button"
+            if status in (502, 503):
+                return "no open source model could answer; try again or choose another button"
         hint = _FAILURE_HINT.get(status) or (
             "it did not accept my request" if status < 500 else "it had an error of its own")
         return f"HTTP {status}: {hint}{_SETTING_HINT.get((adapter, status), '')}"
@@ -1083,6 +1089,13 @@ class Assistant:
         # day -> {"calls", "usd", "cheap_calls", "escalated", "unmeasured", "failed"}
         self.used: dict = {}
 
+    def model_choices(self) -> list[dict] | None:
+        """The chat's model buttons, or None where the service offers no choice."""
+        from .providers import MODEL_CHOICES
+        if not getattr(self.provider, "person_chooses", False):
+            return None
+        return [{k: c[k] for k in ("id", "label", "note")} for c in MODEL_CHOICES]
+
     def usage(self) -> dict:
         """Today's assistant calls and their cost, for the spend meter."""
         import time as _time
@@ -1133,7 +1146,7 @@ class Assistant:
             tier = (env.get("JARVIS_LLM_LAYER_TIER") or "standard").strip()
             try:
                 return cls(AJLayerProvider(layer_url, budget, tier=tier, api_key=layer_key,
-                                           transport=transport, timeout=45.0))
+                                           person_chooses=True, transport=transport, timeout=45.0))
             except ValueError as exc:
                 log.warning("AJ LLM Layer not used: %s", exc)
                 return None
