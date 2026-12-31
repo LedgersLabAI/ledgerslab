@@ -275,6 +275,23 @@ def test_no_progress_parks_when_the_comparison_cannot_be_read():
     assert len(openai.calls) == 2
 
 
+def test_a_lesson_withdrawn_between_two_requests_is_not_sent_again():
+    from runtime.memory import Lesson
+    memory = Memory([Lesson("Keep unknown counts unknown", "review", "validated", 0.9, ref="L-0123456789ab")])
+    gh = GH([pr()], files=[CODE, TEST])
+    openai, xai = Model("openai", ["not a review"]), Model("x-ai", [CHANGES])
+    reply = openai.chat
+
+    def withdrawn_meanwhile(*args, **kw):
+        out = reply(*args, **kw)
+        memory.lessons = []
+        return out
+    openai.chat = withdrawn_meanwhile
+    qa.run(ctx(gh, [Model("anthropic"), openai, xai], memory))
+    assert "Keep unknown counts unknown" in openai.calls[0][1]
+    assert xai.calls and "Keep unknown counts unknown" not in xai.calls[0][1]
+
+
 def test_full_loop_checklist_signoff_and_learning():
     gh = GH([pr()], files=[CODE, TEST])
     anthropic, openai = Model("anthropic"), Model("openai", [CHANGES, RESOLVED])

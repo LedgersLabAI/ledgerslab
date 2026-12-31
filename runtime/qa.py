@@ -1534,7 +1534,6 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
     from .budget import BudgetRefused
     n = pr["number"]
     errors, asked = 0, False
-    text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, lessons, known, previous)
     while True:
         provider = pick(ctx.providers, excluded, prefer=prefer)
         if provider is None:
@@ -1544,6 +1543,8 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                 raise Deferred("no reviewer reachable now")
             return None
         ctx.check(provider, "verify")
+        told = lessons()    # read again for every request: one may have been withdrawn since (#196)
+        text = SYSTEM + (SIGNOFF if signoff else "") + prompt(m, ci, told, known, previous)
         # Again before every request, the first included: writing the reservation and the
         # checks above take time too. Nothing asked yet: the step is given back whole.
         if (left := ctx.left()) is not None and left < STEP_S["sign-off" if signoff else "review"]:
@@ -1557,7 +1558,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
         excluded = excluded | {provider.vendor}
         try:
             seen: dict = {}
-            result, cost = review(provider, m, ci, lessons, known, previous, signoff, seen, tokens)
+            result, cost = review(provider, m, ci, told, known, previous, signoff, seen, tokens)
         except BudgetRefused as exc:
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
@@ -1693,7 +1694,6 @@ def step(ctx: Context, pr: dict) -> dict:
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
-    lessons = _lessons(ctx, pr, m["names"])
     ctx.providers = ranked(ctx.providers, ctx.ranking)
     if ctx.once:
         pool = sorted(ctx.providers, key=lambda p: p.vendor)
@@ -1702,8 +1702,8 @@ def step(ctx: Context, pr: dict) -> dict:
     _reserve(ctx, n, head, "review", spend, history)
     asked = time.monotonic()
     try:
-        result = _ask(ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head,
-                      total, spend)
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), known, previous,
+                      authors | fixers | silent, sticky, head, total, spend)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
@@ -1792,7 +1792,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     total, spend = _counted(history), Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "sign-off", spend, history)
     try:
-        result = _ask(ctx, pr, m, ci, _lessons(ctx, pr, m["names"]), True, [],
+        result = _ask(ctx, pr, m, ci, lambda: _lessons(ctx, pr, m["names"]), True, [],
                       excluded, None, head, total, spend, signoff=True)
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
@@ -1888,7 +1888,6 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         names = [f["filename"] for f in _pages(ctx.gh, f"/pulls/{n}/files", 4)]
     except Exception:  # noqa: BLE001  lessons are advisory: the checklist's own files still match
         names = []
-    lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
     from .workspace import GIT_LEFT
     token = GIT_LEFT.set(ctx.left if ctx.ends is not None else None)   # its checkout and image end with this pass
     try:
@@ -1939,6 +1938,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if ctx.ends is not None:
             ws.time_left = ctx.left      # its test runs end with this pass too
         agent = ctx.make_agent(counted, ws)
+        # Read last, so a lesson withdrawn while the checkout was made is not used (#196).
+        lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
         earlier = [f["why"] for f in history if f.get("kind") == "fix" and f.get("from_head") == head
                    and isinstance(f.get("why"), str) and f["why"]]
         brief_ = fix_brief(pr, items, lessons, files=names, earlier=earlier, code=excerpts(ws, items))
