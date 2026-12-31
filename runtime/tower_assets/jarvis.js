@@ -2822,6 +2822,10 @@
     dock.addEventListener("drop", (e) => { e.preventDefault(); dock.classList.remove("dropping"); attachFile(e.dataTransfer.files[0]); });
   })();
   let lastSubject = null;
+  // The last few turns, so "why?" and "the other one" make sense. Kept in this page only, for half an hour.
+  let recent = [];
+  function remember(who, text) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at}].slice(-10); }
+  let askTurn = 0;
   let voiceTurn = false;  // was the latest request spoken (microphone or wake word)?
   async function ask(text, opts = {}) {
     text = (text || "").trim();
@@ -2834,9 +2838,10 @@
     stopSpeaking();
     say("you", text);
     const bare = text.replace(/^jarvis[,\s]*/i, "");
-    if (opts.voice && conversation && /^(stop|goodbye|bye|that'?s all|thanks?,? that'?s all|end( the)? conversation|stop listening)\b/i.test(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
+    if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     if (pending && /^(yes|yeah|confirm|proceed|do it|go ahead|affirmative)\b/i.test(bare)) return confirmPending();
     if (pending && /^(no|cancel|stop|abort|never ?mind)\b/i.test(bare)) return cancelPending();
+    const turn = ++askTurn;
     const previous = lastActivity;
     lastActivity = null;
     const busy = say("jarvis", "Thinking", {busy: true});
@@ -2845,7 +2850,9 @@
       : r.name === "agents" && r.parts[1] ? "agent:" + r.parts[1] : null;
     try {
       const file = attached; attached = null; renderAttachment();
-      const context = {selected, last_subject: lastSubject, project, view: map ? map.view : "execution"};
+      const context = {selected, last_subject: lastSubject, project, view: map ? map.view : "execution",
+        recent: recent.map(({who, text}) => ({who, text})), spoken: opts.voice ? "yes" : undefined};
+      remember("you", text);
       if (previous && previous.filter === project && Date.now() - previous.at < 120000) {
         context.activity_window = previous.window;
         context.activity_project = previous.project;
@@ -2853,10 +2860,14 @@
       const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id});
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
+      // You asked something else before this answer came: show it, but don't say it, act on it or let a
+      // later "yes" confirm what it proposed.
+      if (live && turn !== askTurn) { Object.assign(busy, {busy: false, text: res.reply + (res.proposal ? " (Not proposed: you moved on. Ask again if you want it.)" : ""), at: Date.now()}); renderConvo(); return; }
+      remember("it", res.reply);
       const spoken = reply(res, busy);
       // Two-way conversation: once the answer has been spoken, listen again.
       if (opts.voice && conversation) { const done = await spoken; if (conversation && !pending && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350); }
-    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (conversation) endConversation(); }
+    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "I couldn't reach the command service, so nothing happened: " + err.message}); renderConvo(); if (live) { if (turn === askTurn) speak("I couldn't reach the command service, so nothing happened.", true); } else if (conversation) endConversation(); }
   }
   $("ask").addEventListener("submit", (e) => { e.preventDefault(); try { ensureAudio(); } catch (_) { /* no Web Audio */ } const t = $("ask-text").value; $("ask-text").value = ""; $("ask-text").dispatchEvent(new Event("input")); ask(t); });
   // Enter sends; Shift+Enter starts a new line.
@@ -2874,7 +2885,10 @@
   // while Quadrahelm talks interrupts it and listens at once; Quadrahelm's own voice
   // never reaches the microphone (echo cancellation, and the reply's audio is
   // never routed into the mic analyser); a turn ends when you stop talking,
-  // measured against the room's own noise level.
+  // measured against the room's own noise level. Hands-free, on ElevenLabs, is
+  // a live conversation (startLive below): one open microphone, which also
+  // hears you talk over an answer.
+  const Talk = window.QuadrahelmTalk;
   let audio = null, recorder = null, recognition = null, audioCtx = null, micAnalyser = null, outAnalyser = null, level = 0, speaking = false;
   let speakGen = 0, starting = false;
   const voiceLabel = (text) => { const v = $("voice-state"); if (v) v.textContent = text; };
@@ -2883,9 +2897,16 @@
     if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
     return audioCtx;
   }
+  // Held: you started talking, so it is silent while we find out whether it was
+  // you. If it was, the answer is dropped; if not, it carries on where it was.
+  let holding = false, lastSpoken = "", spokeAt = 0;
+  function holdSpeech() { holding = true; if (audio && audio.hold) audio.hold(); else if (!audio && window.speechSynthesis) window.speechSynthesis.pause(); }
+  function carryOn() { if (!holding) return; holding = false; if (audio && audio.release) audio.release(); else if (!audio && window.speechSynthesis) window.speechSynthesis.resume(); }
   function stopSpeaking() {
-    if (speaking) speakGen++;       // the reply now playing becomes stale
-    if (audio) { const a = audio; audio = null; a.pause(); }
+    if (speaking) { speakGen++; spokeAt = Date.now(); }       // the reply now playing becomes stale
+    if (holding && window.speechSynthesis) window.speechSynthesis.resume();
+    holding = false;
+    if (audio) { const a = audio; audio = null; a.pause(); if (a.cut) a.cut(); }
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (speaking) { speaking = false; voiceLabel("Ready"); orbWake(); document.body.classList.remove("qh-speaking"); }
   }
@@ -2902,13 +2923,16 @@
     let finished;
     const ended = new Promise((resolve) => { finished = (how) => {
       if (gen !== speakGen) { resolve({interrupted: true}); return; }
-      speaking = false; voiceLabel("Ready"); pauseWake(false); orbWake(); document.body.classList.remove("qh-speaking"); resolve({interrupted: how === "cut"}); }; });
+      speaking = false; spokeAt = Date.now(); voiceLabel(restLabel()); pauseWake(false); orbWake(); document.body.classList.remove("qh-speaking"); resolve({interrupted: how === "cut"}); }; });
+    lastSpoken = text;
     speaking = true; voiceLabel("Answering"); orbWake(); document.body.classList.add("qh-speaking");
     if (state && state.voice.provider === "elevenlabs" && state.operator) {
       try {
         const r = await api("/api/jarvis/voice/speak", {text}, {raw: true});
         const blob = await r.blob();
         // Cut short while the audio was still downloading: never play it.
+        if (gen !== speakGen) { finished(); return ended; }
+        while (holding && gen === speakGen) await new Promise((r) => setTimeout(r, 40));      // you are talking: wait for you
         if (gen !== speakGen) { finished(); return ended; }
         const url = URL.createObjectURL(blob);
         const el = new Audio(url); audio = el;
@@ -2923,18 +2947,22 @@
           }
         } catch (_) { /* level falls back */ }
         el.onended = () => { URL.revokeObjectURL(url); finished(); };
-        el.onpause = () => { if (!el.ended) finished("cut"); };   // browsers pause just before ended
+        el.onpause = () => { if (!el.ended && !holding) finished("cut"); };   // browsers pause just before ended
+        el.hold = () => el.pause(); el.release = () => el.play().catch(() => finished("cut")); el.cut = () => finished("cut");
         try { await el.play(); }
         catch (err) {
           // Some phones play a sound element only straight after a tap. An audio
           // context that a tap already started may still play the same clip.
           const ctx = audioCtx;
-          if (!ctx || ctx.state !== "running" || gen !== speakGen) throw err;
+          while (holding && gen === speakGen) await new Promise((r) => setTimeout(r, 40));    // held before it had started
+          if (gen !== speakGen) { finished(); return ended; }
+          if (!ctx || ctx.state !== "running") throw err;
           const clip = await ctx.decodeAudioData(await blob.arrayBuffer());
           if (gen !== speakGen) { finished(); return ended; }
           const src = ctx.createBufferSource(); src.buffer = clip;
           outAnalyser = ctx.createAnalyser(); outAnalyser.fftSize = 256; src.connect(outAnalyser); outAnalyser.connect(ctx.destination);
-          src.onended = () => finished(); audio = {pause: () => src.stop()}; src.start();
+          const vol = ctx.createGain(); outAnalyser.disconnect(); outAnalyser.connect(vol); vol.connect(ctx.destination);
+          src.onended = () => finished(); audio = {pause: () => src.stop(), hold: () => { src.playbackRate.value = 0; vol.gain.value = 0; }, release: () => { src.playbackRate.value = 1; vol.gain.value = 1; }}; src.start();
         }
         if (started) started();
         return ended;
@@ -2953,10 +2981,10 @@
     setTimeout(() => { if (gen === speakGen && speaking && !audio) finished(); }, Math.min(60000, 2500 + text.length * 90));
     return ended;
   }
-  function listening() { return !!(recorder || recognition); }
-  function stopListening() { if (recorder && recorder.state !== "inactive") recorder.stop(); else if (recognition) recognition.stop(); }
+  function listening() { return !!(recorder || recognition || (live && !live.quiet)); }
+  function stopListening() { if (live) endLive(); else if (recorder && recorder.state !== "inactive") recorder.stop(); else if (recognition) recognition.stop(); }
   async function startListening() {
-    if (listening() || starting) return;   // one recording at a time
+    if (live || listening() || starting) return;   // one recording at a time
     starting = true;
     try { await startListeningNow(); } finally { starting = false; }
   }
@@ -3035,6 +3063,91 @@
     try { recognition.start(); listenState(true); }
     catch (err) { recognition = null; pauseWake(false); done("The microphone couldn't start: " + err.message, true); }
   }
+  // ---- a live conversation: one tap, then just talk
+  // The microphone stays open, so you can talk over an answer: it falls silent the
+  // moment you do, and answers what you said. "Shut up" or "quiet" silences it and it
+  // then acts only on its name or "wake up"; "bye" closes the microphone. A clip is
+  // sent to be written down only when someone speaks. It closes itself after ten
+  // minutes in which nobody has said anything to it.
+  let live = null, micRefused = false;
+  const LIVE_IDLE = 600000, QUIET_CLIPS = 40;
+  const restLabel = () => live ? (live.quiet ? "Quiet. Say “wake up”" : "Listening") : "Ready";
+  const canLive = () => !!(state && state.voice.provider === "elevenlabs" && state.operator && window.MediaRecorder && window.isSecureContext);
+  function liveRecorder(stream) {
+    const r = new MediaRecorder(stream); r.parts = []; r.at = performance.now(); r.ondataavailable = (e) => r.parts.push(e.data); r.start(); return r;
+  }
+  async function startLive() {
+    if (live || starting || !canLive()) return false;
+    starting = true;
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
+    catch (err) { say("jarvis", err && err.name === "NotAllowedError" ? MIC_ERRORS["not-allowed"] : "Microphone unavailable: " + ((err && err.message) || err), {err: true}); micRefused = true; endConversation(); return false; }
+    finally { starting = false; }
+    micRefused = false;
+    const ctx = ensureAudio();
+    if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
+    if (ctx.state !== "running") { stream.getTracks().forEach((t) => t.stop()); return false; }      // levels can't be read: one question at a time instead
+    if (listening() && !live) stopListening();
+    const node = ctx.createMediaStreamSource(stream); micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024; node.connect(micAnalyser);   // analysed only, never played
+    const me = live = {stream, node, gate: new Talk.Gate(), rec: liveRecorder(stream), quiet: false, ignored: 0, heardAt: Date.now(), clip: 0, over: false, peak: 0, timer: 0};
+    stream.getTracks().forEach((t) => { t.onended = () => { if (live === me) endLive("The microphone was closed, so hands-free is off."); }; });
+    conversation = true; if (handsBox) handsBox.checked = true;
+    pauseWake(true); listenState(true);
+    const data = new Uint8Array(micAnalyser.fftSize), ears = micAnalyser;
+    me.timer = setInterval(() => {
+      if (live !== me) return;
+      ears.getByteTimeDomainData(data);
+      let sum = 0; for (const v of data) sum += (v - 128) * (v - 128);
+      const rms = Math.sqrt(sum / data.length), talking = speaking && !holding; level = Math.min(1, rms / 40);
+      const now = me.gate.step(rms, talking);
+      if (me.gate.speech) me.peak = Math.max(me.peak, rms);
+      if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); orbWake(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip); r.stop(); }
+      // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
+      else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
+      if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
+    }, 50);
+    return true;
+  }
+  async function heardClip(me, blob, clip) {
+    if (live !== me) return;
+    const n = ++me.clip; let text = "";
+    if (!me.quiet && !speaking) voiceLabel("Working on it");
+    try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
+    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
+    if (live !== me) return;
+    const what = Talk.order(text);
+    if (me.quiet) {
+      if (what === "off") return endLive();
+      const rest = Talk.woken(text);
+      if (rest == null) { if (++me.ignored >= QUIET_CLIPS) endLive("I closed the microphone: a lot was said while I was quiet, and none of it was to me. Tap the orb to talk again."); return; }
+      me.quiet = false; me.ignored = 0; me.heardAt = Date.now(); listenState(true);
+      if (rest) ask(rest, {voice: true}); else liveSay("I'm here. What do you need?");
+      return;
+    }
+    // Its own voice, or a noise with no words in it: carry on from where it was.
+    if (!text || ((clip.over || clip.late) && Talk.echo(text, lastSpoken) && !what)) { if (clip.over) me.gate.mistaken(clip.peak); if (n === me.clip) carryOn(); if (!speaking) voiceLabel(restLabel()); return; }
+    me.heardAt = Date.now();
+    const mid = clip.over;
+    if (what && !(pending && Talk.refuses(text))) {
+      stopSpeaking(); askTurn++; pending = null; say("you", text);
+      if (what === "off") { endLive(); speak("Bye.", true); return; }
+      me.quiet = true; me.ignored = 0; listenState(false); return;
+    }
+    stopSpeaking();
+    // A yes counts only once the whole question has been heard.
+    if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
+    ask(text, {voice: true});
+  }
+  function liveSay(text) { say("jarvis", text); remember("it", text); return speak(text, true); }
+  function endLive(message) {
+    const me = live; if (!me) return;
+    live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
+    me.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); me.node.disconnect(); micAnalyser = null; level = 0;
+    conversation = false; if (handsBox) handsBox.checked = false;
+    if (holding) carryOn();
+    listenState(false); pauseWake(false); if (message) say("jarvis", message);
+  }
   const MIC_ERRORS = {
     "not-allowed": "Microphone access is blocked. Allow the microphone for this site (the icon in the address bar, and your system's privacy settings), then try again.",
     "service-not-allowed": "This browser doesn't allow speech recognition here. Typing still works.",
@@ -3046,7 +3159,7 @@
   function listenState(on) {
     $("mic").setAttribute("aria-pressed", on ? "true" : "false");
     $("orb-btn").setAttribute("aria-pressed", on ? "true" : "false");
-    voiceLabel(on ? "Listening" : (speaking ? "Answering" : "Ready"));
+    voiceLabel(on ? "Listening" : (speaking ? "Answering" : restLabel()));
     orbWake();
   }
   // Hands-free: listen again after each spoken answer, until switched off or "stop".
@@ -3054,6 +3167,7 @@
   const handsBox = $("hands");
   function listenNow() { startListening().catch((err) => { listenState(false); say("jarvis", "The microphone couldn't start: " + ((err && err.message) || err), {err: true}); endConversation(); }); }
   function endConversation(message) {
+    if (live) return endLive(message);
     if (!conversation) return;
     conversation = false; if (handsBox) handsBox.checked = false;
     if (listening()) stopListening();
@@ -3061,21 +3175,33 @@
   }
   if (handsBox) handsBox.addEventListener("change", () => {
     try { ensureAudio(); } catch (_) { /* no Web Audio */ }
+    if (!handsBox.checked && live) { endLive("Hands-free off."); return; }
     conversation = handsBox.checked;
+    if (conversation && canLive()) { startLive().then((ok) => { if (ok) say("jarvis", LIVE_HELP); else if (conversation && !listening() && !micRefused) listenNow(); }); return; }
     if (conversation) { say("jarvis", "Hands-free on. After each answer I'll listen again. Say “stop” or switch it off to end."); if (!listening()) listenNow(); }
     else { if (listening()) stopListening(); say("jarvis", "Hands-free off."); }
   });
-  // One tap, one question. Pressing while Quadrahelm talks interrupts and listens.
+  const LIVE_HELP = "I'm listening. Just talk, and talk over me whenever you like. Say “shut up” for silence, “wake up” to bring me back, and “bye” to close the microphone.";
+  // One tap starts a live conversation, or asks one question where that isn't possible.
+  // Tapping while Quadrahelm talks interrupts it; tapping while it only listens ends it.
   function askByVoice() {
     try { ensureAudio(); } catch (_) { /* no Web Audio: level meter off */ }
+    if (live) {
+      if (live.quiet) { live.quiet = false; live.heardAt = Date.now(); listenState(true); liveSay("I'm here. What do you need?"); }
+      else if (speaking) stopSpeaking();
+      else endLive("Microphone off. Tap to talk again.");
+      return;
+    }
     if (listening()) { stopListening(); return; }
     stopSpeaking();
-    listenNow();
+    if (canLive()) startLive().then((ok) => { if (ok) say("jarvis", LIVE_HELP); else if (!listening() && !starting && !micRefused) listenNow(); });
+    else listenNow();
   }
   $("mic").addEventListener("click", askByVoice);
   $("orb-btn").addEventListener("click", askByVoice);
   let wake = null, wakePaused = false;
   function pauseWake(on) {
+    if (!on && live) return;             // the live conversation has the microphone
     wakePaused = on;
     if (!wake) return;
     try { if (on) wake.stop(); else wake.start(); } catch (_) { /* already in that state */ }
@@ -3228,10 +3354,11 @@
     const read = Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; }), loadControl()]);
     document.documentElement.dataset.theme = "dark";
     const opened = window.QuadrahelmStage.open({greeting: stageGreeting, ready: () => read, still: reduced(), panels: stagePanels, figures: stageFigures,
-      speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } return speak(text, true, started); },
+      speak: (text, started) => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } remember("it", text); return speak(text, true, started); },
       unlock: () => { try { ensureAudio(); } catch (_) { /* no Web Audio */ } },
       voice: stageVoice, listen: askByVoice, music: stageMusic,
-      quiet: () => { stopSpeaking(); if (listening()) stopListening(); },
+      hear: () => startLive(), hearing: () => !!live,
+      quiet: (keep) => { stopSpeaking(); if (listening() && !(keep && live)) stopListening(); },
       closed: () => { applyTheme(); showTour(false); }});
     if (!opened) applyTheme();
     return opened;

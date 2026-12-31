@@ -205,7 +205,7 @@
   function button(cls, text, fn) { const b = el("button", cls, text); b.type = "button"; b.addEventListener("click", fn); return b; }
 
   // app: {greeting() -> the opening words, still, panels() -> [{id, node}], figures() -> brief()'s facts, speak(text, started) -> promise, ready() -> promise that the figures were read,
-  //       unlock() -> starts sound inside a tap, voice() -> {who: "you"|"it"|null, bands: [low, mid, high]}, listen(), quiet(), closed(),
+  //       unlock() -> starts sound inside a tap, voice() -> {who: "you"|"it"|null, bands: [low, mid, high]}, listen(), hear() -> opens the microphone for a live conversation, hearing(), quiet(keep the microphone), closed(),
   //       music("rise" | "open" | "end")}
   function open(app) {
     if (live) return true;
@@ -256,22 +256,25 @@
     }
     // Say one line with its words on screen. Without sound the words stay long enough to read.
     async function line(text, started) {
-      let at = 0;
+      let at = 0, cut = false;
       const begin = () => { if (at || S.gone) return; at = performance.now(); caption(text); if (started) started(); };
-      const sounded = await Promise.resolve(app.speak(text, begin)).then(() => !!at, () => false);
+      const sounded = await Promise.resolve(app.speak(text, begin)).then((r) => { cut = !!(r && r.interrupted && at); return !!at; }, () => false);
       begin();
       if (!sounded) { S.silent = true; await wait(700 + text.split(/\s+/).length * 320); S.silent = false; }
+      if (cut) return true;                       // you talked over it, or told it to be quiet: leave the brief there
       if (!S.gone) { await wait(250); cap.classList.remove("on"); }
+      return false;
     }
     async function wake() {
       if (S.awake != null || S.gone) return;
       S.awake = performance.now(); burstAt = S.awake; app.unlock(); app.music("rise");   // claps wake it too, with no tap to start the sound
       if (S.ears) S.ears();
+      if (app.hear) app.hear();                   // so you can talk over it from the first word
       foot.classList.add("away"); wakeBtn.disabled = true;
       await wait(still ? 0 : 1500); if (S.gone) return;
-      await line(app.greeting() + " Welcome home."); if (S.gone) return;
+      if (await line(app.greeting() + " Welcome home.")) return hush(); if (S.gone) return;
       root.classList.add("naming");
-      await line(INTRO, () => title.classList.add("on")); if (S.gone) return;
+      if (await line(INTRO, () => title.classList.add("on"))) return hush(); if (S.gone) return;
       root.classList.remove("naming"); title.classList.remove("on");
       await Promise.race([app.ready(), wait(4000)]); if (S.gone) return;      // the figures, unless they are slow to arrive
       spread(); await wait(still ? 200 : 2200);
@@ -279,11 +282,12 @@
         if (S.gone) return;
         S.front = step.show.filter((id) => S.panels.some((p) => p.id === id));
         await wait(still ? 0 : 450); if (S.gone) return;
-        await line(step.text);
+        if (await line(step.text)) return hush();
       }
       if (S.gone) return;
       S.front = []; ready();
     }
+    function hush() { if (S.gone) return; root.classList.remove("naming"); title.classList.remove("on"); if (S.opened == null) spread(); S.front = []; ready(); }
     function spread() {
       S.opened = performance.now(); kick = 1; app.music("open"); burstAt = S.opened;
       S.panels = app.panels().map((p, i) => {
@@ -291,7 +295,7 @@
         return {id: p.id, box, i, w: 0};
       });
     }
-    function ready() { S.ready = true; app.music("end"); root.classList.add("ready"); foot.classList.remove("away"); wakeBtn.hidden = true; micBtn.hidden = true; talkBtn.hidden = false; skipBtn.textContent = "Open Quadrahelm"; talkBtn.focus({preventScroll: true}); }
+    function ready() { S.ready = true; app.music("end"); root.classList.add("ready"); foot.classList.remove("away"); wakeBtn.hidden = true; micBtn.hidden = true; talkBtn.hidden = false; if (app.hearing && app.hearing()) talkBtn.textContent = "Listening. Tap to stop"; skipBtn.textContent = "Open Quadrahelm"; talkBtn.focus({preventScroll: true}); }
     // What was just said in the conversation, by either side, while the stage is open and ready.
     function heard(m) {
       if (!S.ready || !m || m.busy) return;
@@ -347,7 +351,7 @@
     function close(keepTalking) {
       if (S.gone) return;
       S.gone = true; live = null; app.music("end"); cancelAnimationFrame(frame); window.removeEventListener("hashchange", moved);
-      if (S.ears) S.ears(); if (!keepTalking) app.quiet();
+      if (S.ears) S.ears(); if (!keepTalking) app.quiet(S.ready);
       beside.forEach((x) => { x.inert = false; }); root.remove(); art.end(); app.closed();
       if (before && before.isConnected && before.focus) before.focus({preventScroll: true});
     }
