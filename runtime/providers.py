@@ -285,7 +285,7 @@ class Provider:
                 pass
             log.warning("%s refused %s: HTTP %s (%s)%s", self.name, self.model, status, str(kind)[:60], host)
             error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
-            error.kind = str(kind)
+            error.kind, error.status = str(kind), status
             raise error
         try:
             return json.loads(body)

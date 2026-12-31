@@ -104,6 +104,7 @@ def weekly_remaining(data: dict, cap: float) -> float:
 
 
 DOUBT_S = 3600.0        # how long a request that may have been billed still counts as under way
+SETTLE_S = 2.0          # before the key's usage is read again after a refused request
 METADATA_S = 60.0       # a whole look at the key, before a paid call's own time limit starts
 
 
@@ -134,7 +135,7 @@ class InFlight:
         try:
             yield
         except Exception as exc:
-            if getattr(exc, "possibly_billed", True):
+            if getattr(exc, "possibly_billed", True) and getattr(exc, "billed_usd", None) is None:
                 with self.lock:
                     self.doubtful.append((self.clock() + DOUBT_S, bound))
             raise
@@ -156,6 +157,7 @@ class PilotOpenRouter(OpenRouterProvider):
         super().__init__(model, budget, api_key=key, transport=transport)
         self.label, self.cap = label, cap
         self.in_flight = InFlight()        # pilot_providers shares one between the models of a key
+        self._read = threading.local()     # this thread's last look at the key's weekly usage
 
     def metadata(self, endpoint):
         token = _CALL_ENDS.set(time.monotonic() + METADATA_S)
@@ -181,7 +183,24 @@ class PilotOpenRouter(OpenRouterProvider):
         if (self.label not in (data.get("label"), data.get("name"))
                 and not masked_key_matches(data.get("label"), self._key)):
             raise _unverified("key does not match LEDGERSLAB_PILOT_KEY_LABEL")
-        return weekly_remaining(data, self.cap)
+        left = weekly_remaining(data, self.cap)
+        self._read.usage = weekly_aggregate(data)
+        return left
+
+    def _charged_since(self, before: float | None, bound: float) -> float | None:
+        """The most a refused request can have cost: what the key's weekly usage rose by,
+        whoever caused it, up to the request's own bound. None (unknown) when the usage
+        can't be read, or fell because a new week began."""
+        if before is None:
+            return None
+        self.sleep(SETTLE_S)
+        try:
+            data = self.metadata("/api/v1/key")
+            weekly_remaining(data, math.inf)           # the same checks as before a call
+            rise = weekly_aggregate(data) - before
+        except ProviderError:
+            return None
+        return min(round(rise, 6), bound) if rise >= 0 else None
 
     def credit_left(self) -> float | None:
         """What one more request may cost on this key now, for sizing a reply; None when it
@@ -205,10 +224,22 @@ class PilotOpenRouter(OpenRouterProvider):
             payload["provider"].update(zdr=True, data_collection="deny", ignore=[*SAFETY_RETENTION_HOSTS])
         if self.effort:
             payload["reasoning"] = {"effort": self.effort}
+        self._read.usage = None
         with self.in_flight.hold(bound, self.verify_cap):
-            response = self._post("/api/v1/chat/completions",
-                                  {"Authorization": f"Bearer {self._key}",
-                                   "Content-Type": "application/json"}, payload)
+            before = self._read.usage
+            try:
+                response = self._post("/api/v1/chat/completions",
+                                      {"Authorization": f"Bearer {self._key}",
+                                       "Content-Type": "application/json"}, payload)
+            except ProviderError as exc:
+                # A refusal (HTTP 4xx) is a final answer: no model is still running, and
+                # OpenRouter doesn't charge for a reply that ended in an error. That is
+                # checked on the key itself, never assumed (QH-5). Any other failure
+                # may still be charged later and stays unknown.
+                status = getattr(exc, "status", 0)
+                if 400 <= status < 500 and status != 408:
+                    exc.billed_usd = self._charged_since(before, bound)
+                raise
         model = response.get("model")
         if not isinstance(model, str) or model.split("/", 1)[0] != self.vendor:
             raise ProviderError("pilot response vendor could not be verified")

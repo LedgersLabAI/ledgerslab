@@ -105,6 +105,10 @@ SOURCE = re.compile(r"\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|css|html|json|ya?ml|toml|s
 # The workflow stops the job after 55 minutes. A paid step cut off there is paid for and
 # posts nothing, so late in a pass a step is left for the next one instead.
 PASS_S = 50 * 60
+# On #358 (31 Dec 2026) five vendors gave no review of one version, and all five were asked
+# again, in the same order, for the next. A vendor with this many misses in a row goes last.
+MISSES_LAST = 2
+MISS_WINDOW_S = 24 * 3600
 STEP_S = {"review": 12 * 60, "sign-off": 12 * 60, "fix": 25 * 60}   # the time each may need
 CALL_S = 8 * 60             # a fixer's next call: with the 5 minutes after PASS_S, one whole reply and the job's setup
 TESTS_S = 30                # less than this proves nothing about a test run
@@ -497,6 +501,33 @@ def ranked(providers: list, ranking: list | None) -> list:
         return list(providers)
     order = {v: i for i, v in enumerate(ranking)}
     return sorted(providers, key=lambda p: order.get(p.vendor, len(order)))
+
+
+def misses(histories: list, now: float) -> dict:
+    """Per vendor, how many review requests in a row brought no readable review, over
+    every history given: the newest first, back to its last answer or ``MISS_WINDOW_S``."""
+    seen = []
+    for r in (r for history in histories for r in history):
+        kind, at = r.get("kind"), r.get("at")
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > MISS_WINDOW_S:
+            continue
+        if kind == "attempt" and r.get("vendor"):
+            seen.append((at, r["vendor"], False))
+        elif kind in ("review", "signoff") and r.get("qa_vendor"):
+            seen.append((at, r["qa_vendor"], True))
+    count, answered = {}, set()
+    for _, vendor, ok in sorted(seen, reverse=True):
+        if ok:
+            answered.add(vendor)
+        elif vendor not in answered:
+            count[vendor] = count.get(vendor, 0) + 1
+    return count
+
+
+def failing_last(providers: list, missed: dict) -> list:
+    """The same order, with every vendor that keeps giving no review after the others.
+    It is still asked when nobody else is left, and its place comes back with an answer."""
+    return sorted(providers, key=lambda p: missed.get(p.vendor, 0) >= MISSES_LAST)
 
 
 def pick(providers: list, excluded: set, prefer: str | None = None):
@@ -1275,6 +1306,7 @@ class Context:
     pot: dict = field(default_factory=lambda: {"spent": 0.0})     # shared by every lane
     spends: list = field(default_factory=list)                    # this lane's paid steps
     lock: object = field(default_factory=threading.RLock)
+    missed: dict = field(default_factory=dict)    # vendor -> reviews in a row without an answer; shared by every lane
     lanes: int = 1
     publish_status: bool = False   # labels, commit status and a live status comment (runtime/pr_status.py)
     fix_fallbacks: int = 0         # the live command uses FIX_FALLBACKS_PER_PASS
@@ -1303,6 +1335,14 @@ class Context:
                                                  provider.model, function, "qa", AGENT))
             if reason:
                 raise Deferred(f"administrator control: {reason}")
+
+    def no_answer(self, vendor: str) -> None:
+        with self.lock:
+            self.missed[vendor] = self.missed.get(vendor, 0) + 1
+
+    def answered(self, vendor: str) -> None:
+        with self.lock:
+            self.missed.pop(vendor, None)
 
     def left(self) -> float | None:
         """Seconds until this pass must be over; None when it has no end."""
@@ -1564,34 +1604,47 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             ctx.events.append({"pr": n, "vendor": provider.vendor, "error": type(exc).__name__,
                                "why": failure_reason(exc)})
             errors += 1
-            if getattr(exc, "possibly_billed", False):
-                # The request was sent, so it may have been billed: it counts at its
-                # worst case, in its own signed record (QA on #227, B3).
-                # A charge the service reported is measured: it is signed and said as
-                # such; only an unknown one counts at its worst case (QA on #247, R2-F6).
-                billed = reported_charge(exc)
-                spend.add(billed, worst)
-                charge = (f"the call was billed {money(billed)} (the charge the service reported), "
-                          "which is what it counts" if billed is not None else
-                          "the call may have been billed, so it counts at its worst case")
-                ctx.say(n, note_comment(f"`{provider.vendor}` failed after the request was sent",
-                                        f"{failure_reason(exc)}: {charge}. The next independent vendor reviews.",
-                                        ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n,
-                                                                "head": head, "kind": "attempt",
-                                                                "vendor": provider.vendor, "signoff": signoff,
-                                                                "error": type(exc).__name__,
-                                                                "cost_usd": billed, "at": ctx.clock()})))
+            _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
             continue
         spend.add(cost, worst)
         if result is not None:
+            ctx.answered(provider.vendor)
             return result
-        ctx.say(n, note_comment(f"`{provider.vendor}` gave no readable review",
-                                f"the reply was {seen.get('why', 'unreadable')}. It is passed over for this "
-                                "head; the next independent vendor reviews.",
-                                ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
-                                                        "kind": "attempt", "vendor": provider.vendor,
-                                                        "signoff": signoff, "cost_usd": cost, **seen,
-                                                        "at": ctx.clock()})))
+        _unreadable(ctx, n, head, provider, cost, seen, spend, signoff)
+
+
+def _call_failed(ctx, n, head, provider, exc, worst, spend, signoff=False) -> None:
+    """Record a review call that ended in an error. One that was never sent leaves no record."""
+    if not getattr(exc, "possibly_billed", False):
+        return
+    # The request was sent, so it may have been billed: it counts at its worst case, in
+    # its own signed record (QA on #227, B3). A charge the service reported, or a refusal
+    # checked on the key, is measured: it is signed and said as such; only an unknown
+    # one counts at its worst case (QA on #247, R2-F6).
+    ctx.no_answer(provider.vendor)
+    billed = reported_charge(exc)
+    spend.add(billed, worst)
+    charge = (f"the call was billed {money(billed)} (the charge the service reported), "
+              "which is what it counts" if billed is not None else
+              "the call may have been billed, so it counts at its worst case")
+    ctx.say(n, note_comment(f"`{provider.vendor}` failed after the request was sent",
+                            f"{failure_reason(exc)}: {charge}. The next independent vendor reviews.",
+                            ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
+                                                    "kind": "attempt", "vendor": provider.vendor,
+                                                    "signoff": signoff, "error": type(exc).__name__,
+                                                    "cost_usd": billed, "at": ctx.clock()})))
+
+
+def _unreadable(ctx, n, head, provider, cost, seen, spend, signoff=False) -> None:
+    """Record a review that was paid for and could not be read."""
+    ctx.no_answer(provider.vendor)
+    ctx.say(n, note_comment(f"`{provider.vendor}` gave no readable review",
+                            f"the reply was {seen.get('why', 'unreadable')}. It is passed over for this "
+                            "head; the next independent vendor reviews.",
+                            ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
+                                                    "kind": "attempt", "vendor": provider.vendor,
+                                                    "signoff": signoff, "cost_usd": cost, **seen,
+                                                    "at": ctx.clock()})))
 
 
 def _limit(ctx: Context, n: int, head: str, history: list, spend: Spend | None, why: str = "") -> dict:
@@ -1621,6 +1674,7 @@ def step(ctx: Context, pr: dict) -> dict:
     n, head = pr["number"], pr["head"]["sha"]
     rec = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head}
     history = records(ctx.gh, n, ctx.login, ctx.secret)
+    ctx.providers = failing_last(ranked(ctx.providers, ctx.ranking), ctx.missed)
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
     here = [r for r in history if r.get("head") == head]
@@ -1694,10 +1748,11 @@ def step(ctx: Context, pr: dict) -> dict:
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
     lessons = _lessons(ctx, pr, m["names"])
-    ctx.providers = ranked(ctx.providers, ctx.ranking)
+    if ctx.missed.get(sticky, 0) >= MISSES_LAST:
+        sticky = None                      # it keeps giving no review: another vendor checks
     if ctx.once:
         pool = sorted(ctx.providers, key=lambda p: p.vendor)
-        ctx.providers, sticky = pool[n % len(pool):] + pool[:n % len(pool)], None
+        ctx.providers, sticky = failing_last(pool[n % len(pool):] + pool[:n % len(pool)], ctx.missed), None
     spend = Spend(UNKNOWN_USD)
     _reserve(ctx, n, head, "review", spend, history)
     asked = time.monotonic()
@@ -2249,6 +2304,18 @@ def _shown_as(res: dict | None) -> str:
     return f"{res['state']} shown"
 
 
+def _histories(ctx: Context, prs: list) -> list:
+    """The signed records of these pull requests, to set an order only: one that can't
+    be read is left out here, and its own step still stops on it."""
+    out = []
+    for pr in prs:
+        try:
+            out.append(records(ctx.gh, pr["number"], ctx.login, ctx.secret))
+        except Exception:  # noqa: BLE001, S112
+            continue
+    return out
+
+
 def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[dict]:
     """One pass over the open pull requests into ``base`` (or just ``only``). Up to
     ``ctx.lanes`` are worked on at once, as many as are waiting; each has its own agents
@@ -2259,6 +2326,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
     prs = ([ctx.gh.get(f"{ctx.gh.base}/pulls/{only}")] if only else
            _pages(ctx.gh, f"/pulls?state=open&base={quote(base, safe='')}", 2))
     prs = [pr for pr in prs if pr.get("state") == "open" and (pr.get("base") or {}).get("ref") == base]
+    ctx.missed.update(misses(_histories(ctx, prs), ctx.clock()))
     halted = threading.Event()
 
     def one(pr: dict) -> dict | None:

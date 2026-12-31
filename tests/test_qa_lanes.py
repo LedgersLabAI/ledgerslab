@@ -377,9 +377,11 @@ def test_a_refusal_says_why_without_quoting_the_service(monkeypatch, caplog, sta
             return super().__call__(method, url, *rest)
     ledger = budget()
     gpt = pilot_providers(ENV, ledger, Refuses(), qa=True)[0]
+    gpt.sleep = lambda s: None
     with pytest.raises(ProviderError) as caught:
         gpt.complete("s", "code")
-    assert getattr(caught.value, "possibly_billed", True) and ledger.spent() > 0     # still counted in full
+    # A refusal counts what the key's usage shows; a 502 may have run, so it counts in full.
+    assert getattr(caught.value, "possibly_billed", True) and (ledger.spent() > 0) is (status == 502)
     assert qa.failure_reason(caught.value) == f"ProviderError, openrouter HTTP {status} (blocked_by_rules)"
     assert f"HTTP {status} (blocked_by_rules)" in caplog.text and "sk-or-secret" not in caplog.text
 
