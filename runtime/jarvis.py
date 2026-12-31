@@ -168,8 +168,8 @@ class TokenReader(PublicReader):
     authenticated conditional request isn't counted, so asking every few seconds
     costs only what changed. Without it, the polls alone used up the hour."""
 
-    def __init__(self, token, opener=None, clock=time.time, reserve=100):
-        super().__init__(opener, clock, reserve)
+    def __init__(self, token, opener=None, clock=time.time):
+        super().__init__(opener, clock, reserve=0)
         self._token = token
 
     def __repr__(self):

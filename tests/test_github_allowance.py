@@ -3,6 +3,8 @@ two restarts in that time left it without its registered model: the controls wer
 read from GitHub once, at the start, and never again."""
 import json
 
+import pytest
+
 import runtime.__main__ as cli
 import runtime.providers as providers
 from runtime.control import LocalControlStore, control_comment, default_state
@@ -43,53 +45,74 @@ class Published:
         self.states.append(state)
 
 
-def restorer(monkeypatch, store, github):
+def centre_for(monkeypatch, github):
     monkeypatch.setenv("LEDGERSLAB_CONTROL_TRUSTED_IDS", "7")
     monkeypatch.setattr(providers, "urllib_transport", github)
-    return lambda: cli._restore_controls(store, "o/r", 23, KEY, "secret-token")
+    store, out = LocalControlStore(":memory:"), Published()
+    return ControlCentre(store, None, AdminAuth(None), {}, publisher=out,
+                         restore=lambda: cli._restore_controls(store, "o/r", 23, KEY, "secret-token")), out
 
 
 def test_a_refused_restore_is_tried_again_until_the_model_is_back(monkeypatch, caplog):
-    store, github = LocalControlStore(":memory:"), GitHub(signed())
-    restore = restorer(monkeypatch, store, github)
-    assert restore() is False and store.current()[1]["models"] == {}
+    github = GitHub(signed())
+    centre, out = centre_for(monkeypatch, github)
+    assert centre.unrestored and centre.store.current()[1]["models"] == {}
     assert "HTTP 403" in caplog.text and "secret-token" not in caplog.text
-    waits = []
+    real, tries = centre._restore, []
 
-    def wait(seconds):
-        waits.append(seconds)
-        github.refuse = len(waits) < 3
-    cli._keep_restoring(restore, wait)
-    assert waits == [60, 60, 60] and store.current()[1]["models"]["ajllm/standard"]["enabled"]
-
-
-def test_a_restore_never_replaces_what_an_administrator_changed():
-    store = LocalControlStore(":memory:")
-    store.update({"master_stop": True}, "aj", "stop", 1)
-    assert store.restore(signed(), "restore", "late", only_fresh=True) == 2
-    assert store.current()[1]["master_stop"] is True
+    def restore():
+        tries.append(1)
+        github.refuse = len(tries) < 3
+        return real()
+    centre._restore = restore
+    centre.keep_restoring(every=0.001)
+    assert len(tries) == 3 and not centre.unrestored
+    assert centre.store.current()[1]["models"]["ajllm/standard"]["enabled"]
+    assert out.states == [signed()]
 
 
-def test_looking_at_a_fresh_store_never_publishes_its_defaults():
-    out = Published()
-    centre = ControlCentre(LocalControlStore(":memory:"), None, AdminAuth(None), {}, publisher=out)
+def test_an_unrestored_host_never_publishes_its_defaults(monkeypatch):
+    centre, out = centre_for(monkeypatch, GitHub(signed()))
     centre.view()
-    assert out.states == []
+    fresh = Published()
+    ControlCentre(LocalControlStore(":memory:"), None, AdminAuth(None), {}, publisher=fresh).view()
+    assert out.states == fresh.states == []
 
 
-def test_a_change_before_the_restore_keeps_the_signed_controls(monkeypatch):
-    store, github, out = LocalControlStore(":memory:"), GitHub(signed()), Published()
-    centre = ControlCentre(store, None, AdminAuth(None), {}, publisher=out,
-                           restore=restorer(monkeypatch, store, github))
+def test_a_stop_before_the_restore_applies_at_once_and_keeps_the_record(monkeypatch):
+    github = GitHub(signed())
+    centre, out = centre_for(monkeypatch, github)
+    centre._restore, real = lambda: pytest.fail("a stop must not wait for GitHub"), centre._restore
+    done = centre.change({"master_stop": True}, "stop", 1)
+    centre.view()
+    assert centre.store.current()[1]["master_stop"] and done["publication"]["status"] == "waiting"
+    assert out.states == [] and centre._kick.is_set()      # the retry is woken, not waited for
+    centre._restore, github.refuse = real, False
+    centre.keep_restoring()
+    state = centre.store.current()[1]
+    assert state["master_stop"] and state["models"]["ajllm/standard"]["enabled"]
+    assert out.states == [state] and centre.publication["status"] == "confirmed"
+
+
+def test_a_confirmed_resume_before_the_restore_still_counts(monkeypatch):
+    stopped = signed()
+    stopped["llm_stop"] = True
+    github = GitHub(stopped)
+    centre, _ = centre_for(monkeypatch, github)
+    centre.change({"llm_stop": True}, "stop", None)
+    centre.change({"llm_stop": False, "confirm": "RESUME"}, "resume", None)
     github.refuse = False
+    centre.keep_restoring()
+    assert centre.store.current()[1]["llm_stop"] is False
+
+
+def test_an_issue_without_a_record_is_settled_and_changes_are_published(monkeypatch):
+    github = GitHub(signed())
+    github.refuse, github.comments = False, []
+    centre, out = centre_for(monkeypatch, github)
+    assert not centre.unrestored
     centre.change({"master_stop": True}, "stop", None)
-    assert out.states[-1]["master_stop"] and "ajllm/standard" in out.states[-1]["models"]
-    # GitHub refusing the read never blocks a stop.
-    late = LocalControlStore(":memory:")
-    github.refuse = True
-    ControlCentre(late, None, AdminAuth(None), {}, restore=restorer(monkeypatch, late, github)).change(
-        {"master_stop": True}, "stop", None)
-    assert late.current()[1]["master_stop"]
+    assert out.states[-1]["master_stop"]
 
 
 def test_the_token_reader_asks_conditionally_and_signed_in():

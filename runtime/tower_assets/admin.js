@@ -78,6 +78,9 @@
       if (result.publication && result.publication.status === "failed") {
         showError("Saved locally as version " + result.version + ", but publication to hosted runners FAILED. Hosted runs keep the previous state until it is published.");
       }
+      if (result.publication && result.publication.status === "waiting") {
+        showError("Saved and applied on this host as version " + result.version + ". It reaches hosted runners once GitHub lets this host read the signed controls. It tries every minute.");
+      }
       await refresh();
     } catch (e) {
       err.textContent = e.message; err.hidden = false;

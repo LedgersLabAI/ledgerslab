@@ -1040,52 +1040,45 @@ def _control_centre(state_path):
     models += [f"openrouter/{m.strip()}" for m in os.environ.get(
         "LEDGERSLAB_PILOT_MODELS", "").split(",") if m.strip()]
     store = LocalControlStore(path)
-    if publisher is not None:
+    if publisher is not None and store.current()[0] == 1:
         def restore():
             return _restore_controls(store, publisher.repository, int(issue), key.encode(), token)
-        if not restore():
-            threading.Thread(target=_keep_restoring, args=(restore,), name="control-restore", daemon=True).start()
     from .hosting import admin_secret_digest
-    return ControlCentre(store, state_path, AdminAuth(admin_secret_digest()),
-                         publisher=publisher, known_models=models, restore=restore)
+    centre = ControlCentre(store, state_path, AdminAuth(admin_secret_digest()),
+                           publisher=publisher, known_models=models, restore=restore)
+    if centre.unrestored:
+        threading.Thread(target=centre.keep_restoring, name="control-restore", daemon=True).start()
+    return centre
 
 
 def _restore_controls(store, repository, issue, key, token) -> bool:
     """A fresh control store (for example after a redeploy without a persistent
     disk) adopts the newest signed record from the locked control issue, so
-    kill switches and budgets survive a restart. False when it is still to do."""
-    from .control import ControlUnavailable, GitHubControlSource
+    kill switches and budgets survive a restart. True once that is settled, also
+    when the issue was read and holds no record to adopt; False to try again."""
+    from .control import ControlUnavailable, GitHubControlSource, NoControlRecord
     from .github_app import InstallationClient
     from .providers import urllib_transport
+    ids = {int(x) for x in re.findall(r"\d+", os.environ.get("LEDGERSLAB_CONTROL_TRUSTED_IDS", ""))}
+    log = logging.getLogger("ledgerslab")
     try:
-        if store.current()[0] != 1:
-            return True
-        ids = {int(x) for x in re.findall(r"\d+", os.environ.get("LEDGERSLAB_CONTROL_TRUSTED_IDS", ""))}
         source = GitHubControlSource(InstallationClient(token, {}, urllib_transport), repository,
                                      issue, ids, key)
+    except ControlUnavailable as exc:      # this host's settings: trying again can't help
+        log.warning("control restore skipped: %s", exc)
+        return True
+    try:
         _, state = source.current()
+    except NoControlRecord as exc:
+        log.warning("control restore skipped: %s", exc)
+        return True
     except (ControlUnavailable, ValueError) as exc:
         # Our own words and, from GitHub, the HTTP status: never a credential.
         cause = f" ({exc.__cause__})" if isinstance(exc.__cause__, AppAuthError) else ""
-        logging.getLogger("ledgerslab").warning(
-            "control restore skipped: %s: %s%s", type(exc).__name__, exc, cause)
+        log.warning("control restore skipped: %s: %s%s", type(exc).__name__, exc, cause)
         return False
-    store.restore(state, "restore", "restored from the signed control issue", only_fresh=True)
+    store.restore(state, "restore", "restored from the signed control issue")
     return True
-
-
-def _keep_restoring(restore, wait=time.sleep, every=60) -> None:
-    """Try again until the signed controls are adopted. GitHub can refuse at the
-    moment of a start (its hourly limit, for example), and one refused read must
-    not leave the host on default controls until somebody restarts it."""
-    while True:
-        wait(every)
-        try:
-            if restore():
-                logging.getLogger("ledgerslab").info("controls restored from the signed control issue")
-                return
-        except Exception as exc:  # noqa: BLE001  keep trying; the type only
-            logging.getLogger("ledgerslab").warning("control restore failed: %s", type(exc).__name__)
 
 
 def cmd_ledger_push(args) -> int:

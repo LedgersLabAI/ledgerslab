@@ -64,6 +64,10 @@ class ControlUnavailable(RuntimeError):
     """The control state could not be read or verified: fail closed."""
 
 
+class NoControlRecord(ControlUnavailable):
+    """The control issue was read, and holds no record that can be trusted."""
+
+
 class ControlBlocked(BudgetRefused):
     """Execution refused by an administrator control. Not a worker failure:
     the lease is released and no retry attempt is consumed."""
@@ -279,18 +283,22 @@ class LocalControlStore:
                 self.db.execute("ROLLBACK")
                 raise
 
-    def restore(self, state: dict, actor: str, reason: str, only_fresh: bool = False) -> int:
+    def restore(self, state: dict, actor: str, reason: str) -> int:
         """Adopt a verified state (from the signed control issue) as the next
         version, without the resume confirmation: it restores, not changes.
-        With ``only_fresh``, a store someone has changed is left as it is."""
+
+        What an administrator changed here before the record could be read is
+        applied again on top of it, in order, so neither side is lost."""
         state = validate(state)
         with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                version = self.db.execute("SELECT MAX(version) FROM control_versions").fetchone()[0]
-                if only_fresh and version != 1:
-                    self.db.execute("ROLLBACK")
-                    return version
+                rows = self.db.execute("SELECT version, change FROM control_versions ORDER BY version").fetchall()
+                version = rows[-1]["version"]
+                for row in rows[1:]:
+                    change = json.loads(row["change"])
+                    if change != {"restore": True}:     # confirmed when it was made
+                        state = apply_change(state, {**change, "confirm": CONFIRM_RESUME})
                 self.db.execute("INSERT INTO control_versions VALUES (?,?,?,?,?,?)",
                                 (version + 1, self.clock(), actor[:80], reason[:500],
                                  json.dumps({"restore": True}), json.dumps(state, sort_keys=True)))
@@ -501,7 +509,7 @@ class GitHubControlSource:
                 break
             page += 1
         if best is None:
-            raise ControlUnavailable("no signed control record from a trusted administrator")
+            raise NoControlRecord("no signed control record from a trusted administrator")
         return best[1], best[2]
 
     def current(self) -> tuple[int, dict]:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 from .control import (WINDOWS, ControlError, ControlUnavailable, LocalControlStore,
                       configured_repos, control_comment, project_of, window_start)
 
+log = logging.getLogger("ledgerslab")
 HEARTBEAT_TTL = 90
 MAX_FAILURES, FAILURE_WINDOW = 8, 300
 
@@ -83,8 +85,6 @@ class ControlCentre:
     def __init__(self, store: LocalControlStore, ledger_path: str | None, auth: AdminAuth,
                  repos: dict[str, str] | None = None, publisher: Publisher | None = None,
                  clock=time.time, known_models=(), restore=None):
-        # Adopts the signed record if this store is still fresh (see runtime.__main__).
-        self.restore = restore
         self.store, self.auth, self.publisher, self.clock = store, auth, publisher, clock
         self.ledger = Path(ledger_path).resolve() if ledger_path else None
         self.repos = repos if repos is not None else configured_repos()
@@ -92,28 +92,54 @@ class ControlCentre:
         self.publication = {"status": "not configured" if publisher is None else "unknown",
                             "version": None, "at": None, "error": None}
         self._lock = threading.Lock()
+        # ``restore`` adopts the signed record into a fresh store and says whether that is
+        # settled. Until it is, nothing is published: the defaults, or the defaults with one
+        # change, would replace the record the runners follow.
+        self._restore, self._kick = restore, threading.Event()
+        self.unrestored = restore is not None and not restore()
         version, state = store.current()
         # Only republish a state an administrator actually set: a fresh store
         # must never overwrite the controls runners already follow.
-        if publisher is not None and version > 1:
+        if publisher is not None and version > 1 and not self.unrestored:
             self._publish(version, state, "dashboard start: current state")
 
     # -- changes ------------------------------------------------------------
     def change(self, change: dict, reason: str, expected_version, actor: str = "administrator"):
         if expected_version is not None and not isinstance(expected_version, int):
             raise ControlError("expected_version must be an integer")
-        if self.restore is not None:
-            # A change made on a store that has not been restored yet would publish the
-            # defaults plus that change, and drop everything else in the signed record.
-            self.restore()
         with self._lock:
             version = self.store.update(change, actor, reason, expected_version)
             current_version, state = self.store.current()
             self._publish(current_version, state, reason)
         return {"version": version, "publication": dict(self.publication)}
 
+    def keep_restoring(self, every: float = 60) -> None:
+        """Try again until the signed controls are adopted, at once after a change. GitHub
+        can refuse at the moment of a start (its hourly limit, for example), and one refused
+        read must not leave the host on default controls until somebody restarts it."""
+        while self.unrestored:
+            self._kick.wait(every)
+            self._kick.clear()
+            try:
+                if not self._restore():
+                    continue
+            except Exception as exc:  # noqa: BLE001  keep trying; the type only
+                log.warning("control restore failed: %s", type(exc).__name__)
+                continue
+            with self._lock:
+                self.unrestored = False
+                version, state = self.store.current()
+                if version > 1:
+                    self._publish(version, state, "controls restored after a start")
+            log.info("controls restored from the signed control issue")
+
     def _publish(self, version: int, state: dict, reason: str) -> None:
         if self.publisher is None:
+            return
+        if self.unrestored:
+            # Applied on this host already. Published with the rest once the record is read.
+            self.publication = {"status": "waiting", "version": version, "at": self.clock(), "error": None}
+            self._kick.set()
             return
         try:
             self.publisher.publish(state, version, reason)
@@ -132,7 +158,7 @@ class ControlCentre:
             return
         with self._lock:
             version, state = self.store.current()
-            if version == 1:
+            if version == 1 or self.unrestored:
                 return      # a fresh store is never published over the controls runners follow
             pub = self.publication
             if pub["status"] == "confirmed" and pub["version"] == version:
