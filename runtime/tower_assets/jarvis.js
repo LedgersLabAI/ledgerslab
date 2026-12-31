@@ -3256,7 +3256,7 @@
         // One voice only: when its own fails, the words stay on screen long enough to read and no other voice takes over.
         audio = null;
         if (gen !== speakGen) { finished(); return ended; }
-        if (Date.now() - voiceFailedAt > 600000) say("jarvis", "My voice didn't come through, so I'm showing the words instead. " + (err && err.message ? err.message : ""), {err: true});
+        if (!asleep && Date.now() - voiceFailedAt > 600000) say("jarvis", "My voice didn't come through, so I'm showing the words instead. " + (err && err.message ? err.message : ""), {err: true});
         voiceFailedAt = Date.now();
         if (started) started();
         setTimeout(() => finished(), Math.min(9000, 900 + text.length * 45));
