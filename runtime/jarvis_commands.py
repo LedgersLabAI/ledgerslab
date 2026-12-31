@@ -155,8 +155,6 @@ def describe_agent(agent, now):
 
 def overview(state, project=None):
     now = state["now"]
-    if never_read(state):
-        return UNREAD
     tasks = [t for t in state["tasks"] if project is None or t["project"] == project]
     working = [t for t in tasks if t["phase"]["state"] == "working"]
     attention = [t for t in tasks if t.get("attention") and t["attention"]["level"] != "info"]
@@ -167,6 +165,8 @@ def overview(state, project=None):
     if project and (p is None or p["status"] in ("not authorised", "unavailable")):
         return (f"I can't see {project} at the moment: its source is "
                 f"{p['status'] if p else 'not configured'}, so I won't guess.")
+    if never_read(state):
+        return UNREAD
     lines = []
     if working:
         lines.append("Right now " + "; ".join(
