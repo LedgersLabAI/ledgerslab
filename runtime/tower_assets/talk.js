@@ -64,6 +64,11 @@
     if (new RegExp("\\b(?:what|what's|whats|say|tell|remember|know|recall|got|forgotten|forgot|pronounce) .*?" + mine + "\\b|^(?:and )?" + mine + "$").test(t) || new RegExp("^(?:so )?(?:what is|what's|whats) (?:it )?" + mine).test(t)
       || /\bwho am i\b|\bwho i am\b|\b(?:what|who) (?:do|did|will|would|should|are|can) you (?:\w+ ){0,2}(?:call|calling|think i am)\b.*|\bwhat am i called\b|\bdo you (?:know|remember) me\b/.test(t)) return {do: "who"};
     if (/\b(?:change|update|edit|set|fix) my (?:nick ?|first )?name\b|\bcall me something else\b|\bdon'?t call me\b|\bstop calling me\b|\bwrong name\b|\bnot my name\b/.test(t)) return {do: "ask"};
+    const keep = raw.trim().match(/^(?:(?:please|quadrahelm|ok|okay|and|also|can you|could you)[\s,]+)*(remember|forget)(?: about)?(?: that)?[\s,:]+(.{3,140}?)[.!?\s]*$/i);
+    if (keep && !/^(?:to|when|how|what|who|why|where|it|this|me|my name|your|the last|undo)\b(?! me$)/i.test(keep[2])) {
+      const all = keep[1].toLowerCase() === "forget" && /^(?:everything|all)\b/i.test(keep[2]);
+      return {do: keep[1].toLowerCase(), what: all ? "everything" : keep[2].trim()};
+    }
     if (/\bwhat (?:do|have|did|can) you (?:\w+ )?(?:know|remember|remembered|learned|learnt|learn|stored?|kept|keep|got|saved?) (?:about|on|of) me\b|\bwhat(?:'s| is) in (?:my|your) memory\b|\btell me about (?:me|myself)\b|\b(?:my|your) memory (?:of|about) me\b/.test(t)) return {do: "know"};
     if (asked) { const name = nameIn(raw.replace(/^(?:(?:no|yes|yeah|well|um+|er+|hey|actually|please|just|oh|ok|okay)[\s,.]+)*(?:it's|it is|i'm|i am|use|make it|say|try)?\s*/i, "")); if (name) return {do: "rename", name}; }
     return null;

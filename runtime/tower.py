@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import math
 import os
@@ -562,6 +563,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         assets["/logos/" + _logo.name] = ("image/svg+xml", "logos/" + _logo.name)
         public.add("/logos/" + _logo.name)
 
+    people = None
+    if jarvis is not None:
+        from .personal import People
+        people = People(jarvis.events)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "ControlTower"
 
@@ -910,7 +916,6 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def _caller(self):
             """A stable, non-secret identity for this caller's session, so a
             confirmation can only be used by the session that asked for it."""
-            import hashlib
             raw = self.headers.get("X-Admin-Token") or ""
             for part in (self.headers.get("Cookie") or "").split(";"):
                 name, _, value = part.strip().partition("=")
@@ -923,9 +928,26 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     raw = "t:" + str(person["sid"])
             return hashlib.sha256(raw.encode()).hexdigest()[:32] if raw else None
 
+        def _me(self):
+            """(their memory's key, how they signed in, the address to show them) for whoever is asking."""
+            from .personal import key_of
+            if hosting is None:
+                return "local", "local", None
+            person = None if hosting["session"].valid(self.headers.get("Cookie")) else self._person()
+            key, via = key_of(person)
+            return key, via, person["login"] if person else None
+
+        def _mine(self, found):
+            key, via, login = self._me()
+            return {**found, "via": via, "login": login, "tag": hashlib.sha256(b"tag:" + key.encode()).hexdigest()[:16]}
+
         def _jarvis_get(self, parsed):
             if jarvis is None:
                 return self._json(404, {"error": "Quadrahelm not configured"})
+            if parsed.path == "/api/jarvis/me":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                return self._json(200, self._mine(people.get(self._me()[0])))
             query = parse_qs(parsed.query, max_num_fields=4)
             if parsed.path == "/api/jarvis/state":
                 state = jarvis.state()
@@ -1157,6 +1179,14 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         "/api/jarvis/projects/remove", "/api/jarvis/projects/connect",
                         "/api/jarvis/projects/start-suggested"):
                 return self._missions_post(path, body)
+            if path == "/api/jarvis/me":
+                from .personal import Refused
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                try:
+                    return self._json(200, self._mine(people.change(self._me()[0], body)))
+                except Refused as exc:
+                    return self._json(422, {"error": str(exc)})
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
                 from .providers import choosing_models
@@ -1167,6 +1197,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 sent = body.get("context")
                 if isinstance(sent, dict) and isinstance(sent.get("recent"), list):
                     context["recent"] = sent["recent"][-10:]        # cleaned where it is used (jarvis_brain.turns)
+                if self._operator():
+                    context["about"] = people.get(self._me()[0])["facts"]   # theirs, from their own sign-in
                 with choosing_models(body.get("models"), body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,
                                      can_write=self._operator(),

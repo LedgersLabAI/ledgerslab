@@ -113,8 +113,16 @@ def test_it_asks_or_tells_what_it_keeps():
     assert about("What do you know about me?", "what do you remember about me", "What have you learned about me?") == [{"do": "know"}] * 3
 
 
+def test_it_keeps_and_drops_a_fact_about_you():
+    said = {"Remember that I like short answers": ("remember", "I like short answers"), "please remember I work late.": ("remember", "I work late"),
+            "Can you remember that my dog is called Rex?": ("remember", "my dog is called Rex"), "Forget that I work late": ("forget", "I work late"),
+            "forget about my dog": ("forget", "my dog"), "Forget everything you know about me": ("forget", "everything")}
+    assert about(*said) == [{"do": do, "what": what} for do, what in said.values()]
+
+
 def test_other_questions_are_left_alone():
-    said = ["What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
+    said = ["Forget it", "remember to call the bank", "Do you remember what we decided?", "Forget the last one", "Remember when we met?",
+            "What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
             "Show me my tasks", "Who is working?", "What are you doing?", "Name my top task", "Change my budget", "What do you know about task 34?", "I prefer the dark theme over light",
             "Tell me about the agents", "Who are you working for", "my pull requests", "Call the agents", ""]
     assert about(*said) == [None] * len(said)

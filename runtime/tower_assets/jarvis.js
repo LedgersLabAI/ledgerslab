@@ -77,7 +77,23 @@
   let state = null, stateError = null, control = null, controlError = null, memory = null, missions = null;
   let project = sessionStorage.getItem("jarvis.project") || "";
   const prefs = Object.assign({speakAll: false, dailyBrief: false, intro: true, introMusic: true}, JSON.parse(localStorage.getItem("jarvis.prefs") || "{}"));
-  const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } };
+  const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } keepMine(); };
+  // What is remembered about you is kept with your sign-in (runtime/personal.py), so it follows you to any device and
+  // nobody else sees it. This browser holds a copy of your name, how it sounds and your colour, for a quick start.
+  let me = null, meFault = "", meSent = "";
+  const mineNow = () => ({name: String(prefs.callMe || ""), sound: prefs.sayAs && prefs.sayAs.name === prefs.callMe ? prefs.sayAs.as : "", look: prefs.look || ""});
+  function takeMine(d) { me = d; prefs.callMe = d.name; prefs.sayAs = d.sound ? {name: d.name, as: d.sound} : null; prefs.look = d.look; prefs.meOf = d.tag; meSent = JSON.stringify(mineNow()); savePrefs(); }
+  function keepMine() { if (!me) return; const now = JSON.stringify(mineNow()); if (now === meSent) return; meSent = now; tellMine(JSON.parse(now)).catch(() => { meSent = ""; }); }
+  async function tellMine(asked) {
+    try { const d = await api("/api/jarvis/me", asked); me = {...me, facts: d.facts, known: true}; meFault = ""; return d; }
+    catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { if (["you", "settings"].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
+  }
+  async function loadMine() {
+    let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (err) { meFault = "What I remember about you couldn't be read: " + err.message; if (route().name === "you") mount(); return; }
+    // The first time, what this browser already knew moves in with your sign-in. Somebody else's never does.
+    if (!d.known && !prefs.meOf) { me = d; prefs.meOf = d.tag; savePrefs(); } else takeMine(d);
+    applyLook(); renderChrome(); if (["you", "settings", "dashboard"].includes(route().name) && !document.activeElement.matches("#view input")) mount();
+  }
   // What to call you: the name you chose, on this device, or else the one the host is set up with.
   const myName = () => (typeof prefs.callMe === "string" && prefs.callMe.slice(0, 30)) || (state && state.operator_name) || "";
   // Dark is the design. Light is there for whoever chooses it, in the window only: the globe's scene stays dark.
@@ -347,9 +363,9 @@
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
   const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
-    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide"};
+    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide"};
   const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
-    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works"};
+    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works"};
   const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
   let current = null;
   function mount(focus) {
@@ -631,6 +647,26 @@
       const done = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 12);
       theirs.replaceChildren(...(done.length ? done.map(feedRow) : [h("p", {class: "muted", text: "No events recorded yet."})]));
     }};
+  }};
+
+  // ---- What I remember about you: yours alone, by your sign-in
+  PAGES.you = {title: "What I remember about you", subFor: () => (me && me.via === "password" ? "Shared by everyone with the administrator password" : "Only you can see this"), mount(root) {
+    const row = (title, small, ...end) => h("div", {class: "mrow"}, h("span", {}, h("b", {text: title}), small ? h("small", {text: small}) : null), ...end);
+    const note = h("p", {class: "muted", role: "status"}), add = h("input", {type: "text", id: "fact", maxlength: "140", placeholder: "Likes short answers", "aria-label": "Something to remember about you"});
+    const tell = (asked) => tellMine(asked).then(() => mount(), (err) => { note.textContent = err.status === 422 ? err.message : meFault; });
+    const all = h("button", {type: "button", class: "btn", text: "Forget everything", on: {click: () => { if (all.dataset.sure) tell({forget: "everything"}); else { all.dataset.sure = "1"; all.textContent = "Press again to forget it all"; } }}});
+    if (meFault) root.append(h("div", {class: "notice warn", text: meFault}));
+    if (!me) { root.append(stateBox(meFault ? "I can't show it until that works again." : "Remembering…")); return {}; }
+    const tied = {google: ["Tied to your sign-in email", `${me.login}. It follows you to any device.`], github: ["Tied to your GitHub sign-in", `${me.login}. It follows you to any device.`],
+      password: ["Tied to the administrator password", "Everyone who signs in with that password shares this. Sign in with Google to have your own."]}[me.via] || ["Kept on this computer", "You're running Quadrahelm locally."];
+    root.append(panel(myName() || "You", {note: plural(me.facts.length, "thing")},
+        row(myName() ? `I call you ${myName()}` : "I don't know your name yet", "Say “call me…” to change it.", h("a", {class: "btn", href: link("settings"), text: "Change"})), row(...tied),
+        ...me.facts.map((f) => row(f, "", h("button", {type: "button", class: "btn", text: "Forget", "aria-label": "Forget: " + f, on: {click: () => tell({forget: f})}}))),
+        h("form", {class: "mrow", on: {submit: (e) => { e.preventDefault(); if (add.value.trim()) tell({remember: add.value}); }}}, add, h("button", {type: "submit", class: "btn", text: "Remember it"})),
+        h("p", {class: "muted", text: "Or say “remember that…”. It goes to the model that answers you, so it can use it. Please don't tell me passwords or card numbers."}), note,
+        me.facts.length ? h("div", {class: "btn-row"}, all) : null),
+      panel("Other people", {}, row("Each person who signs in gets a memory of their own", "You can't read theirs, and they can't read yours."), row("What the agents learn about the code is separate", "That is shared.", h("a", {class: "btn", href: link("memory"), text: "Open"}))));
+    return {};
   }};
 
   // ---- Ready to merge: what QA has finished with, from GitHub. Merging itself stays with a person, on GitHub.
@@ -2586,7 +2622,7 @@
       // right; capabilities and the session controls kept below them.
       const sources = h("ul", {class: "src-list"}), caps = h("div"), prefsBox = h("div"), looks = h("div"), session = h("div");
       root.append(h("div", {class: "grid-2 settings-grid"},
-        h("div", {class: "stack"}, panel("Voice", {note: "kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
+        h("div", {class: "stack"}, panel("You and voice", {note: "switches are kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
         h("div", {class: "stack"}, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
@@ -2600,8 +2636,9 @@
       const soundBox = h("input", {type: "text", id: "say-as", maxlength: "30", autocomplete: "off", value: prefs.sayAs && prefs.sayAs.name === myName() ? prefs.sayAs.as : "", placeholder: "Vid-yah", on: {change: (e) => {
         const as = Talk.nameIn(e.target.value); if (e.target.value.trim() && !as) { saved.textContent = "Letters only, please, written the way it sounds."; return; }
         prefs.sayAs = as ? {name: myName(), as} : null; savePrefs(); saved.textContent = as ? "Saved: I'll say it like that." : "Saved: I'll say it as it's spelt."; }}});
-      prefsBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept on this device. I also keep the times you used me in the last week, for the greeting; signing out doesn't clear either."})), nameBox),
+      prefsBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
         h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox),
+        h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
         whoBox,
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
@@ -2843,20 +2880,31 @@
     company(d) { if (!chosenModels()) return "I can't switch models here: that needs the LLM Layer."; prefs.company = d.to === "automatic" || d.to === "auto" ? "" : d.to; },
     name(d) { const name = Talk.nameIn(d.to); if (!name) return "That didn't sound like a name."; prefs.callMe = name; },
     sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
+    remember(d) { const back = fact(d.to, true); return typeof back === "string" ? back : (d.back = back, ""); },
+    forget(d) { const back = fact(d.to, false); return typeof back === "string" ? back : (d.back = back, ""); },
     switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; },
   };
+  // One fact about you, kept or dropped at once and saved to your sign-in; says so if that didn't work. Returns how to take it back.
+  function fact(text, on) {
+    if (!me) return "I can't reach what I remember about you just now.";
+    const want = String(text).trim().replace(/[.!\s]+$/, ""), low = want.toLowerCase(), had = me.facts.find((f) => f.toLowerCase() === low) || (on ? null : me.facts.find((f) => f.toLowerCase().includes(low)));
+    if (!on && !had) return "I don't remember anything like that.";
+    const send = (keep, x) => tellMine(keep ? {remember: x} : {forget: x}).catch((err) => say("jarvis", err.status === 422 ? err.message : "I couldn't save that just now, so it isn't remembered.", {err: true}));
+    send(on, had && !on ? had : want); return () => send(!on, had || want);
+  }
   function shown() { applyTheme(); themeLabel(); applyLook(); renderChrome(); renderModelPick(); if (["dashboard", "settings", "map", "log"].includes(route().name)) mount(); }
   const DID_WHAT = {colour: (d) => "Changed the colour to " + (prefs.look ? d.name || Look.parse(d.to).name : "blue"), theme: () => `Switched to ${prefs.theme} mode`, company: () => (maker() ? maker().name + " answers you now" : "I choose the model again"),
-    name: () => `I call you ${prefs.callMe} now`, sound: () => `I say your name as “${prefs.sayAs.as}”`, switch: (d) => `${{speakAll: "Read every reply aloud", dailyBrief: "Daily brief", intro: "Talking intro", introMusic: "Intro music"}[d.name]}: ${d.on ? "on" : "off"}`};
+    name: () => `I call you ${prefs.callMe} now`, remember: (d) => "Remembered: " + d.to, forget: (d) => "Forgot: " + d.to, sound: () => `I say your name as “${prefs.sayAs.as}”`, switch: (d) => `${{speakAll: "Read every reply aloud", dailyBrief: "Daily brief", intro: "Talking intro", introMusic: "Intro music"}[d.name]}: ${d.on ? "on" : "off"}`};
   // Takes back one change: only what that change touched, so later ones stay.
   function putBack(d) {
+    if (d.back) d.back();
     for (const k of d.keys) if (k in d.was) prefs[k] = d.was[k]; else delete prefs[k];
     did.push({what: "Undid: " + d.what, at: Date.now()}); d.was = null; savePrefs(); shown();
   }
   function change(d) {
     if (d.do === "undo") { const it = did.findLast((x) => x.was); if (!it) return "There's nothing to undo."; putBack(it); return ""; }
     const was = {...prefs}, wrong = CHANGES[d.do](d); if (wrong) return wrong;
-    did.push({what: DID_WHAT[d.do](d), at: Date.now(), was, keys: [...new Set([...Object.keys(was), ...Object.keys(prefs)])].filter((k) => JSON.stringify(was[k]) !== JSON.stringify(prefs[k]))});
+    did.push({what: DID_WHAT[d.do](d), at: Date.now(), was, back: d.back, keys: [...new Set([...Object.keys(was), ...Object.keys(prefs)])].filter((k) => JSON.stringify(was[k]) !== JSON.stringify(prefs[k]))});
     savePrefs(); shown(); return "";
   }
   // What the model is told about your page, so "make it a bit darker" or "the other one" makes sense.
@@ -2983,7 +3031,17 @@
     if (p.do === "rename") { prefs.callMe = p.name; savePrefs(); renderChrome(); if (["dashboard", "settings"].includes(route().name)) mount(); text = `Got it. I'll call you ${p.name} from now on.`; }
     else if (p.do === "sound" && name) { prefs.sayAs = {name, as: p.name}; savePrefs(); text = `Thank you. I'll say it like that from now on, ${name}.`; }
     else if (p.do === "who" && name) text = `You're ${name}.`;
-    else if (p.do === "know") text = `${name ? `I call you ${name}` : "I don't know your name yet"}, and I know when you've used me in the last week, for my greeting. Both stay on this device. I don't keep anything else about you.`;
+    else if (p.do === "remember" || p.do === "forget") {
+      const had = p.do === "forget" && me ? me.facts.find((f) => f.toLowerCase().includes(p.what.toLowerCase())) : null;
+      if (p.do === "forget" && p.what === "everything") { go(link("you")); text = "I can do that. Press Forget everything, so it's really you asking."; }
+      else if (!me) text = "I can't reach what I remember about you just now, so I haven't changed it.";
+      else if (p.do === "forget" && !had) text = "I don't remember anything like that.";
+      else try { const what = had || p.what; await tellMine({[p.do]: what}); text = had ? "Done. I've forgotten that." : "I'll remember that.";
+        did.push({what: (had ? "Forgot: " : "Remembered: ") + what, at: Date.now(), was: {}, keys: [], back: () => tellMine({[had ? "remember" : "forget"]: what}).catch(() => {})}); }
+      catch (err) { text = err.status === 422 ? err.message : "I couldn't save that just now, so I won't remember it. Try again in a minute."; }
+    }
+    else if (p.do === "know") { const f = me ? me.facts : []; go(link("you"));
+      text = `${name ? `I call you ${name}` : "I don't know your name yet"}. ${!me ? "I can't read the rest just now." : f.length ? `You've asked me to remember ${f.length === 1 ? "one thing" : plural(f.length, "thing")}: ${f.slice(0, 3).map((x) => `“${x}”`).join("; ")}${f.length > 3 ? ", and more on the screen" : ""}.` : "I don't remember anything else yet. Say “remember that”, and tell me."}`; }
     else { askedName = Date.now(); text = p.do === "who" ? "You haven't told me yet. What shall I call you?" : "Of course. What shall I call you?"; }
     remember("you", said); remember("it", text);
     const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
@@ -3604,8 +3662,10 @@
   applyLook(); talkState(); mount();
   setInterval(renderChrome, 10000);
   (async () => {
+    const mine = loadMine();
     await refresh();
     await loadEvents();
+    await Promise.race([mine, new Promise((r) => setTimeout(r, 2500))]);   // so the greeting has your name on a new device
     const intro = introDue() && !route().parts[1] && openStage();
     if (intro) { try { sessionStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
     if (current && current.update) current.update();
