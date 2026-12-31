@@ -394,6 +394,25 @@ def test_spend_summary_separates_actual_estimated_and_reserved(tmp_path):
     assert projects == {"caliber": 64, "ledgerslab": 10}
 
 
+def test_the_single_calls_behind_a_figure(tmp_path):
+    c = control(tmp_path, enabled())
+    b = budget(Store(str(tmp_path / "ledger.db")), c)
+    b.settle(b.reserve("openrouter", "vendor-a/model-1", "", 0, "synthetic/lab#1"), 10, 0)
+    b.settle(b.reserve("openrouter", "vendor-a/model-1", "", 0, "issue#7"), None, None)
+    centre = ControlCentre(c, str(tmp_path / "ledger.db"), AdminAuth(DIGEST), REPOS)
+    out = centre.calls()
+    assert (out["status"], out["total"]) == ("connected", 2)
+    assert [(x["project"], x["actual_usd"]) for x in out["calls"]] == [("caliber", 32), ("ledgerslab", 10)]
+    assert [x["estimated"] for x in out["calls"]] == [True, False]   # never passed off as a reported cost
+    assert [x["task"] for x in centre.calls(project="ledgerslab")["calls"]] == ["synthetic/lab#1"]
+    assert centre.calls(model="openrouter/vendor-a/other")["total"] == 0
+    few = centre.calls(limit=1)
+    assert few["total"] == 2 and len(few["calls"]) == 1          # says how many there are, not only how many it shows
+    with pytest.raises(ValueError):
+        centre.calls("forever")
+    assert ControlCentre(c, None, AdminAuth(DIGEST), REPOS).calls() == {"status": "unavailable", "calls": [], "total": None}
+
+
 def test_in_flight_reservations_count_towards_agent_and_function_budgets(tmp_path):
     c = control(tmp_path, enabled(), {"budget": "agent:agt-1", "windows": {"day": 70}},
                 {"budget": "function:improve", "windows": {"day": 40}})

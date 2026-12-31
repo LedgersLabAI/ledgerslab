@@ -551,11 +551,18 @@ def pause_advice(report: dict) -> str:
                 "start afresh, or narrow the issue.")
     if kind == "scout":
         return ("The scout read this task before any spend and found it asks for changes to "
-                "files the agents may not edit. Make that change in a human-reviewed PR or "
+                "files the agents may not edit, or says its own work is protected or held. "
+                "Make that change in a human-reviewed PR or "
                 "reword the issue (editing it restarts the task), or add the `scout:skip` "
                 "label if the scout misread it, then remove `needs-human`. Removing "
                 "`needs-human` alone pauses it again. `scout:skip` skips only this free "
                 "check: the agents still cannot edit protected files.")
+    if kind == "impossible" and "gave up" in str(report.get("error") or ""):
+        return ("Builders from two vendors read the task and gave up, so no further vendor was "
+                "paid to try. It may need a file the agents may not edit, or be unclear. A "
+                "maintainer can reword or narrow the issue (editing it restarts the task), or "
+                "build it in a human-reviewed PR. Removing `needs-human` alone hands it to one "
+                "more vendor, if one is left.")
     if kind == "impossible":
         return ("A test the agents may not edit kept failing for builders from two vendors, "
                 "so the task cannot be finished as written and no further vendor was tried. "
@@ -934,7 +941,8 @@ def cmd_tower(args) -> int:
                       budget_policy=policy, historical_usage=history,
                       refresh_seconds=45 if token else 90)
         jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token))
-        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice)
+        from .bugs import bug_log_from_env
+        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
         pass
     except ValueError as exc:
@@ -1222,7 +1230,7 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
+                         chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1444,6 +1452,12 @@ def sweeps_other_repositories(args, env) -> bool:
                 and (env.get("LEDGERSLAB_QA_REPOS") or "").strip())
 
 
+def own_ends(args, env, ends: float) -> float:
+    """When Ledger's Lab's own part of the pass ends: earlier when other repositories follow."""
+    from .qa import OTHERS_S
+    return ends - OTHERS_S if sweeps_other_repositories(args, env) else ends
+
+
 def cmd_preflight(args) -> int:
     """Free, read-only: every setting the paid paths need, all problems in one go."""
     import os
@@ -1508,6 +1522,17 @@ def cmd_economics(args) -> int:
     return 0
 
 
+def _part(path: Path) -> Path:
+    return path.with_name(path.name + ".part")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """Write a file whole or not at all: a write cut short keeps the last version."""
+    part = _part(path)
+    part.write_text(text)
+    os.replace(part, path)
+
+
 def cmd_bench(args) -> int:
     """The benchmark set (docs/benchmarks.md): run it, compare two runs or verify it."""
     from . import bench
@@ -1524,6 +1549,13 @@ def cmd_bench(args) -> int:
             return 1
         _emit({"ok": True, "version": data["version"]})
         return 0
+    if args.bench_cmd == "judge":
+        try:
+            _emit({"review_models": bench.judge_qa(json.loads(Path(args.report).read_text()))})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            _emit({"error": f"cannot score this report: {exc}"[:200]})
+            return 2
+        return 0
     if args.bench_cmd == "compare":
         try:
             base = json.loads(Path(args.base).read_text())
@@ -1538,7 +1570,9 @@ def cmd_bench(args) -> int:
         tasks = (bench.frozen_tasks("public", only=[t for t in args.tasks.split(",") if t] or None)
                  if args.suite in ("build", "all") else [])
         reviews = (bench.public_reviews(only=[c for c in args.reviews.split(",") if c] or None)
-                   if args.suite in ("review", "all") else [])
+                   if args.suite in ("review", "all", "qa") else [])
+        if not 1 <= args.repeats <= 10 or (args.repeats > 1 and args.suite != "qa"):
+            raise ValueError("--repeats is 1 to 10, and only for --suite qa")
     except (ValueError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1550,6 +1584,22 @@ def cmd_bench(args) -> int:
         _emit({"error": "a benchmark run calls paid models: pass --paid and --max-usd",
                "tasks": [t.id for t in tasks], "reviews": [c.id for c in reviews]})
         return 2
+    if args.suite == "qa" and not args.out:
+        _emit({"error": "--suite qa needs --out: a person judges its findings, and only that file has them"})
+        return 2
+    if args.out:
+        try:                                     # before anything is paid for
+            out = Path(args.out)
+            if out.exists() and not out.is_file():
+                raise OSError("not a regular file")
+            if args.suite == "qa" and out.exists() and out.stat().st_size:
+                raise OSError("the file already holds a report, which may have been judged: name a new one")
+            part = _part(out)                    # never the file itself: it may hold an earlier run
+            part.write_text("")
+            part.unlink()
+        except OSError as exc:
+            _emit({"error": f"cannot write --out: {exc.strerror or exc}"})
+            return 2
     from .budget import Budget, BudgetPolicy
     from .pilot_spend import pilot_providers
     from .providers import ProviderError
@@ -1569,11 +1619,20 @@ def cmd_bench(args) -> int:
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
-    report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
-                             reviews=reviews)
+    if args.suite == "qa":
+        rules = (Path(__file__).resolve().parent.parent / "AGENTS.md").read_text()[:12_000]
+        report = bench.run_qa_suite(reviews, providers, args.repeats, rules, save=lambda so_far:
+                                    _replace_file(Path(args.out), json.dumps(so_far, indent=2, sort_keys=True)))
+    else:
+        report = bench.run_suite(tasks, providers, args.max_steps, env.get("LEDGERSLAB_TEST_IMAGE"),
+                                 reviews=reviews)
     if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=2, sort_keys=True))
-    _emit({"models": report["models"], "review_models": report["review_models"],
+        _replace_file(Path(args.out), json.dumps(report, indent=2, sort_keys=True))
+    if args.suite == "qa":
+        _emit({**{k: report[k] for k in ("planned", "completed", "review_models", "stopped")},
+               "out": args.out})
+        return 0
+    _emit({"models": report.get("models", {}), "review_models": report["review_models"],
            "stopped": report["stopped"], "out": args.out})
     return 0
 
@@ -1805,8 +1864,10 @@ def main(argv=None) -> int:
                                      "two runs (docs/benchmarks.md)")
     bsub = s.add_subparsers(dest="bench_cmd", required=True)
     b = bsub.add_parser("run", help="run the benchmark (paid: --paid --max-usd)")
-    b.add_argument("--suite", choices=("build", "review", "all"), default="all",
-                   help="build tasks, review cases (planted defects and clean changes), or both")
+    b.add_argument("--suite", choices=("build", "review", "all", "qa"), default="all",
+                   help="build tasks, review cases (planted defects and clean changes), or both; "
+                        "qa: the review cases judged by Quadrahelm QA's own reviewer")
+    b.add_argument("--repeats", type=int, default=1, help="--suite qa: times each case is reviewed (1 to 10)")
     b.add_argument("--tasks", default="", help="comma-separated task ids (default: all)")
     b.add_argument("--reviews", default="", help="comma-separated review case ids (default: all)")
     b.add_argument("--models", default="", help="2 to 8 model ids from distinct vendors, comma-separated (default: LEDGERSLAB_PILOT_MODELS)")
@@ -1817,6 +1878,9 @@ def main(argv=None) -> int:
     b.add_argument("--out", default="", help="write the full results here (JSON)")
     bsub.add_parser("verify", help="check every task and review case, held-out ones too, against "
                                    "bench/manifest.json and the commits it names (free; full clone)")
+    b = bsub.add_parser("judge", help="score a --suite qa report after a person has set each "
+                                      "defect_found in it (free)")
+    b.add_argument("report")
     b = bsub.add_parser("compare", help="fail (exit 1) if a candidate run is worse than a base run")
     b.add_argument("base")
     b.add_argument("candidate")

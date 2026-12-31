@@ -55,7 +55,10 @@ See [Writing agent tasks](writing-agent-tasks.md) for how to write one the agent
    runs and nothing is requeued. Every skipped issue and its reason is listed
    in the run summary.
 
-A failed stage is retried, up to three attempts, with the same model.
+A failed stage is retried, up to three attempts, with the same model. Two cases
+move to another vendor sooner: a builder that gives up, and a model that stops
+sending usable replies (see "Builder failover" and "A model that sends nothing
+usable" below).
 
 ## When a provider fails
 
@@ -166,16 +169,17 @@ Actions → Variables), holds JSON:
 | `on` | The switch | `false` |
 | `trusted_ids` | GitHub user ids whose issues may be worked on | `LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS` |
 | `weekly_usd` | Outer weekly safety ceiling; set once (spending is per task, see below) | `weekly_usd` in `LEDGERSLAB_PILOT_BUDGET` |
-| `agents_weekly_usd` | The fixed part of `weekly_usd` the OpenRouter key may use; a key with a higher limit is refused. Only needed for QA on the AJ LLM Layer, which gets the rest ([Quadrahelm QA](quadrahelm-qa.md)) | No split; Layer QA stays off |
+| `agents_weekly_usd` | The fixed part of `weekly_usd` the OpenRouter key may use. If the key's own limit is higher, preflight warns and the runtime still stops the agents at this figure. Only needed for QA on the AJ LLM Layer, which gets the rest ([Quadrahelm QA](quadrahelm-qa.md)) | No split; Layer QA stays off |
 | `missions_weekly_usd` | The part of `weekly_usd` that builds on private repositories may spend on the AJ LLM Layer, all of them together. Needs `agents_weekly_usd`; Layer QA gets what is left after both | Builds on private repositories stay off |
 | `parallel` | Live task slots, 1–100 or `"auto"` | `"auto"` |
 | `models` | Three OpenRouter model ids from different vendors | `LEDGERSLAB_PILOT_MODELS` |
 | `key_label` | Label that identifies the OpenRouter key | `LEDGERSLAB_PILOT_KEY_LABEL` |
 
 There is no budget figure in code. Paid calls are refused when no weekly budget
-is configured. The OpenRouter key's own limit must not be above `weekly_usd`
-and stays the hard ceiling across every run, so changing the figure here can
-make spending stricter but can never raise what the provider will charge.
+is configured. The runtime takes the key's weekly usage, as OpenRouter reports
+it, off the figure here before every call, and the key's own limit stays the hard
+ceiling across every run. Keep that limit at or below the figure: if it is higher,
+preflight shows a warning and work goes on (AJ, 30 December 2026).
 Unknown keys or malformed values stop all work rather than being ignored.
 
 ## Competing implementations
@@ -330,14 +334,17 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
-  still be unspent and spendable this week. Before any signed build, the new
-  builder starts from the same empty head. After one (a revision round), it
-  starts afresh from `staging`, as a recruit does, so the stuck builder never
-  reviews its own commits. Either way it is told the signed reasons the earlier
-  builders failed, and no vendor whose signed build is in the head may review
-  it.
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
+  pauses for a person as `impossible` instead of paying a third. A give-up
+  before the last signed build no longer counts: the task was buildable. Before a
+  failover, 30% of the task budget must still be unspent and spendable this
+  week. Before any signed build, the new builder starts from the same empty
+  head. After one (a revision round), it starts afresh from `staging`, as a
+  recruit does, so the stuck builder never reviews its own commits. Either way
+  it is told the signed reasons the earlier builders failed, and no vendor
+  whose signed build is in the head may review it.
 - **Retired PRs.** When a recruited builder starts afresh, the branch is reset
   to `staging` and GitHub closes the old PR. That PR is retired, not a
   maintainer's decision: it no longer blocks the task, and the recruit opens a
