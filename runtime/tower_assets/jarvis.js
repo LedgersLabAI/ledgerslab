@@ -766,6 +766,9 @@
     event: {list: "replay", find: (id) => events.find((e) => String(e.id) === id), title: (e) => describeEvent(e), facts: (e) => [["When", stamp(e.ts)], ["Project", e.project || "not recorded"], ["Agent", e.agent ? agentName(peerOf(e.agent)) : "none"], ["Stage", e.function || "none"], ["Tests", e.tests_passed === true ? "passed" : e.tests_passed === false ? "failed" : "not reported"]], rows: (e) => [taskRow(e.project, e.task), e.pr ? drillRow(recordHref("pr", `pr:${e.project}#${e.pr}`), `Pull request #${e.pr}`, "The change it is about") : null], url: (e) => e.url},
     pr: {list: "prs", find: (id) => state.prs.find((p) => p.id === id), title: (p) => `#${p.number} ${p.title}`, facts: (p) => [["State", p.state + (p.draft ? ", draft" : "")], ["Project", p.project], ["Branch", p.branch || "unknown"], ["Merged", p.merged ? stamp(isoTs(p.merged)) : "not merged"], ["Version", p.head || "unknown"]], rows: (p) => { const t = state.tasks.find((x) => x.project === p.project && x.prs.some((y) => y.number === p.number)), q = qaRow(p.project + "#" + p.number); return [t ? taskRow(t.project, t.number) : null, q ? drillRow(recordHref("qa", p.project + "#" + p.number), "QA review", (QA_STATE[q.state] || QA_STATE.unknown)[0]) : null, ...eventsFor((e) => e.pr === p.number && (!e.project || e.project === p.project))]; }, url: (p) => p.url},
     qa: {list: "qa", find: (id) => qaRow(id), title: (p) => `QA review of #${p.number}`, facts: (p) => [["Change", p.title], ["Result", (QA_STATE[p.state] || QA_STATE.unknown)[0]], ["Problems", p.findings ? `${p.findings.blocking} blocking, ${p.findings.other} other` : "not recorded"], ["Reviewed by", p.vendor ? vendorName(vendorOf({vendor: p.vendor}) || p.vendor) : "nobody yet"], ["Model", p.model || "not recorded"], ["Rounds", p.rounds], ["Cost", p.cost_usd == null ? "unknown" : "$" + p.cost_usd.toFixed(2)], ["When", p.reviewed_at ? stamp(p.reviewed_at) : "not yet"]], rows: (p) => [state.prs.some((x) => x.id === `pr:${p.project}#${p.number}`) ? drillRow(recordHref("pr", `pr:${p.project}#${p.number}`), `#${p.number} ${p.title}`, "The change it reviewed") : null], note: "The findings themselves stay on GitHub, because a repository can be private.", url: (p) => p.url},
+    qarun: {list: "qa", need: qaReadRun, find: (id) => qaRunOf(id), title: (x) => `QA run ${x.run_id}`, facts: qaRunFacts, live: (x) => qaPulse(x, nowS(), qaRead()).key + since(x.received, nowS()) + qaStepsOf(x.run_id).length + qaWhole.has(x.run_id),
+      more: (x) => (x.lanes.length ? panel("Pull requests in this run", {}, ...qaLanes(x, 1000)) : null), rows: (x) => qaStepsOf(x.run_id).map(qaEventRow), behind: "What it did, newest first", warn: (x) => qaPulse(x, nowS(), qaRead()).note,
+      note: "Only what the run said about its own progress. Its signed results are on GitHub.", partial: (x) => (!qaWhole.has(x.run_id) ? "Only its latest steps could be read." : qaWhole.get(x.run_id).truncated ? "Only its latest 1,000 steps are shown." : null)},
     run: {list: "runs", find: (id) => state.runs.find((x) => String(x.id) === id), title: (x) => x.name, facts: (x) => [["Result", (x.conclusion || x.status || "unknown").replace(/_/g, " ")], ["Workflow", x.workflow], ["Project", x.project], ["Started by", x.event || "not recorded"], ["Started", x.started ? stamp(x.started) : "unknown"], ["Finished", x.completed ? stamp(x.completed) : "not yet"]], rows: (x) => [x.issue ? taskRow(x.project, x.issue) : null], url: (x) => x.url},
     journal: {list: "journal", find: (id) => journal().find((x) => journalKey(x) === id), title: (x) => `${agentName(x.peer)} ${x.action} ${x.function}`, facts: (x) => [["When", stamp(x.ts)], ["Attempt", x.attempt || 1], ["Tests", x.tests_passed === true ? "passed" : x.tests_passed === false ? "failed" : "not reported"], ["Signature", x.verified ? "verified" : "not checked here"], ["Why", x.reason || "not recorded"]], rows: (x) => [taskRow(x.project, x.number), drillRow(agentHref(x.peer), agentName(x.peer), "The agent that did it")], text: (x) => x.findings, url: (x) => { const t = state.tasks.find((y) => y.project === x.project && y.number === x.number); return t && t.url; }},
     lesson: {list: "memory", need: () => (memory && memory.lessons ? null : api("/api/jarvis/memory").then((d) => { memory = d; })), find: (id) => memory && (memory.lessons || [])[Number(id)], title: () => "Lesson", facts: (l) => [["Lesson", l.text], ["Status", l.status === "validated" ? "confirmed" : "waiting for a trusted person to confirm it"], ["Confidence", Math.round((l.confidence || 0) * 100) + "%"], ["Files", l.applies_to.join(", ") || "any"]], rows: (l) => [taskRow("Ledger’s Lab", l.evidence.issue), l.evidence.pr ? drillRow(recordHref("pr", `pr:Ledger’s Lab#${l.evidence.pr}`), `Pull request #${l.evidence.pr}`, "The change that taught it") : null], url: (l) => memory.repository && l.evidence.pr ? `https://github.com/${memory.repository}/pull/${l.evidence.pr}` : null},
@@ -780,10 +783,10 @@
       function draw() {
         if (gone || !needState(body)) return;
         const x = k && k.find(id); if (!x) { drawn = ""; body.replaceChildren(stateBox(tried ? "This record is older than what I keep to hand, or it has gone. The list it came from has a link to GitHub." : "Reading the record…")); return; }
-        const raw = JSON.stringify(x, null, 2); if (raw === drawn) return; drawn = raw;
+        const raw = JSON.stringify(x, null, 2), seen = raw + tried + (k.live ? k.live(x) : ""), warn = k.warn && k.warn(x); if (seen === drawn) return; drawn = seen;
         $("page-title").textContent = k.title(x); crumbs(r, PAGES.record);
         const rows = k.rows(x).filter(Boolean), words = k.text && k.text(x), url = k.url && k.url(x);
-        body.replaceChildren(...[h("section", {class: "glass panel"}, dl(k.facts(x))), rows.length ? panel("Behind it", {}, h("div", {class: "drows"}, rows)) : null, words ? panel("What the reviewer wrote", {note: "untrusted text"}, h("pre", {class: "findings", text: words})) : null,
+        body.replaceChildren(...[h("section", {class: "glass panel stack"}, warn ? h("div", {class: "notice", text: warn}) : null, dl(k.facts(x))), k.more && k.more(x), tried && k.partial && k.partial(x) ? h("div", {class: "notice", text: k.partial(x)}) : null, rows.length ? panel(k.behind || "Behind it", {}, h("div", {class: "drows"}, rows)) : null, words ? panel("What the reviewer wrote", {note: "untrusted text"}, h("pre", {class: "findings", text: words})) : null,
           k.bare ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Read its code on GitHub ↗"}) : panel("Original record", {note: "the last level"}, h("pre", {class: "raw", text: raw}), k.note ? h("p", {class: "muted", text: k.note}) : null, url && /^https:\/\/github\.com\//.test(url) ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Open the original on GitHub ↗"}) : null)].filter(Boolean));
       }
       if (!tried) Promise.resolve(k.need(id)).catch(() => {}).then(() => { tried = true; draw(); });
@@ -1294,6 +1297,130 @@
     },
   };
 
+  // ---- QA runs (runtime/qa_progress.py): what each QA process last said about itself. A run
+  // reports at least every 15 seconds, so four missed reports make it stale. A process that
+  // finished has not passed anything: results are in the table of pull requests, from GitHub.
+  const QA_BEAT_STALE = 60, QA_READ_OLD = 45, QA_LONG_SILENT = 3600;
+  // How work on one pull request ended (LANE_OUTCOMES), and how the process did (RUN_OUTCOMES). Unknown codes say so.
+  const QA_LANE_ENDS = {passed: ["Review passed", "good"], pass_needs_signoff: ["Passed, sign-off to come", "warn"], changes: ["Changes needed", "bad"], already_passed: ["Passed earlier", "good"],
+    already_changes: ["Changes asked earlier", "warn"], already_reviewed: ["Reviewed earlier", ""], person: ["You decide", "warn"], fix_pushed: ["Fix pushed, not reviewed yet", ""], fix_failed: ["Fix didn’t work", "warn"],
+    ci: ["Waiting for tests", ""], budget: ["Waiting for budget", "warn"], pass_limit: ["Left for a later run: this run’s limit", ""], time: ["Left for a later run: out of time", ""], no_reviewer: ["No reviewer reachable", "warn"],
+    moved: ["New version, reviewed next", ""], controls: ["Held by the controls", "warn"], stopped: ["Stopped", "warn"], too_large: ["Too large for QA", "warn"], closed: ["Closed or moved", ""], skipped: ["Not for QA", ""],
+    deferred: ["Left for a later run", ""], not_finished: ["Didn’t finish", "warn"], error: ["QA had an error", "bad"], part_done: ["Part done, no result yet", ""], other: ["Ended, see the QA log", "warn"]};
+  const QA_RUN_ENDS = {worked: "It worked on pull requests. Their results are below, from GitHub.", nothing_reviewed: "It reviewed nothing: every pull request was waiting or left for later.", nothing_open: "There was no open pull request to review.",
+    off: "QA is switched off, so it reviewed nothing.", stopped: "A stop switch ended it.", error: "It ended with an error. The QA log says which.", crashed: "It was cut off by a fault or by being cancelled."};
+  const QA_ENDED = ["Ended, reason unknown", "warn"], qaEnd = (code) => (Object.hasOwn(QA_LANE_ENDS, code) ? QA_LANE_ENDS[code] : QA_ENDED);
+  function since(ts, now) {
+    if (typeof ts !== "number" || !(ts > 0)) return "unknown";
+    const s = Math.max(0, Math.floor(now - ts));
+    return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
+  }
+  // ``read`` is how many seconds ago this page last heard from the server: an old page can't call a run fresh or stale.
+  function qaPulse(x, now, read) {
+    const why = (Object.hasOwn(QA_RUN_ENDS, x.outcome) ? QA_RUN_ENDS[x.outcome] : "It didn’t say what it did.");
+    if (x.status === "completed") return {key: "finished", label: "Process finished", tone: "", beat: "none expected, the process has ended", note: why + " This is not a QA pass."};
+    if (x.status === "failed") return {key: "failed", label: "Process failed", tone: "bad", beat: "none expected, the process has ended", note: why + " That is not a verdict on any pull request."};
+    if (x.status !== "running") return {key: "unknown", label: "Status unknown", tone: "warn", beat: "unknown", note: "The run sent a status this page doesn’t know."};
+    if (!(read <= QA_READ_OLD)) return {key: "unread", label: "Can’t tell", tone: "warn", beat: "unknown, this page has lost touch with Quadrahelm", note: "This is the last thing it said before this page lost touch."};
+    if (!(now - x.received <= QA_BEAT_STALE)) return {key: "stale", label: "Stale", tone: "warn", beat: "stale, a report is due every 15 s", note: "It stopped reporting without saying it had finished. It may have been stopped, or its reports may not be arriving. What follows is the last thing it said."};
+    return {key: "fresh", label: "Running", tone: "live", beat: "fresh", note: null};
+  }
+  // Three different limits, and 0 always means it wasn't given: silence during a call, one whole call, and the whole run.
+  const qaSpan = (s) => (typeof s !== "number" || !(s > 0) ? "unknown" : s < 120 || s % 60 ? `${Number(s.toFixed(1))} seconds` : `${s / 60} minutes`);
+  const qaRead = () => (stateError ? Infinity : Date.now() / 1000 - state._received);
+  const qaTime = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+  const qaPart = (part) => (!part ? "" : part === "fit" ? "across all parts" : "part " + part);
+  const qaName = (x) => [x.repo ? x.repo + (x.pr ? " #" + x.pr : "") : null, qaPart(x.part)].filter(Boolean).join(", ");
+  const QA_REPO = /^[\w.-]+\/[\w.-]+$/;
+  const qaLink = (x) => (x.pr && QA_REPO.test(x.repo) ? ext(qaName(x), `https://github.com/${x.repo}/pull/${x.pr}`) : qaName(x) || "unknown");
+  function qaRunFacts(x) {
+    const now = nowS(), p = qaPulse(x, now, qaRead()), over = p.key === "finished" || p.key === "failed", busy = x.lanes.filter((l) => l.status === "running").length;
+    return [["Run ID", h("span", {class: "mono", text: x.run_id})], ["Status", p.label], [over ? "Last stage" : "Stage", `${x.stage || "unknown"}, started ${since(x.stage_started, now)}`],
+      ["Last heartbeat", `${since(x.received, now)} at ${stamp(x.received)} (${p.beat})`], over ? null : ["Waiting reason", x.reason || (busy ? "see each pull request below" : "none given")],
+      ["Whole-run timeout", x.run_timeout > 0 ? `${qaSpan(x.run_timeout)} for all of its work` : "unknown"], ["Run started", `${stamp(x.started)}, ${since(x.started, now)}`],
+      x.dropped ? ["Steps lost", `${x.dropped}, so its activity has gaps`] : null,
+      ["GitHub job", QA_REPO.test(x.job_repo || "") && /^\d+$/.test(x.job_id || "") ? ext("Open its log", `https://github.com/${x.job_repo}/actions/runs/${x.job_id}`) : "not started by GitHub Actions"]].filter(Boolean);
+  }
+  // One pull request, or one part of it, inside a run.
+  function qaLane(l) {
+    if (l.status !== "running") { const [label, tone] = qaEnd(l.outcome); return h("div", {class: "qa-lane over"}, h("span", {}, qaLink(l)), badge(label, tone)); }
+    return h("div", {class: "qa-lane"}, dl([["Working on", qaLink(l)], ["Stage", `${l.stage || "unknown"}, started ${since(l.stage_started, nowS())}`], ["Waiting reason", l.reason || "none given"],
+      ["Model request timeout", l.request_timeout > 0 ? `${qaSpan(l.request_timeout)} for each request, retries included` : "unknown"], ["Longest silence", l.wait_timeout > 0 ? `${qaSpan(l.wait_timeout)} without data ends an attempt` : "unknown"]]));
+  }
+  function qaLanes(x, most) {
+    const list = [...x.lanes].sort((a, b) => (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1) || a.repo.localeCompare(b.repo) || a.pr - b.pr || a.part.localeCompare(b.part));
+    const shown = list.filter((l, i) => l.status === "running" || i < most);
+    return [...shown.map(qaLane), list.length > shown.length ? h("p", {class: "muted", text: `${list.length - shown.length} more on this run’s own page.`}) : null];
+  }
+  function qaEventRow(e) {
+    const lane = !!e.repo, over = e.status !== "running", [label, tone] = over && lane ? qaEnd(e.outcome) : ["", ""];
+    const tag = !over ? null : lane ? label : e.status === "failed" ? "Process failed" : "Process finished";
+    return h("a", {class: "feed-row qa-event", href: recordHref("qarun", e.run_id), title: new Date(e.at * 1000).toLocaleString("en-GB")},
+      h("time", {class: "t", datetime: new Date(e.at * 1000).toISOString(), text: nowS() - e.at < 72000 ? qaTime(e.at) : stamp(e.at)}),
+      h("span", {class: "what"}, h("b", {text: [qaName(e) || "The run", over ? "ended" : e.stage.toLowerCase()].join(": ")}), e.reason ? h("small", {text: e.reason}) : null, h("small", {class: "mono", text: e.run_id})),
+      tag ? badge(tag, lane ? tone : e.status === "failed" ? "bad" : "") : null);
+  }
+  // Why there is nothing to show, when that isn't simply because nothing happened.
+  function qaMissing(v, what) {
+    if (!v || typeof v !== "object" || !v.status) return [`This Quadrahelm server doesn’t send ${what}, so whether QA is running is unknown.`, "err"];
+    if (v.status === "sign_in") return [`Sign in as the administrator to see ${what}.`, ""];
+    if (v.status !== "ok") return [`Quadrahelm couldn’t read its record of ${what}, so whether QA is running is unknown.`, "err"];
+    return (v.runs || v.steps || []).length || v.receiving ? null : [`This Quadrahelm server isn’t set up to receive ${what}, so whether QA is running is unknown.`, "err"];
+  }
+  // A run read whole for its own page, joined with whatever has happened since.
+  const qaWhole = new Map();
+  const qaRunOf = (id) => { const kept = qaWhole.get(id), now = ((state.qa_progress || {}).runs || []).find((x) => x.run_id === id); return now || (kept && kept.run) || null; };
+  function qaStepsOf(id) {
+    const all = new Map(); for (const e of [...((qaWhole.get(id) || {}).steps || []), ...((state.qa_events || {}).steps || []).filter((x) => x.run_id === id)]) all.set(e.n, e);
+    return [...all.values()].sort((a, b) => b.n - a.n);
+  }
+  async function qaReadRun(id) { const d = await api("/api/jarvis/qa/run?id=" + encodeURIComponent(id), undefined, {soft: true}); if (d.status === "ok" && d.run) qaWhole.set(id, d); }
+  // Puts the new rows in only when something changed, and gives the keyboard its place back.
+  function redraw(box, nodes) {
+    const next = h("div", {}, nodes); if (box.dataset.drawn === next.innerHTML) return;
+    const held = box.contains(document.activeElement) ? document.activeElement : null, all = "a, button", at = held ? [...box.querySelectorAll(all)].indexOf(held) : -1, href = held && held.getAttribute("href");
+    box.dataset.drawn = next.innerHTML; box.replaceChildren(...next.childNodes);
+    if (held) { const now = [...box.querySelectorAll(all)], to = (href && now.find((n) => n.getAttribute("href") === href)) || now[at]; if (to) to.focus({preventScroll: true}); }
+  }
+  // The two live panels of the QA screen. Nothing sent, nothing there and a lost connection each say so.
+  function qaLive() {
+    const runs = h("div"), feed = h("div"); let allRuns = false, allEvents = false;
+    const mine = (x) => { if (!project || !x.repo) return true; const p = state.projects.find((v) => v.name === project); return !p || !p.repository || p.repository.toLowerCase() === x.repo.toLowerCase(); };
+    const more = (text, fn) => h("button", {class: "btn", type: "button", text, on: {click: fn}});
+    const elsewhere = (n, one) => n ? h("p", {class: "muted", text: `${plural(n, one)} on other projects ${n === 1 ? "is" : "are"} not shown.`}) : null;
+    function draw() {
+      if (!state) {
+        const text = stateError ? "QA progress is unavailable: Quadrahelm can’t reach its server. " + stateError.message : "Loading QA progress…";
+        for (const box of [runs, feed]) redraw(box, [stateBox(text, stateError ? "err" : "")]);
+        return;
+      }
+      const now = nowS(), read = qaRead(), lost = read > QA_READ_OLD ? h("div", {class: "notice warn", text: `Connection lost. This is what was known ${since(state._received, Date.now() / 1000)}.`}) : null;
+      const noRuns = qaMissing(state.qa_progress, "QA progress"), noSteps = qaMissing(state.qa_events, "QA activity");
+      if (noRuns) redraw(runs, [stateBox(...noRuns)]);
+      else {
+        const all = state.qa_progress.runs, list = all.filter((x) => !x.lanes.length || x.lanes.some(mine)).map((x) => ({...x, lanes: x.lanes.filter(mine)})), rank = {fresh: 0, unread: 0, stale: 1, unknown: 1};
+        const key = (x) => (now - x.received > QA_LONG_SILENT ? 2 : rank[qaPulse(x, now, read).key] ?? 2);      // a run that was cut off never says so: after an hour it is history
+        const open = list.filter((x) => key(x) < 2).sort((a, b) => key(a) - key(b) || b.received - a.received), over = list.filter((x) => key(x) === 2), shown = allRuns ? over : over.slice(0, 5);
+        redraw(runs, [lost, ...open.map((x) => { const p = qaPulse(x, now, read); return h("article", {class: "qa-run", "aria-label": "QA run " + x.run_id},
+            h("header", {}, h("a", {class: "mono", href: recordHref("qarun", x.run_id), text: x.run_id}), badge(p.label, p.tone)), p.note ? h("p", {class: "muted", text: p.note}) : null, dl(qaRunFacts(x).filter(([k]) => k !== "Run ID" && k !== "Status")), ...qaLanes(x, 6)); }),
+          !all.length ? stateBox("No QA run has reported here in the last 30 days. If QA did run, its reports haven’t arrived.") : !list.length ? stateBox("No QA run on this project has reported here in the last 30 days.") : !open.length ? h("p", {class: "muted", text: "No QA run is reporting now."}) : null,
+          over.length ? h("h3", {text: "Earlier runs"}) : null, over.length ? h("p", {class: "muted", text: "“Process finished” only means the QA job ended. It is not a QA pass."}) : null,
+          h("div", {class: "drows"}, shown.map((x) => { const p = qaPulse(x, now, read), n = new Set(x.lanes.map((l) => l.repo + "#" + l.pr)).size; return drillRow(recordHref("qarun", x.run_id), x.run_id, [p.note, n ? plural(n, "pull request") + " looked at." : null, `Last heartbeat ${since(x.received, now)}.`].filter(Boolean).join(" "), badge(p.label, p.tone)); })),
+          over.length > shown.length ? more(`Show all ${over.length} earlier runs`, () => { allRuns = true; draw(); }) : null, elsewhere(all.length - list.length, "run")]);
+      }
+      if (noSteps) redraw(feed, [stateBox(...noSteps)]);
+      else {
+        const all = state.qa_events.steps, list = all.filter(mine), shown = allEvents ? list : list.slice(0, 20);
+        redraw(feed, [lost && lost.cloneNode(true), list.length ? null : stateBox(all.length ? "No QA activity on this project is in the latest steps." : "No QA activity has reached Quadrahelm in the last 30 days. If QA did run, its reports haven’t arrived."), ...shown.map(qaEventRow),
+          list.length > shown.length ? more(`Show ${list.length - shown.length} earlier steps`, () => { allEvents = true; draw(); }) : null,
+          state.qa_events.truncated ? h("p", {class: "muted", text: `These are the latest ${all.length} steps. Open a run to see all of its own.`}) : null, elsewhere(all.length - list.length, "step")]);
+      }
+    }
+    // Asked for more often while this screen is open; ages move on between answers.
+    const ask = setInterval(() => { if (!document.hidden) refresh(); }, 10000), tick = setInterval(draw, 5000);
+    return {runs, feed, draw, stop() { clearInterval(ask); clearInterval(tick); }};
+  }
+
   // ---- QA reviews (runtime/qa_board.py): read from GitHub on opening, never stored
   const QA_STATE = {passed: ["Passed", "good"], changes: ["Changes needed", "bad"], advisory: ["Passed, you confirm", "warn"],
     person: ["You decide", "warn"], reviewing: ["Reviewing now", "live"], unfinished: ["Didn’t finish", "warn"],
@@ -1311,7 +1438,9 @@
       let q = (r.q.get("q") || "").toLowerCase(), data = null, gone = false;
       const head = h("div", {class: "toolbar"}), say = h("p", {class: "muted", role: "status"}), count = h("div", {class: "count-line"}), tbody = h("tbody");
       const again = h("button", {type: "button", class: "btn", text: "Refresh", on: {click: () => load()}});
-      root.append(h("p", {class: "lede", text: "Read from QA’s comments on GitHub. This page starts no review. Code and findings stay on GitHub: open a pull request to read them."}), head,
+      const live = qaLive();
+      root.append(panel("QA runs", {note: "what the QA process reports", cls: "qa-runs"}, live.runs), panel("QA activity", {note: "live, newest first", cls: "qa-feed"}, live.feed), h("h2", {class: "qa-results", text: "Results by pull request"}),
+        h("p", {class: "lede", text: "Read from QA’s comments on GitHub. This page starts no review. Code and findings stay on GitHub: open a pull request to read them."}), head,
         h("div", {class: "toolbar"}, searchBox("Search by number or title…", q, (v) => { q = v; draw(); }), again), say, count,
         h("div", {class: "glass table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Pull request", "QA result", "Open findings", "Reviewed by", "QA cost", "Reviewed"].map((x) => h("th", {text: x})))), tbody)));
       function findings(p) {
@@ -1353,7 +1482,7 @@
         finally { again.disabled = false; }
       }
       load();
-      return {update: () => {}, leave: () => { gone = true; }};
+      return {update: live.draw, leave: () => { gone = true; live.stop(); }};
     },
   };
 

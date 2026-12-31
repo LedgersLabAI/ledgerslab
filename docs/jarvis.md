@@ -311,6 +311,14 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   can be private. It needs no GitHub App connection: *Connect GitHub* is for agents
   that build, not for QA. Administrators only: as elsewhere in Quadrahelm, each one sees
   every project this host reads, and nobody else sees the page.
+  Above that table, **QA runs** (`runtime/qa_progress.py`) shows what each QA process last
+  reported: its stage, last heartbeat and limits, and each pull request it is working on, side by
+  side. A run reports at least every 15 seconds, so after 60 seconds of silence it is shown as
+  stale, and after an hour it moves to the earlier runs. “Process finished” means only that the job
+  ended, with what it did; it is never shown as a QA pass. **QA activity** lists the latest steps,
+  newest first, and a run's own page lists all of its steps. An older server, one that isn't set up to
+  receive reports, a record that can't be read, a lost connection and no reports each have
+  their own message. See [the QA guide](quadrahelm-qa.md#what-a-run-reports-while-it-works).
 - The emergency stop also stops every planned or active mission.
 - Repository names and plans are shown only to the signed-in administrator;
   the shared event stream records counts only.
