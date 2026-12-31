@@ -1704,6 +1704,8 @@ def step(ctx: Context, pr: dict) -> dict:
     ctx.providers = failing_last(ranked(ctx.providers, ctx.ranking), ctx.missed)
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
+    # One the budget or the account's credit cut short was no round of fixing; its money still counts.
+    rounds = sum(f.get("reason") != "budget" for f in fixes)
     here = [r for r in history if r.get("head") == head]
     # Any round's attempt counts, whatever came of it: neither a changed last day nor a
     # review nobody could read may send the code out again. The attempt is signed before
@@ -1742,12 +1744,12 @@ def step(ctx: Context, pr: dict) -> dict:
         ok = [f for f in tried if f.get("ok")]
         if ok and ctx.clock() - (ok[-1].get("at") or 0) < REFIX_AFTER_S:
             return {"pr": n, "status": "fix pushed; waiting for the new head"}
-        if len(fixes) >= ctx.max_rounds:
-            return _stop(ctx, n, head, "a person decides", f"{len(fixes)} rounds of fixes did not reach "
+        if rounds >= ctx.max_rounds:
+            return _stop(ctx, n, head, "a person decides", f"{rounds} rounds of fixes did not reach "
                          "`qa:pass`. The checklist above stands.", "rounds")
         # A fix cut short by a stop switch says nothing against its vendor.
         failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
-        return _fix(ctx, pr, last, len(fixes), failed, history)
+        return _fix(ctx, pr, last, rounds, failed, history)
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
     if ci in ("pending", "missing"):
         return {"pr": n, "status": f"waiting for CI ({ci})"}

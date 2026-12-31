@@ -53,8 +53,9 @@ def test_a_fix_refused_for_credit_keeps_its_vendor_and_starts_no_other():
     assert "HTTP 402" in gh.all_bodies()[-1] and "not sent" not in gh.all_bodies()[-1]
     assert qa.run(c, only=7)[0]["status"] == "waiting for the budget"
     c.clock, c.made["fixer_vendor"] = (lambda: 1000.0 + qa.BUDGET_WAIT_S), None
+    c.max_rounds = 1                              # the refused one was no round of fixing
     qa.run(c, only=7)
-    assert c.made["fixer_vendor"] == first
+    assert c.made["fixer_vendor"] == first and last(gh)["round"] == 1
 
 
 def test_a_sign_off_refused_for_credit_waits_too():
