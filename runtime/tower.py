@@ -535,6 +535,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
+        "/look.js": ("text/javascript; charset=utf-8", "look.js"),
         "/talk.js": ("text/javascript; charset=utf-8", "talk.js"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
@@ -1148,11 +1149,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
                            if k in ("selected", "last_subject", "project", "view",
-                                    "activity_window", "activity_project", "spoken") and v}
+                                    "activity_window", "activity_project", "spoken", "called", "look") and v}
                 sent = body.get("context")
                 if isinstance(sent, dict) and isinstance(sent.get("recent"), list):
                     context["recent"] = sent["recent"][-10:]        # cleaned where it is used (jarvis_brain.turns)
-                with choosing_models(body.get("models")):
+                with choosing_models(body.get("models"), body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,
                                      can_write=self._operator(),
                                      name=os.environ.get("JARVIS_OPERATOR_NAME") or None,

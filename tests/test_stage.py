@@ -30,20 +30,57 @@ def brief(**changes):
     return node(f"console.log(JSON.stringify(S.brief({json.dumps({**FACTS, **changes})})))")
 
 
-def test_the_briefing_reads_the_figures_in_the_agreed_order():
-    said = brief()
-    assert [s["text"] for s in said] == [
-        "Nothing is urgent, and nothing is waiting on you.",
-        "1 of your 4 agents is working. DeepSeek leads the board, with 4 passed.",
-        "20 tasks are open, and 3 are blocked.",
+def texts(**changes):
+    return [x["text"] for x in brief(**changes)]
+
+
+def test_an_ordinary_day_goes_urgent_done_running_planned_then_spending():
+    said = brief(needs=3, urgent=["Wallet screening"], qa={"open": 3, "passed": 2, "changes": 0}, blocked=0, running=["Faster sign-in"], news=[{"show": ["news"], "text": "A new model is out."}])
+    assert [x["text"] for x in said] == [
+        "First, what's waiting on you: 3 things need you. The first is Wallet screening.",
         "8 pull requests were merged in the last seven days.",
+        "Running now: Faster sign-in.",
+        "QA has passed 2 of 3 open pull requests.",
         "Next up is Wallet screening.",
-        "QA has passed 2 of 3 open pull requests, and asked for changes on 1.",
         "AI spending this week is $42 of $100.",
-        "What shall we build today?"]
-    assert [s["show"] for s in said] == [["needs"], ["agent:a"], ["next"], ["activity"], ["next"], ["qa"], ["spend"], []]
-    assert brief(needs=3)[0]["text"] == "First, what's urgent: 3 things need you."
-    assert not any("Next up" in s["text"] for s in brief(next=None))
+        "A new model is out.",
+        "Shall we start with the first one?"]
+    assert [x["show"] for x in said] == [["needs"], ["activity"], ["running", "agent:a"], ["qa"], ["next"], ["spend"], ["news"], []]
+
+
+def test_the_briefing_is_different_when_the_day_is():
+    calm = {"needs": 0, "blocked": 0, "working": 0, "qa": None}
+    assert texts(**calm)[0] == "Nothing is waiting on you, and nothing is blocked. 20 tasks are open."
+    assert texts(**calm)[-1] == "Shall we start on Wallet screening?" and texts(**calm, next=None)[-1] == "What shall we build today?"
+    assert "3 tasks are blocked, starting with Bench." in texts(stuck=["Bench"]) and not any("blocked" in x and "tasks are" in x for x in texts(**calm)[1:])
+    over = texts(needs=1, critical=1, urgent=["The build is down"], share=1.04, spent="$104")
+    assert over[0] == "This is urgent: The build is down." and over[1] == "AI spending this week is $104 of $100: the budget is used up."
+    assert "Since you were last here, 1 pull request was merged. The latest is Sign-in." in texts(away={"merged": 1, "latest": "Sign-in"})
+    assert not any("merged" in x for x in texts(away={"merged": 0}))               # nothing new is not worth saying
+    assert len(texts(needs=2, share=.9, running=["a"], away={"merged": 2})) <= 8
+
+
+def test_the_pace_and_the_music_follow_the_day():
+    moods = node(f"const f = {json.dumps(FACTS)}; console.log(JSON.stringify([S.mood({{...f, blocked: 0, qa: null, working: 0}}), S.mood(f), S.mood({{...f, critical: 1}}), S.mood({{...f, share: 1.2}})]))")
+    assert moods == ["calm", "busy", "urgent", "urgent"]
+    assert "m.maker.postMessage(window.QuadrahelmStage.mood(stageFigures()))" in APP
+
+
+def test_only_the_panels_it_talks_about_open():
+    spread = re.search(r"function spread\(steps\) \{(.*?)\n    \}", JS, re.S).group(1)
+    assert "steps.flatMap((x) => x.show)" in spread and "order.includes(p.id)" in spread
+
+
+def test_a_title_is_read_as_words():
+    assert texts(needs=1, urgent=["`runtime/qa.py`: *retry* the   call."])[0].endswith(": runtime/qa.py: retry the call.")
+    assert len(texts(needs=1, urgent=["word " * 60])[0]) < 150
+
+
+def test_it_settles_into_the_page_and_the_music_follows_the_last_line():
+    read = re.search(r"async function read\(\) \{(.*?)\n    \}", JS, re.S).group(1)
+    assert 'if (step === steps[steps.length - 1]) app.music("last")' in read and read.rstrip().endswith("settle(true);")
+    settle = re.search(r"function settle\(keepTalking\) \{(.*?)\n    \}", JS, re.S).group(1)
+    assert "if (still) return close(keepTalking);" in settle and "x.inert = false" in settle and "app.panelSpot" in settle
 
 
 GREET = """
@@ -95,9 +132,9 @@ def test_a_figure_that_was_not_read_is_unknown_never_zero():
 
 def test_one_and_none_read_naturally():
     said = " ".join(s["text"] for s in brief(open=1, blocked=1, needs=1, merged=1, agents=1, working=0, leader=None, qa={"open": 0, "passed": 0, "changes": 0}))
-    for part in ("1 task is open, and 1 is blocked.", "1 pull request was merged", "1 thing needs you.", "Your agents are ready.", "No pull request is open for QA."):
+    for part in ("1 task is blocked", "1 pull request was merged", "1 thing needs you."):
         assert part in said
-    assert "No task is open." in [s["text"] for s in brief(open=0, blocked=0)]
+    assert "no task is open" in brief(open=0, blocked=0)[0]["text"]
 
 
 @pytest.mark.parametrize("aspect", [0.46, 0.75, 1.33, 1.78, 2.4])
@@ -149,7 +186,7 @@ def test_claps_start_the_sound_and_the_briefing_waits_for_its_figures():
     assert wake.index("app.unlock()") < wake.index('app.music("rise")')
     read = re.search(r"async function read\(\) \{(.*?)\n    \}", JS, re.S).group(1)
     assert "return read();" in wake
-    assert read.index("Promise.race([app.ready(), wait(4000)])") < read.index("spread()") < read.index("app.figures()")
+    assert read.index("Promise.race([app.ready(), wait(4000)])") < read.index("app.figures()") < read.index("spread(steps)")
 
 
 def test_it_starts_by_itself_only_when_it_can_be_heard():
@@ -171,17 +208,18 @@ def test_every_letter_of_the_title_has_its_moment():
     assert title == "RSL-EAMAOL" and len(cues) == len(title) and cues == sorted(cues)
 
 
-def test_the_music_is_made_from_notes_and_never_clips():
+@pytest.mark.parametrize("mood, tempo", [("calm", 112), ("busy", 132), ("urgent", 144)])
+def test_the_music_is_made_from_notes_and_never_clips(mood, tempo):
     if not shutil.which("node"):
         pytest.skip("node is not installed")
-    done = subprocess.run(["node", "-e", f"""const m = require({json.dumps(str(ASSETS / 'stage-music.js'))}).song();
+    done = subprocess.run(["node", "-e", f"""const m = require({json.dumps(str(ASSETS / 'stage-music.js'))}).song('{mood}');
       const level = (x, a, b) => {{ let s = 0; for (let i = a; i < b; i++) s += x[i] * x[i]; return Math.sqrt(s / (b - a)); }};
       console.log(JSON.stringify({{build: m.build, end: m.end, sides: m.sides.map((x) => ({{n: x.length, bad: x.some((v) => !Number.isFinite(v)), peak: x.reduce((p, v) => Math.max(p, Math.abs(v)), 0),
         bars: Array.from({{length: 11}}, (_, b) => level(x, Math.floor(b * x.length / 11), Math.floor((b + 1) * x.length / 11)))}}))}}));"""], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     made = json.loads(done.stdout)
-    assert abs(made["build"] - 60 / 11) < .001 and abs(made["end"] - 20) < .001
+    assert abs(made["build"] - 720 / tempo) < .001 and abs(made["end"] - 2640 / tempo) < .001
     for side in made["sides"]:
-        assert side["n"] == 20 * 44100 and not side["bad"] and .5 < side["peak"] <= .8901
+        assert side["n"] == round(2640 / tempo * 44100) and not side["bad"] and .5 < side["peak"] <= .8901
         assert min(side["bars"][3:]) > max(side["bars"][1:3])                # it opens up when the panels do
     assert not list(ASSETS.glob("*.mp3"))

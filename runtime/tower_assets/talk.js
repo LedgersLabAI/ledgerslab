@@ -28,6 +28,32 @@
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
   const refuses = (text) => /^(?:no|cancel|stop|abort|never ?mind)\b/.test(plain(text));
 
+  // What you say about yourself: what to call you, and what it knows about you. `asked` is true straight after
+  // it asked for a name, when a bare "Jay" or "it's Jay" is the answer. Returns {do, name} or null.
+  const NOT_A_NAME = /^(?:when|if|back|later|once|after|before|a|an|the|to|in|on|at|as|by|and|or|for|again|tomorrow|tonight|today|what|whatever|anything|something|that|this|it|me|you|yes|yeah|no|not|nothing|crazy|whenever|only|please|okay|ok|sure|working|going|here|still|just|so|very|really|sorry|now|show|open|stop|close|why|how|who|where|don't|do|wait|hello|hi|hey|thanks|brief|same|name|my|another|different|new|with|from|about|is|are|fine|good|great|never|forget|cancel|bye|quiet|give|tell|go|take|run|start|which|can|could|would|will|did|does)$/i;
+  function nameIn(text) {
+    let x = String(text || "").replace(/\u2019/g, "'").replace(/^[\s,.:"']+|[\s,.!?:;"']+$/g, "").replace(/^(?:the name\s+)?(?:is\s+)?(?:actually|just|simply|like)?\s*/i, "");
+    const initials = x.match(/^((?:[a-z][\s.]+){1,3}[a-z])(?=\.?(?:[\s,!?]|$))/i); if (initials) return initials[1].replace(/[\s.]/g, "").toUpperCase();    // "M. J." and "M J"
+    x = x.split(/[,.!?;](?=\s)|\s+(?:please|instead|now|from now on|from here on|not|thanks|thank you|is (?:good|fine|great|better)|and|but|because|when|if|rather than|or)\b/i)[0].trim();
+    const words = x.split(/\s+/);
+    if (!/^\p{L}[\p{L}'. -]{0,29}$/u.test(x) || words.length > 3 || NOT_A_NAME.test(words[0].replace(/'.+/, ""))) return "";
+    return words.map((w) => w.replace(/^\p{L}/u, (c) => c.toUpperCase())).join(" ");
+  }
+  function about(text, asked) {
+    const raw = String(text || "").replace(/\u2019/g, "'").trim(), t = plain(raw), mine = "(?:my|me my) (?:nick ?|first )?name";
+    const told = [...raw.matchAll(/\b(?:call me|address me as|refer to me as|(?:change|set|update) my (?:nick ?)?name (?:to|as)|my (?:nick ?|first )?name(?:'s| is| should be)|(?:prefer|like|want|rather|love) to be called|rather be called|i (?:go by|prefer(?=\s+\S+[.!?]*$)))\s+/gi)];
+    for (const m of told.reverse()) {                       // the last one counts: "don't call me AJ, call me Jay"
+      if (/(?:don'?t|do not|stop|never|not to|(?:what|who|how) (?:do|does|did|will|would|should|can|could|are|is)\b[^,.?!]*)\s*$/i.test(raw.slice(0, m.index))) continue;
+      const name = nameIn(raw.slice(m.index + m[0].length)); if (name) return {do: "rename", name};
+    }
+    if (new RegExp("\\b(?:what|what's|whats|say|tell|remember|know|recall|got|forgotten|forgot|pronounce) .*?" + mine + "\\b|^(?:and )?" + mine + "$").test(t) || new RegExp("^(?:so )?(?:what is|what's|whats) (?:it )?" + mine).test(t)
+      || /\bwho am i\b|\bwho i am\b|\b(?:what|who) (?:do|did|will|would|should|are|can) you (?:\w+ ){0,2}(?:call|calling|think i am)\b.*|\bwhat am i called\b|\bdo you (?:know|remember) me\b/.test(t)) return {do: "who"};
+    if (/\b(?:change|update|edit|set|fix) my (?:nick ?|first )?name\b|\bcall me something else\b|\bdon'?t call me\b|\bstop calling me\b|\bwrong name\b|\bnot my name\b/.test(t)) return {do: "ask"};
+    if (/\bwhat (?:do|have|did|can) you (?:\w+ )?(?:know|remember|remembered|learned|learnt|learn|stored?|kept|keep|got|saved?) (?:about|on|of) me\b|\bwhat(?:'s| is) in (?:my|your) memory\b|\btell me about (?:me|myself)\b|\b(?:my|your) memory (?:of|about) me\b/.test(t)) return {do: "know"};
+    if (asked) { const name = nameIn(raw.replace(/^(?:(?:no|yes|yeah|well|um+|er+|hey|actually|please|just|oh|ok|okay)[\s,.]+)*(?:it's|it is|i'm|i am|use|make it|say|try)?\s*/i, "")); if (name) return {do: "rename", name}; }
+    return null;
+  }
+
   // Hears speech start and stop from the microphone's level, against the room. While Quadrahelm is
   // talking, some of its voice leaks back into the microphone: that leak is measured, and only
   // something clearly louder, and lasting, counts as you.
@@ -55,6 +81,20 @@
     // That was its own voice after all: take the leak as at least that loud from now on.
     mistaken(peak) { this.leak = Math.max(this.leak, Math.min(30, peak || 0)); }
   }
-  const api = {order, woken, echo, agrees, refuses, Gate};
+  // Who answers: "switch to Anthropic", "use GPT", "go back to automatic". {id, name}, {id: "auto"}, {id: "ask"} when
+  // no company is named, or null when it isn't about that ("send Claude to 342", "how is Grok doing").
+  const MAKERS = [["anthropic", "Claude", "anthropic|anthropics|claude|claud|cloud|opus|sonnet|haiku|fable"], ["openai", "GPT", "open ?ai|chat ?gpt|gpt|g p t"], ["xai", "Grok", "x ?ai|x a i|grok|grock"], ["gemini", "Gemini", "gemini|google|deep ?mind"],
+    ["deepseek", "DeepSeek", "deep ?seek"], ["mistral", "Mistral", "mistral"], ["qwen", "Qwen", "qwen|alibaba"], ["moonshot", "Kimi", "kimi|moonshot"], ["zai", "GLM", "z ?ai|glm"], ["meta", "Llama", "llama|meta"]];
+  function maker(text) {
+    const t = String(text || "").toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, " ").replace(/\s+/g, " ").trim(), verb = /\b(?:switch|change|use|using|talk|speak|chat|swap|move|put|set|pick|choose|select|go|try|want|let|give|connect|make|bring|answer)\b/;
+    if (/^(?:why|how|what|who|when|which|is|are|did|does|was)\b/.test(t) && !/^(?:how about|what about)\b/.test(t)) return null;
+    if (/\b(?:task|issue|pull request|agent|agents|build|review|fix|assign|send|compare|news|spend|spent|cost)\b/.test(t)) return null;
+    if (/\b(?:automatic|automatically|auto)\b/.test(t) && (verb.test(t) || /\bmodel\b/.test(t) || t.split(" ").length <= 3) || /\b(?:best|right) model\b/.test(t) && verb.test(t) || /\byou (?:choose|pick|decide)\b.*\bmodel\b|\b(?:choose|pick|decide) (?:the |a )?model (?:for me|yourself)\b/.test(t)) return {id: "auto", name: "Automatic"};
+    let found = null, at = -1; for (const [id, name, words] of MAKERS) for (const m of t.matchAll(new RegExp("\\b(?:" + words + ")\\b", "g"))) if (m.index > at && !/\b(?:from|not|instead of|than|stop using|off)\s+(?:\w+\s)?$/.test(t.slice(0, m.index))) { at = m.index; found = {id, name}; }
+    if (found && (verb.test(t) || /\bmodel\b|\b(?:how|what) about\b|\binstead\b/.test(t) || t.split(" ").length <= 2)) return found;
+    if (!found && /\b(?:switch|change|swap)\b(?: \w+){0,3} (?:models?|llm|ai)\b/.test(t)) return {id: "ask"};
+    return null;
+  }
+  const api = {maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, about, nameIn, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

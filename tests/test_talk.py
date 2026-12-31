@@ -87,3 +87,81 @@ def test_a_knock_is_not_speech():
 def test_after_a_mistake_it_takes_more_to_interrupt():
     got = node("const g = new T.Gate(), before = g.limit(true); g.mistaken(12); console.log(JSON.stringify([before, g.limit(true)]))")
     assert got[1] > got[0]
+
+
+def about(*said, asked=False):
+    return node(f"console.log(JSON.stringify({json.dumps(said)}.map((x) => T.about(x, {json.dumps(asked)}))))")
+
+
+def test_it_learns_a_new_name_however_it_is_given():
+    said = {"Call me Jay.": "Jay", "No, call me Jay": "Jay", "please call me jay from now on": "Jay", "You can call me M. J.": "MJ", "call me MJ": "MJ",
+            "Don't call me AJ, call me Jay": "Jay", "My name is Jay": "Jay", "my name's actually Jay, not AJ": "Jay", "Change my name to Jay please": "Jay",
+            "I'd rather be called Jay": "Jay", "I prefer to be called Mary Ann": "Mary Ann", "Quadrahelm, my name should be Jay": "Jay", "I go by Jay": "Jay",
+            "call me O\u2019Brien": "O'Brien", "Can you call me Zo\u00eb instead?": "Zo\u00eb"}
+    assert about(*said) == [{"do": "rename", "name": n} for n in said.values()]
+
+
+def test_it_knows_when_you_ask_who_you_are():
+    said = ["What is my name?", "what's my name", "Whats my name?", "Do you know my name?", "Say my name", "Tell me my name", "Who am I?", "What do you call me?",
+            "What are you going to call me?", "Do you remember my name?", "Quadrahelm, what is my name?", "So what's my name then?", "do you know who I am", "Can you remember my name",
+            "Have you forgotten my name?", "Do you know me?", "What am I called?"]
+    assert about(*said) == [{"do": "who"}] * len(said)
+
+
+def test_it_asks_or_tells_what_it_keeps():
+    assert about("Change my name", "Don't call me AJ", "That's not my name", "stop calling me that") == [{"do": "ask"}] * 4
+    assert about("What do you know about me?", "what do you remember about me", "What have you learned about me?") == [{"do": "know"}] * 3
+
+
+def test_other_questions_are_left_alone():
+    said = ["What is your name?", "Who are you?", "Call me when it's done", "call me back later", "What is the name of the project?", "Rename task 34", "I'm working late",
+            "Show me my tasks", "Who is working?", "What are you doing?", "Name my top task", "Change my budget", "What do you know about task 34?", "I prefer the dark theme over light",
+            "Tell me about the agents", "Who are you working for", "my pull requests", "Call the agents", ""]
+    assert about(*said) == [None] * len(said)
+
+
+def test_a_bare_name_counts_only_when_it_has_just_asked():
+    assert about("Jay", "It's Jay.", "No, Jay please", "I'm Jay", asked=True) == [{"do": "rename", "name": "Jay"}] * 4
+    assert about("Jay", "It's Jay.") == [None, None]
+    assert about("What's running?", "show me the spending", "never mind", asked=True)[:2] == [None, None]
+
+
+def test_your_name_is_answered_on_the_device_and_sent_along():
+    app = (TALK.parent / "jarvis.js").read_text(encoding="utf-8")
+    assert "state.operator_name ||" not in app.replace("(state && state.operator_name) ||", "")          # one place decides what you are called
+    assert app.index("Talk.about(bare") < app.index('api("/api/jarvis/command"')
+    assert "called: myName()" in app and 'id: "call-me"' in app
+
+
+def test_switching_who_answers_by_company_or_model_name():
+    said = {"Can you switch the model to Anthropic?": "anthropic", "use Claude": "anthropic", "talk to me with GPT": "openai",
+            "switch from Claude to Grok": "xai", "let's try Gemini instead": "gemini", "go back to automatic": "auto",
+            "you choose the model": "auto", "change the model": "ask"}
+    got = node(f"console.log(JSON.stringify({json.dumps(list(said))}.map((t) => (T.maker(t) || {{}}).id || null)))")
+    assert dict(zip(said, got)) == said
+
+
+def test_talking_about_a_company_does_not_switch_to_it():
+    said = ["how is Grok doing", "why did Claude fail", "send Claude to review 342", "what did we spend on OpenAI",
+            "show me the agents"]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.maker)))") == [None] * len(said)
+
+
+def test_the_page_and_the_server_know_the_same_companies():
+    from runtime.jarvis_brain import COMPANIES
+    from runtime.providers import CHAT_COMPANIES
+    assert {m["id"]: m["name"] for m in node("console.log(JSON.stringify(T.makers))")} == COMPANIES
+    assert set(CHAT_COMPANIES) == set(COMPANIES)
+
+
+def test_changing_your_name_again_and_again_always_takes_the_last_one():
+    said = ["Call me MJ", "no, call me AJ", "actually call me MJ", "My name is AJ", "Call me Aman"]
+    assert [a["name"] for a in node(f"console.log(JSON.stringify({json.dumps(said)}.map((s) => T.about(s))))")] == ["MJ", "AJ", "MJ", "AJ", "Aman"]
+
+
+def test_when_its_voice_fails_no_other_voice_takes_over():
+    page = (TALK.parent / "jarvis.js").read_text()
+    speak = page[page.index("async function speak("):page.index("function listening()")]
+    own, browser = speak.split("new SpeechSynthesisUtterance", 1)
+    failed = own[own.index("} catch (err) {\n        // One voice only"):]
+    assert "return ended;\n      }\n    }" in failed           # its own voice failing never reaches the browser's

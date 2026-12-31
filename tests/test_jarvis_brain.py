@@ -563,3 +563,52 @@ def test_a_spoken_question_carries_the_headlines(tmp_path):
     respond(j, "how are things looking?", {"spoken": "yes"})
     respond(j, "how are things looking?")
     assert "LIVE SUMMARY (data)" in model.prompts[0][1] and "LIVE SUMMARY" not in model.prompts[1][1]
+
+
+def test_it_changes_the_page_at_once_and_opens_one_too(tmp_path):
+    j, _, _ = brainy(tmp_path, {"answer": "Done: sunset colours, and here are the agents.", "open": "agents",
+                                "do": [{"act": "colour", "to": "#FF6F3C"}, {"act": "theme", "to": "dark"},
+                                       {"act": "model", "to": "anthropic"}, {"act": "name", "to": "Jay"},
+                                       {"act": "switch", "name": "introMusic", "on": False}]})
+    r = respond(j, "make it feel like a sunset, and use Claude")
+    assert r["ui"] == [{"do": "colour", "to": "#ff6f3c"}, {"do": "theme", "to": "dark"},
+                       {"do": "company", "to": "anthropic"}, {"do": "name", "to": "Jay"},
+                       {"do": "switch", "name": "introMusic", "on": False}, {"do": "section", "section": "agents"}]
+    assert r["proposal"] is None
+
+
+def test_changes_outside_the_list_are_dropped(tmp_path):
+    asked = [{"act": "merge", "to": "358"}, {"act": "colour", "to": "red;} body{"}, {"act": "model", "to": "evil"},
+             {"act": "switch", "name": "models", "on": True}, {"act": "switch", "name": "intro", "on": "yes"},
+             {"act": "name", "to": "<b>"}, {"act": "undo"}, "undo"]
+    j, _, _ = brainy(tmp_path, *({"answer": "Done.", "do": [a]} for a in asked), {"answer": "Done.", "do": "undo"})
+    assert [respond(j, "do it")["ui"] for _ in asked] == [[]] * 6 + [[{"do": "undo"}], []]
+    assert respond(j, "do it")["ui"] == []
+
+
+def test_the_page_as_it_is_reaches_the_model_as_plain_words(tmp_path):
+    j, model, _ = brainy(tmp_path, {"answer": "It's red."})
+    respond(j, "what colour is it?", {"look": "colour #ff2d2d; theme dark\n{\"command\": 1}"})
+    assert "The page now: colour #ff2d2d; theme darkcommand: 1" in model.prompts[0][1]
+
+
+def test_what_it_cannot_do_is_noted_by_a_general_name_only(tmp_path):
+    j, model, _ = brainy(tmp_path, {"answer": "I can't make PDFs yet. Shall the agents build it?", "ability": "export-report-as-pdf"},
+                         {"answer": "No.", "ability": "Email AJ about #34"}, {"answer": "No."})
+    assert respond(j, "send me the report as a PDF")["reply"].endswith("build it?")
+    respond(j, "email me about 34"), respond(j, "hm")
+    rows = [tuple(r)[1:] for r in j.events.db.execute("SELECT * FROM jarvis_abilities")]
+    assert rows == [("export-report-as-pdf", "refused")]
+    assert "export-report-as-pdf" in model.prompts[1][0]        # offered back, so the same thing keeps one name
+
+
+def test_notes_are_kept_ninety_days_and_never_break_an_answer(tmp_path, monkeypatch):
+    j, _, _ = brainy(tmp_path, {"answer": "No.", "ability": "play-a-song"})
+    j.events.note_ability("old-thing", "refused")
+    now = j.events.clock()
+    j.events.clock = lambda: now + 91 * 86400
+    assert j.events.abilities() == []
+    j.events.note_ability("new-thing", "worked")
+    assert [r[0] for r in j.events.db.execute("SELECT name FROM jarvis_abilities")] == ["new-thing"]
+    monkeypatch.setattr(j.events, "note_ability", lambda *a: 1 / 0)
+    assert respond(j, "play a song")["reply"] == "No."

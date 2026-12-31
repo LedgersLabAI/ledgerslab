@@ -449,19 +449,32 @@ MODEL_CHOICES = (
 _MODEL_CHOICE: contextvars.ContextVar = contextvars.ContextVar("model_choice", default="private")
 
 
+# One company the person asked for by name ("switch to Anthropic"), as the Layer
+# spells it, or None: the Layer chooses. The buttons above still apply to it.
+_COMPANY_CHOICE: contextvars.ContextVar = contextvars.ContextVar("company_choice", default=None)
+CHAT_COMPANIES = ("anthropic", "openai", "xai", "gemini", "deepseek", "mistral", "qwen", "moonshot", "zai", "meta")
+
+
 def model_choice() -> str:
     return _MODEL_CHOICE.get()
 
 
+def company_choice() -> str | None:
+    return _COMPANY_CHOICE.get()
+
+
 @contextlib.contextmanager
-def choosing_models(choice):
+def choosing_models(choice, company=None):
     """Answer this chat request with the person's choice. The page always states one
-    once it shows the buttons; anything missing or unrecognised is private."""
+    once it shows the buttons; anything missing or unrecognised is private.
+    ``company``: answer only from this company; anything unrecognised leaves it to the Layer."""
+    named = _COMPANY_CHOICE.set(company if isinstance(company, str) and company in CHAT_COMPANIES else None)
     token = _MODEL_CHOICE.set(choice if choice in [c["id"] for c in MODEL_CHOICES] else "private")
     try:
         yield
     finally:
         _MODEL_CHOICE.reset(token)
+        _COMPANY_CHOICE.reset(named)
 
 
 class AJLayerProvider(Provider):
@@ -544,12 +557,15 @@ class AJLayerProvider(Provider):
 
     def _request(self, system, messages, max_tokens):
         self._last.cost, self._last.vendor, self._last.call_id = None, None, None
+        self._last.answered = None
         payload = {"system": system, "messages": messages, "tier": self.model,
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
         if self.person_chooses:
             payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
+            if company_choice() and not self.pin:
+                payload["providers"] = [company_choice()]
         if self.pin:
             payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
@@ -577,6 +593,11 @@ class AJLayerProvider(Provider):
         vendor = data.get("provider")
         if isinstance(vendor, str) and re.fullmatch(r"[a-z0-9_-]{1,40}", vendor):
             self._last.vendor = self.VENDOR_NAMES.get(vendor, vendor)
+            model, how = data.get("model"), data.get("selection")
+            self._last.answered = {
+                "company": vendor,
+                "model": model if isinstance(model, str) and re.fullmatch(r"[\w.:/@-]{1,100}", model) else None,
+                "how": how if isinstance(how, str) and re.fullmatch(r"[a-z_]{1,30}", how) else None}
         refused = None
         if self.pin and getattr(self._last, "vendor", None) != self.pin:
             # Fail closed: the call was made (and may be billed), but an answer
@@ -601,6 +622,10 @@ class AJLayerProvider(Provider):
 
     def _call_id(self):
         return getattr(self._last, "call_id", None)
+
+    def answered(self) -> dict | None:
+        """Who answered this thread's last call, as the Layer reported it, or None."""
+        return getattr(self._last, "answered", None)
 
     def grade(self, call_id: str | None, correct: bool) -> threading.Thread | None:
         """Tell the Layer whether an earlier answer was right, so it learns which

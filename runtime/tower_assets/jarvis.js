@@ -78,6 +78,8 @@
   let project = sessionStorage.getItem("jarvis.project") || "";
   const prefs = Object.assign({speakAll: false, dailyBrief: false, intro: true, introMusic: true}, JSON.parse(localStorage.getItem("jarvis.prefs") || "{}"));
   const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } };
+  // What to call you: the name you chose, on this device, or else the one the host is set up with.
+  const myName = () => (typeof prefs.callMe === "string" && prefs.callMe.slice(0, 30)) || (state && state.operator_name) || "";
   // Laptop windows: keep the approved layout whole (menu with labels, page,
   // Quadrahelm panel) and scale it to fit, as the approved prototype does,
   // instead of folding the menu and hiding the panel. Phones keep their own layout.
@@ -96,6 +98,10 @@
   fitZoom(); window.addEventListener("resize", fitZoom);
   function applyTheme() { const t = prefs.theme; if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
   applyTheme();
+  // Your colour: blue unless you asked for another ("make it red"). It turns the page's own blues; what a colour means stays.
+  const Look = window.QuadrahelmLook;
+  function applyLook() { Look.wear(prefs.look ? Look.parse(prefs.look) : null); }
+  applyLook();
   // Dark / light switch, top right of every page.
   const themeBtn = document.getElementById("theme-btn");
   const themeNow = () => document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
@@ -309,9 +315,9 @@
     // Who is signed in, from the state (nothing personal is written in the page).
     const who = document.querySelector(".nav-who");
     if (who) {
-      const name = state && state.operator ? (state.operator_name || "Administrator") : null;
+      const name = state && state.operator ? (myName() || "Administrator") : null;
       who.hidden = !name;
-      if (name) { $("who-name").textContent = state.operator_name ? `${state.operator_name} · administrator` : "Administrator"; $("who-av").textContent = name.split(/\s+/).map((x) => x[0]).join("").slice(0, 2).toUpperCase(); }
+      if (name) { $("who-name").textContent = myName() ? `${myName()} · administrator` : "Administrator"; $("who-av").textContent = name.split(/\s+/).map((x) => x[0]).join("").slice(0, 2).toUpperCase(); }
     }
     const f = $("freshness");
     f.classList.remove("live", "stale", "down");
@@ -570,7 +576,7 @@
     return target ? h("a", {class: "feed-row", href: target}, inner) : h("div", {class: "feed-row"}, inner);
   }
   PAGES.dashboard = {
-    title() { const hr = new Date().getHours(); const name = state && state.operator_name; return (hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening") + (name ? ", " + name : ""); },
+    title() { const hr = new Date().getHours(); const name = myName(); return (hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening") + (name ? ", " + name : ""); },
     sub: "",
     mount(root) {
       const needs = h("div", {class: "need-cards"}), run = h("div", {}), feed = h("div", {id: "dash-feed"});
@@ -2488,7 +2494,15 @@
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
-      prefsBox.append(pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
+      const whoBox = h("label", {class: "pref wide", for: "company", hidden: ""}, h("span", {}, h("b", {text: "Who answers"}), h("br"), h("span", {class: "muted", text: "Or say “switch to Claude” or “go back to automatic”. On automatic, the LLM Layer picks for each question, and each answer shows who gave it and why."})),
+          h("select", {id: "company", on: {change: (e) => { const wrong = change({do: "company", to: e.target.value || "auto"}); saved.textContent = wrong || "Saved."; }}},
+            [["", "Automatic"], ...Talk.makers.map((m) => [m.id, m.name])].map(([v, l]) => h("option", {value: v, selected: v === (prefs.company || "") ? "" : null, text: l}))));
+      const nameBox = h("input", {type: "text", id: "call-me", maxlength: "30", autocomplete: "off", value: myName(), "aria-describedby": "call-me-help", on: {change: (e) => {
+        const name = Talk.nameIn(e.target.value); if (e.target.value.trim() && !name) { saved.textContent = "That doesn't look like a name. Letters only, up to three words."; return; }
+        prefs.callMe = name; savePrefs(); e.target.value = myName(); renderChrome(); saved.textContent = myName() ? `Saved: I'll call you ${myName()}.` : "Saved: I won't use a name."; }}});
+      prefsBox.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept on this device. I also keep the times you used me in the last week, for the greeting; signing out doesn't clear either."})), nameBox),
+        whoBox,
+        pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
         pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap anywhere or clap twice to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
@@ -2498,10 +2512,15 @@
       looks.append(h("div", {class: "btn-row", role: "group", "aria-label": "Appearance"}, [["dark", "Dark"], ["light", "Light"], ["system", "Match my system"]].map(([k, l]) =>
             h("button", {type: "button", class: "chip" + ((prefs.theme || "system") === k ? " on" : ""), "aria-pressed": (prefs.theme || "system") === k ? "true" : "false", text: l,
               on: {click: () => { prefs.theme = k; savePrefs(); applyTheme(); saved.textContent = `Saved: appearance ${l.toLowerCase()}.`; mount(); }}}))),
+        h("div", {class: "dots", role: "group", "aria-label": "Colour"}, [["blue", "#3F6BFF"], ...["red", "orange", "gold", "green", "teal", "purple", "pink", "silver"].map((n) => [n, Look.parse(n).hex])].map(([n, hex]) => {
+          const on = n === "blue" ? !prefs.look : prefs.look === hex;
+          return h("button", {type: "button", title: n, "aria-label": n, "aria-pressed": String(on), on: {click: () => change({do: "colour", to: n})}}, h("i", {style: "background:" + hex})); })),
+        h("p", {class: "muted", text: "Or say “make it red”, any colour you like. “Go back to blue” undoes it."}),
         h("p", {class: "muted", text: "Motion is kept to a minimum, and switched off when your device asks for reduced motion."}));
       return {
         update() {
           if (!needState(sources)) return;
+          whoBox.hidden = !chosenModels();
           const s = state.sources, row = (name, level, status, help) => h("li", {}, h("div", {}, h("b", {text: name}), h("small", {class: "muted", text: help})), h("span", {class: "pill " + (level === "ok" ? "good" : level), text: status}));
           const actions = Object.values(s.actions || {}), why = s.why || {};
           sources.replaceChildren(
@@ -2679,6 +2698,7 @@
   function msgNode(m) {
     const node = h("div", {class: `msg ${m.who}${m.err ? " err" : ""}${m.busy ? " busy" : ""}`});
     node.append(h("span", {}, m.who === "jarvis" ? linkify(m.text) : m.text));
+    if (m.by) node.append(h("small", {class: "by", text: m.by}));
     if (m.proposal && pending === m.proposal) {
       node.append(h("div", {}, h("span", {class: "needs", text: "NEEDS YOUR APPROVAL"})),
         h("div", {class: "confirm"}, h("button", {class: "btn go", type: "button", text: "Confirm", on: {click: () => confirmPending(m.proposal)}}),
@@ -2725,9 +2745,13 @@
   let lastActivity = null;
   function reply(res, busy) {
     if (res.proposal) pending = res.proposal;
+    // The page's own changes first: if one can't be done, the answer says so instead of claiming it.
+    const own = (res.ui || []).filter((d) => CHANGES[d.do] || d.do === "undo"), wrong = own.map(directive).filter(Boolean);
+    if (wrong.length) res = {...res, reply: `${wrong.join(" ")}${wrong.length < own.length ? " The rest is done." : ""}`};
+    busy.by = answeredBy(res.answered_by);
     Object.assign(busy, {busy: false, text: res.reply, proposal: res.proposal || null, at: Date.now()});
     renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(busy); const spoken = speak(res.reply, voiceTurn);
-    for (const d of res.ui || []) directive(d);
+    for (const d of res.ui || []) if (!own.includes(d)) directive(d);
     if (res.subject) lastSubject = res.subject;
     if (res.proposal && current && current.update) current.update();
     return spoken;
@@ -2744,6 +2768,54 @@
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
     else if (d.do === "fullscreen") enterFullscreen();
+    else if (d.do === "brief") return playBrief() ? "" : "I can't play the briefing here.";
+    else if (CHANGES[d.do] || d.do === "undo") return change(d);
+  }
+  // Changes to your own page, by voice, by typing or by the model's choice. They stay in this browser, happen at
+  // once, and "undo that" takes the last one back. Each returns what went wrong, or "".
+  const undo = [], maker = () => Talk.makers.find((m) => m.id === prefs.company) || null;
+  const CHANGES = {
+    colour(d) { const to = Look.parse(d.to); if (!to) return "I don't know that colour."; prefs.look = to.home ? "" : to.hex; },
+    theme(d) { prefs.theme = d.to; },
+    company(d) { if (!chosenModels()) return "I can't switch models here: that needs the LLM Layer."; prefs.company = d.to === "automatic" || d.to === "auto" ? "" : d.to; },
+    name(d) { const name = Talk.nameIn(d.to); if (!name) return "That didn't sound like a name."; prefs.callMe = name; },
+    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; },
+  };
+  function shown() { applyTheme(); themeLabel(); applyLook(); orbWake(); renderChrome(); renderModelPick(); if (["dashboard", "settings", "map"].includes(route().name)) mount(); }
+  function change(d) {
+    const was = {...prefs};
+    if (d.do === "undo") {
+      const back = undo.pop(); if (!back) return "There's nothing to undo.";
+      for (const k of Object.keys(prefs)) if (!(k in back)) delete prefs[k];
+      Object.assign(prefs, back);
+    } else { const wrong = CHANGES[d.do](d); if (wrong) return wrong; undo.push(was); if (undo.length > 20) undo.shift(); }
+    savePrefs(); shown(); return "";
+  }
+  // What the model is told about your page, so "make it a bit darker" or "the other one" makes sense.
+  const lookNow = () => `colour ${prefs.look || "blue"}; theme ${themeNow()}; answering: ${maker() ? maker().name : "automatic"}; ` +
+    ["speakAll", "dailyBrief", "intro", "introMusic"].map((k) => `${k} ${prefs[k] ? "on" : "off"}`).join(", ");
+  // Plain requests that need no model. Anything else, or anything longer, goes to it. {do, say} or null.
+  function atOnce(text) {
+    const words = text.trim().split(/\s+/).length; if (words > 12) return null;
+    if (/^(?:please |can you |could you |ok(?:ay)? |no |quadrahelm )*(?:undo|undo (?:that|it|the last (?:one|change))|(?:change|put|turn) (?:it|that) back)(?: please)?[.!?]*$/i.test(text.replace(/,/g, ""))) return {do: "undo", say: "Done, I've put it back."};
+    const m = chosenModels() ? Talk.maker(text) : null;
+    if (m && m.id === "ask") return {say: `Who would you like: ${Talk.makers.slice(0, 5).map((x) => x.name).join(", ")}, or another? Or say automatic and I'll choose.`};
+    if (m) return m.id === "auto" ? {do: "company", to: "auto", say: "Done. I'll choose the right model for each question."} : {do: "company", to: m.id, say: `Done. ${m.name} answers you from now on.`};
+    const c = /\b(?:and|but|then)\b/i.test(text) ? null : Look.asked(text);
+    return c ? {do: "colour", to: c.home ? "blue" : c.hex, say: c.home ? "Done. Back to blue." : `Done. Everything's ${c.name} now.`} : null;
+  }
+  async function doAtOnce(d, said, opts) {
+    const wrong = d.do ? change(d) : "", text = wrong || d.say;
+    remember("you", said); remember("it", text);
+    const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
+    if (opts.voice && conversation && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350);
+  }
+  // Who answered, and why them when it was left to the Layer.
+  const WHY = {proven: "right most often here for its price", compare: "taking its turn, so models can be compared", explore: "being tried out", untested: "lowest price, not yet proven here", stronger_tier: "a stronger model was needed", escalated: "a stronger model was needed"};
+  function answeredBy(a) {
+    if (!a || !a.company) return "";
+    const who = (Talk.makers.find((m) => m.id === a.company) || {name: a.company}).name;
+    return `Answered by ${who}${a.model ? " (" + a.model + ")" : ""}${prefs.company ? ", your choice" : WHY[a.how] ? ": " + WHY[a.how] : ""}`;
   }
   const COMMANDS = ["brief me", "what's stuck?", "what needs me?", "status", "show the agents",
     "how much have we spent this week?", "compare the models", "emergency stop", "help"];
@@ -2825,7 +2897,19 @@
   // The last few turns, so "why?" and "the other one" make sense. Kept in this page only, for half an hour.
   let recent = [];
   function remember(who, text) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at}].slice(-10); }
-  let askTurn = 0;
+  let askTurn = 0, askedName = 0;
+  // Your name and what is kept about you are answered here, from this device: no model is asked.
+  async function aboutYou(p, said, opts) {
+    const name = myName(); let text;
+    askedName = 0;
+    if (p.do === "rename") { prefs.callMe = p.name; savePrefs(); renderChrome(); if (["dashboard", "settings"].includes(route().name)) mount(); text = `Got it. I'll call you ${p.name} from now on.`; }
+    else if (p.do === "who" && name) text = `You're ${name}.`;
+    else if (p.do === "know") text = `${name ? `I call you ${name}` : "I don't know your name yet"}, and I know when you've used me in the last week, for my greeting. Both stay on this device. I don't keep anything else about you.`;
+    else { askedName = Date.now(); text = p.do === "who" ? "You haven't told me yet. What shall I call you?" : "Of course. What shall I call you?"; }
+    remember("you", said); remember("it", text);
+    const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
+    if (opts.voice && conversation && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350);
+  }
   let voiceTurn = false;  // was the latest request spoken (microphone or wake word)?
   async function ask(text, opts = {}) {
     text = (text || "").trim();
@@ -2842,6 +2926,11 @@
     if (pending && /^(yes|yeah|confirm|proceed|do it|go ahead|affirmative)\b/i.test(bare)) return confirmPending();
     if (pending && /^(no|cancel|stop|abort|never ?mind)\b/i.test(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
+    const personal = attached ? null : Talk.about(bare, Date.now() - askedName < 60000);
+    if (personal) { askTurn++; pending = null; return aboutYou(personal, bare, opts); }
+    askedName = 0;
+    const quick = attached || pending ? null : atOnce(bare);
+    if (quick) { askTurn++; return doAtOnce(quick, bare, opts); }
     const turn = ++askTurn;
     const previous = lastActivity;
     lastActivity = null;
@@ -2852,13 +2941,13 @@
     try {
       const file = attached; attached = null; renderAttachment();
       const context = {selected, last_subject: lastSubject, project, view: map ? map.view : "execution",
-        recent: recent.map(({who, text}) => ({who, text})), spoken: opts.voice ? "yes" : undefined};
+        recent: recent.map(({who, text}) => ({who, text})), spoken: opts.voice ? "yes" : undefined, called: myName() || undefined, look: lookNow()};
       remember("you", text);
       if (previous && previous.filter === project && Date.now() - previous.at < 120000) {
         context.activity_window = previous.window;
         context.activity_project = previous.project;
       }
-      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id});
+      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id, company: prefs.company || undefined});
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
       // You asked something else before this answer came: show it, but don't say it, act on it or let a
@@ -2914,6 +3003,7 @@
   // Resolves when the reply has finished playing (or at once when muted).
   // Speech costs ElevenLabs credits, so Quadrahelm speaks only to answer a
   // spoken request, unless "Read every reply aloud" is switched on.
+  let voiceFailedAt = 0;
   async function speak(text, voice = false, started = null) {
     if (!text || !(voice || prefs.speakAll)) return;
     stopSpeaking(); pauseWake(true);
@@ -2967,7 +3057,16 @@
         }
         if (started) started();
         return ended;
-      } catch (_) { audio = null; /* fall back to the browser voice */ }
+      } catch (err) {
+        // One voice only: when its own fails, the words stay on screen long enough to read and no other voice takes over.
+        audio = null;
+        if (gen !== speakGen) { finished(); return ended; }
+        if (Date.now() - voiceFailedAt > 600000) say("jarvis", "My voice didn't come through, so I'm showing the words instead. " + (err && err.message ? err.message : ""), {err: true});
+        voiceFailedAt = Date.now();
+        if (started) started();
+        setTimeout(() => finished(), Math.min(9000, 900 + text.length * 45));
+        return ended;
+      }
     }
     if (gen !== speakGen) { finished(); return ended; }
     if (!window.speechSynthesis) { finished(); return ended; }
@@ -3246,7 +3345,7 @@
     if (!active) return;   // at rest the button's own beating core shows, as drawn
     // The square core swells with the voice and glows (Quadrahelm, option C).
     const side = 22 + level * 30;
-    g.save(); g.shadowColor = "#7B93FF"; g.shadowBlur = 14 + level * 26; g.fillStyle = "#7B93FF";
+    g.save(); g.shadowColor = g.fillStyle = Look.css("#7B93FF", Look.now); g.shadowBlur = 14 + level * 26;
     g.fillRect(60 - side / 2, 60 - side / 2, side, side); g.restore();
     g.strokeStyle = listening() ? "rgba(143,216,234,.95)" : "rgba(255,255,255,.75)"; g.lineWidth = 1.5;
     const ring = side / 2 + 8 + Math.sin(orbT * 6) * 2 * (0.3 + level * 3);
@@ -3263,13 +3362,24 @@
     const cap = week ? led.budgets.find((b) => b.window === "week" && b.scope === "overall") : null;
     const all = agents(), top = [...all].sort((x, y) => (y.completed - x.completed) || (x.rejected - y.rejected))[0];
     const pulls = qaBoard && qaBoard.projects.length && qaBoard.projects.every((v) => v.status === "connected" && v.complete !== false && !v.waiting && !v.unread) ? qaBoard.projects.flatMap((v) => v.pulls) : null;
-    return {spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null,
+    const att = tasks().filter(needsYou), grave = (t) => t.attention.level === "critical", since = lastHere(), merged = prs().filter((p) => p.state === "merged").sort((x, y) => (isoTs(y.merged) || 0) - (isoTs(x.merged) || 0));
+    const fresh = since && merged.filter((p) => (isoTs(p.merged) || 0) >= since);
+    return {spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
+      critical: att.filter(grave).length, urgent: att.sort((x, y) => grave(y) - grave(x)).map((t) => t.title), stuck: tasks().filter(TASK_FILTERS.blocked[1]).map((t) => t.title),
+      running: tasks().filter(TASK_FILTERS["in-flight"][1]).map((t) => t.title), away: fresh ? {merged: fresh.length, latest: (fresh[0] || {}).title} : null,
       qa: pulls ? {open: pulls.length, passed: pulls.filter(QA_FILTERS.passed[1]).length, changes: pulls.filter(QA_FILTERS.changes[1]).length} : null,
       agents: all.length, working: all.filter((a) => a.availability === "working").length, agentPanels: stageAgents().map((a) => "agent:" + a.peer),
-      leader: top && top.completed ? {name: vendorOf(top) ? vendorName(vendorOf(top)) : top.label, passed: top.completed} : null,
+      leader: top && top.completed ? {name: vendorOf(top) ? vendorName(vendorOf(top)) : top.label, passed: top.completed, panel: "agent:" + top.peer} : null,
       open: tasks().filter(isOpen).length, blocked: tasks().filter(TASK_FILTERS.blocked[1]).length, needs: tasks().filter(needsYou).length,
       next: (tasks().filter((t) => isOpen(t) && !needsYou(t) && !TASK_FILTERS.blocked[1](t) && (t.phase || {}).state !== "working")[0] || {}).title || null,
       merged: prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400).length};
+  }
+  // When you were last here before this visit: the end of the last ten minutes you used it in that
+  // came before a break of an hour or more. Null when this browser has no record of one.
+  function lastHere() {
+    let at = Math.floor(Date.now() / 600000);
+    for (const s of usedSlots().filter((x) => x <= at).sort((a, b) => b - a)) { if (at - s > 6) return (s + 1) * 600; at = s; }
+    return null;
   }
   const stageAgents = () => agents().sort((x, y) => (y.availability === "working") - (x.availability === "working") || y.completed - x.completed).slice(0, 4);
   function stagePanels() {
@@ -3286,11 +3396,11 @@
       {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, stat("Open", String(f.open)), stat("Blocked", String(f.blocked)), stat("Need you", String(f.needs))),
         list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), "No task is open."))},
       {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), "Nothing needs you right now."))},
+      f.blocked && {id: "blocked", node: panel("Blocked", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS.blocked[1]).slice(0, 4).map((t) => row(t, "Blocked")), ""))},
+      f.running.length && {id: "running", node: panel("Running now", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS["in-flight"][1]).slice(0, 4).map((t) => row(t, "Running")), ""))},
       f.qa && {id: "qa", node: panel("QA reviews", {more: ["All reviews", link("qa")]}, h("div", {class: "stat-row"}, stat("Open", String(f.qa.open)), stat("Passed", String(f.qa.passed)), stat("Changes needed", String(f.qa.changes))))},
     ].filter(Boolean);
-    // Alternate them, so the agents' cards don't all sit on one side of the ring.
-    const out = []; while (cards.length || rest.length) { if (rest.length) out.push(rest.shift()); if (cards.length) out.push(cards.shift()); }
-    return out;
+    return [...rest, ...cards];                    // the stage opens the ones its briefing talks about, in that order
   }
   const bandData = new Uint8Array(128);
   function stageVoice() {
@@ -3317,7 +3427,7 @@
   function stageGreeting() {
     let last = null;
     try { last = localStorage.getItem("jarvis.greeted"); } catch (_) { /* private mode */ }
-    const text = window.QuadrahelmStage.greeting(state.operator_name || "", Date.now(), usedSlots(), last);
+    const text = window.QuadrahelmStage.greeting(myName(), Date.now(), usedSlots(), last);
     try { localStorage.setItem("jarvis.greeted", text); } catch (_) { /* private mode */ }
     return text;
   }
@@ -3332,6 +3442,7 @@
       if (m.src) m.src.stop(audioCtx.currentTime + 2.5);
       return;
     }
+    if (cue === "last") { if (music && music.on) { clearInterval(music.duck); music.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 1.8); } return; }
     if (!prefs.introMusic || !audioCtx || !window.Worker) return;
     const play = (m, from) => {
       const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? m.build : 0; src.loopEnd = from ? m.clip.duration : m.build * 2 / 3;
@@ -3350,7 +3461,7 @@
       if (m.on) play(m, m.open ? m.build : 0);
     };
     m.maker.onerror = (e) => e.preventDefault();             // the intro works without it
-    m.maker.postMessage("make");
+    m.maker.postMessage(window.QuadrahelmStage.mood(stageFigures()));     // the same tune, played as the day is
   }
   // "Brief me", at any time: the same briefing as the intro's, panel by panel. Where the stage can't
   // be drawn, or motion is switched off, the question goes to Quadrahelm as before.
@@ -3360,6 +3471,7 @@
     if (window.QuadrahelmStage && window.QuadrahelmStage.isOpen()) window.QuadrahelmStage.close();
     return openStage("brief");
   }
+  const onScreen = (e) => { const r = e && e.offsetParent && e.getBoundingClientRect(); return r && r.width && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth ? r : null; };
   function openStage(start = "intro") {
     if (!window.QuadrahelmStage || !state) return false;
     const read = Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; }), loadControl()]);
@@ -3374,6 +3486,15 @@
         if (ok && window.QuadrahelmStage.isOpen()) startLive();
       }, hearing: () => !!live,
       quiet: (keep) => { stopSpeaking(); if (listening() && !(keep && live)) stopListening(); },
+      // Where the globe and each panel live on this page, so they can travel there. Only what is on screen counts.
+      globeSpot: () => onScreen($("orb-btn")), look: () => Look.matrix(Look.now),
+      // The page may be light behind it; the panels on their way home keep the dark they were drawn in.
+      leaving: () => {
+        const stage = document.querySelector(".stage"), now = getComputedStyle(document.documentElement);
+        for (const sheet of document.styleSheets) { let list; try { list = sheet.cssRules; } catch (_) { continue; } for (const r of list) if (r.selectorText && r.selectorText.startsWith(":root")) for (const k of r.style) if (k.startsWith("--") && stage) stage.style.setProperty(k, now.getPropertyValue(k)); }
+        applyTheme();
+      },
+      panelSpot: (id, box) => { const name = (box.querySelector("h2") || {}).textContent, head = [...document.querySelectorAll("main h2")].find((x) => x.textContent === name && !x.closest(".stage")); return onScreen(head && (head.closest(".panel") || head.closest("section"))); },
       closed: () => { applyTheme(); showTour(false); }});
     if (!opened) applyTheme(); else stageMusic("make");
     return opened;
