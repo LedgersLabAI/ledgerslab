@@ -1,0 +1,300 @@
+"""A large change reviewed by several vendors at once (runtime/qa_team.py). No paid call."""
+import json
+import re
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from runtime import qa, qa_team
+from tests.test_qa import GH, HEAD1, LOGIN, SECRET, WS, AJ, answer, pr
+
+
+def patch(lines, start=1, hunks=1):
+    return "\n".join(f"@@ -{start + h * 500},0 +{start + h * 500},{lines} @@\n"
+                     + "\n".join(f"+value_{h}_{i} = {i}  # {'x' * 60}" for i in range(lines)) for h in range(hunks))
+
+
+def big(count=4, lines=250):
+    return [{"filename": f"runtime/m{i}.py", "status": "modified", "additions": lines, "deletions": 0,
+             "patch": patch(lines) + f"\n+def outward_{i}(a, b):"} for i in range(count)]
+
+
+class Vendor:
+    """Answers each request with ``reply(prompt)``; keeps how many ran at once."""
+
+    now, most, lock = 0, 0, threading.Lock()
+
+    def __init__(self, vendor, reply=None, cost=0.1, pause=0.0):
+        self.vendor, self.name, self.model = vendor, "openrouter", f"{vendor}/m1"
+        self.reply, self.cost, self.pause, self.calls = reply or (lambda text: answer()), cost, pause, []
+
+    def chat(self, system, messages, max_tokens, task):
+        text = messages[0]["content"]
+        with Vendor.lock:
+            Vendor.now += 1
+            Vendor.most = max(Vendor.most, Vendor.now)
+            self.calls.append(text)
+        try:
+            time.sleep(self.pause)
+            out = self.reply(text)
+            if isinstance(out, Exception):
+                raise out
+            return SimpleNamespace(text=out, vendor=self.vendor, model=self.model, cost_usd=self.cost, measured=True)
+        finally:
+            with Vendor.lock:
+                Vendor.now -= 1
+
+
+def part_of(text):
+    found = re.search(r"You have part (\d+) of", text)
+    return found.group(1) if found else "fit"
+
+
+def setup(vendors, files=None, **kw):
+    Vendor.now = Vendor.most = 0
+    gh = GH([pr()], files=files if files is not None else big())
+    ctx = qa.Context(gh, LOGIN, SECRET, vendors, {AJ}, team=True,
+                     make_ws=lambda branch: WS(gh, 7), **kw)
+    return gh, ctx
+
+
+def recs(gh, kind=None):
+    return [r for r in qa.records(gh, 7, LOGIN, SECRET) if kind in (None, r["kind"])]
+
+
+def three(**kw):
+    return [Vendor(v, **kw) for v in ("openai", "x-ai", "deepseek", "z-ai")]
+
+
+# ---------------------------------------------------------------- splitting ---
+
+@pytest.mark.parametrize("files", [
+    big(1), big(4), big(30, 100), big(60, 40),
+    [{"filename": "a.js", "status": "added", "patch": patch(200, hunks=9)}],
+    [{"filename": "a.js", "status": "added", "patch": patch(4000)}, *big(3, 10)],
+])
+def test_every_line_of_the_diff_is_in_exactly_one_part(files):
+    parts = qa_team.split(files)
+    assert 1 <= len(parts) <= qa_team.MAX_PARTS
+    text = "\n".join(p["diff"] for p in parts)
+    given = [ln for f in files for ln in f["patch"].splitlines()]
+    kept = [ln for ln in text.splitlines() if ln and not ln.startswith("--- ")]
+    assert sorted(kept) == sorted(given)
+    assert {n for p in parts for n in p["names"]} == {f["filename"] for f in files}
+
+
+def test_a_file_stays_next_to_its_test_and_hunks_stay_whole():
+    small = [{"filename": n, "status": "modified", "patch": patch(200)}
+             for n in ("runtime/alpha.py", "runtime/beta.py", "tests/test_alpha.py", "tests/test_beta.py")]
+    assert [p["names"] for p in qa_team.split(small)] == [["runtime/alpha.py"], ["tests/test_alpha.py"],
+                                                          ["runtime/beta.py"], ["tests/test_beta.py"]] or \
+        all({qa_team._family(n) for n in p["names"]} != {"alpha", "beta"} for p in qa_team.split(small))
+    long = [{"filename": "a.js", "status": "added", "patch": patch(200, hunks=6)}]
+    parts = qa_team.split(long)
+    assert len(parts) > 1
+    assert all(re.search(r"piece \d of \d\)\n@@ ", p["diff"]) for p in parts)      # each keeps its line numbers
+
+
+def test_the_outline_names_every_file_and_what_others_can_depend_on():
+    files = [*big(2), {"filename": "logo.png", "status": "added"}]
+    text = qa_team.outline(files, qa_team.split(files))
+    assert "+def outward_0(a, b):" in text and "logo.png (added" in text and "no text diff" in text
+    assert "value_0_7" not in text
+    many = [{"filename": f"f{i}.py", "status": "added", "patch": "+def f():\n" * 900} for i in range(9)]
+    assert "cut short" in qa_team.outline(many, []) and len(qa_team.outline(many, [])) < qa_team.OUTLINE_CHARS + 500
+
+
+# --------------------------------------------------------------- the review ---
+
+def test_off_by_default_and_a_small_change_keeps_one_reviewer():
+    gh, ctx = setup(three())
+    ctx.team = False
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert sum(len(p.calls) for p in ctx.providers) == 1 and "team" not in recs(gh, "review")[0]
+    gh, ctx = setup(three(), files=big(1, 20))
+    qa.step(ctx, pr())
+    assert sum(len(p.calls) for p in ctx.providers) == 1
+    gh, ctx = setup(three(), once="2027-01-08")
+    qa.step(ctx, pr())
+    assert sum(len(p.calls) for p in ctx.providers) == 1
+
+
+def test_a_large_change_is_reviewed_by_three_vendors_at_once():
+    gh, ctx = setup(three(pause=0.1))
+    out = qa.step(ctx, pr())
+    assert out["status"] == "reviewed: qa:pass"
+    record = recs(gh, "review")[0]
+    asked = [part_of(t) for p in ctx.providers for t in p.calls]
+    assert sorted(asked) == ["1", "2", "3", "4", "fit"]
+    assert Vendor.most >= 3
+    assert record["qa_vendors"] == ["deepseek", "openai", "x-ai"]       # z-ai stays free to fix
+    assert [t["part"] for t in record["team"]] == ["1", "2", "3", "4", "fit"]
+    assert record["cost_usd"] == pytest.approx(0.5) and record["counted_usd"] == pytest.approx(0.5)
+    assert qa._counted(recs(gh)) == pytest.approx(0.5)
+    comment = next(b for b in gh.bodies() if "by a team" in b)
+    assert "**5 reviews at the same time**" in comment and "Across all parts" in comment
+
+
+def test_the_author_never_reviews_a_part():
+    author = Vendor("anthropic")
+    gh, ctx = setup([author, *three()])
+    qa.step(ctx, pr())
+    assert author.calls == [] and "anthropic" not in recs(gh, "review")[0]["qa_vendors"]
+
+
+def test_one_part_with_a_bug_is_enough_to_ask_for_changes():
+    bug = {"severity": "blocker", "file": "runtime/m2.py", "line": 3, "problem": "Loses money.", "fix": "Do not."}
+    gh, ctx = setup(three(reply=lambda t: answer("changes", [bug]) if part_of(t) == "3" else answer()))
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:changes"
+    record = recs(gh, "review")[0]
+    assert [i["problem"] for i in record["items"]] == ["Loses money."]
+    assert [t["verdict"] for t in record["team"]] == ["pass", "pass", "changes", "pass", "pass"]
+
+
+def test_nobody_who_reviewed_a_part_may_fix_or_sign_off():
+    gh, ctx = setup(three(reply=lambda t: answer("changes")))
+    qa.step(ctx, pr())
+    last = recs(gh, "review")[0]
+    assert qa._fixer_excluded(last, recs(gh), set(), True) >= {"openai", "x-ai", "deepseek"}
+    assert qa.pick(ctx.providers, qa._fixer_excluded(last, recs(gh), set(), True)).vendor == "z-ai"
+
+
+# ---------------------------------------------------------------- failures ---
+
+def test_only_the_failed_part_goes_to_another_vendor():
+    fails = Vendor("openai", reply=lambda t: "")
+    gh, ctx = setup([fails, *three()[1:]])
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    lost = [part_of(t) for t in fails.calls]
+    asked = [part_of(t) for p in ctx.providers if p is not fails for t in p.calls]
+    assert sorted(asked) == ["1", "2", "3", "4", "fit"]
+    assert len(lost) == len(set(lost))
+    assert {r["part"] for r in recs(gh, "attempt")} == set(lost)
+
+
+def test_a_vendor_that_is_down_costs_one_request_not_one_per_part():
+    down = Vendor("openai", reply=lambda t: type("E", (Exception,), {"possibly_billed": True})())
+    gh, ctx = setup([down, *three()[1:]])
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert len(down.calls) == 1
+
+
+def test_a_slow_vendor_holds_only_one_part():
+    slow = Vendor("openai", pause=0.6)
+    gh, ctx = setup([slow, *three(pause=0.01)[1:]])
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert len(slow.calls) == 1
+
+
+def test_an_unread_part_means_no_verdict_and_the_rest_is_not_paid_for_twice():
+    gh, ctx = setup(three(reply=lambda t: "" if part_of(t) == "2" else answer()))
+    out = qa.step(ctx, pr())
+    assert "no independent reviewer" in " ".join(gh.bodies()) and not recs(gh, "review")
+    assert "reviewed" not in out["status"]
+    kept = {r["part"] for r in recs(gh, "part")}
+    assert kept and "2" not in kept
+    paid = sum(len(p.calls) for p in ctx.providers) * 0.1
+    assert qa._counted(recs(gh)) == pytest.approx(paid) == pytest.approx(qa._measured(recs(gh)))
+
+
+def test_a_later_pass_goes_on_from_the_parts_already_read():
+    stopped = []
+    vendors = three()
+    gh, ctx = setup(vendors, stopped=lambda: len([1 for p in vendors for _ in p.calls]) >= 3 and not stopped)
+    with pytest.raises(qa.Deferred):
+        qa.step(ctx, pr())
+    kept = {r["part"] for r in recs(gh, "part")}
+    assert len(kept) == 3
+    before = qa._counted(recs(gh))
+    assert before == pytest.approx(0.3)                      # the reservation is resolved
+    stopped.append("go on")
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    asked = [part_of(t) for p in vendors for t in p.calls]
+    assert sorted(asked) == ["1", "2", "3", "4", "fit"]      # none of them twice
+    assert recs(gh, "review")[0]["cost_usd"] == pytest.approx(0.2)
+    assert qa._counted(recs(gh)) == pytest.approx(0.5)
+
+
+def test_a_saved_part_does_not_count_for_a_changed_diff_or_another_head():
+    vendors = three()
+    gh, ctx = setup(vendors, stopped=lambda: len([1 for p in vendors for _ in p.calls]) >= 3)
+    with pytest.raises(qa.Deferred):
+        qa.step(ctx, pr())
+    parts = qa_team.plan(ctx, qa.material(gh, pr(), HEAD1, {AJ}), HEAD1, [])
+    allowed = {"openai", "x-ai", "deepseek"}
+    assert len(qa_team._saved(recs(gh), HEAD1, parts, allowed)) == 3
+    assert not qa_team._saved(recs(gh), "b" * 40, parts, allowed)
+    assert not qa_team._saved(recs(gh), HEAD1, [{**p, "digest": "x"} for p in parts], allowed)
+    assert not qa_team._saved(recs(gh), HEAD1, parts, {"z-ai"})
+
+
+# ------------------------------------------------------------------- limits ---
+
+def priced(vendors, worst):
+    """Every request could cost ``worst`` by the price list."""
+    for p in vendors:
+        p.budget = SimpleNamespace(price=lambda name, model: (0.0, 0.0))
+    return vendors
+
+
+def test_requests_in_flight_never_pass_the_limit_together(monkeypatch):
+    monkeypatch.setattr(qa, "worst_case", lambda *a: 1.0)
+    vendors = three(pause=0.05, cost=0.2)
+    gh, ctx = setup(vendors, per_pr_usd=2.5)
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert Vendor.most == 2                                   # a third could have cost past $2.50
+    assert qa._counted(recs(gh)) == pytest.approx(1.0)
+
+
+def test_the_limit_stops_a_team_and_keeps_what_was_read(monkeypatch):
+    monkeypatch.setattr(qa, "worst_case", lambda *a: 1.0)
+    gh, ctx = setup(three(cost=0.6), per_pr_usd=2.0)
+    assert "limit" in qa.step(ctx, pr())["status"]
+    assert len(recs(gh, "part")) == 2 and not recs(gh, "review")
+    assert qa._counted(recs(gh)) == pytest.approx(1.2)
+
+
+# ---------------------------------------------------- criteria and checklist ---
+
+def review(verdict="pass", findings=(), previous=(), criteria=(), vendor="openai", asked=False):
+    return qa.Review(verdict, "Checked.", list(findings), list(previous), list(criteria), vendor, f"{vendor}/m1",
+                     0.1, asked)
+
+
+def joined(reviews, previous=(), ids=()):
+    parts = [{"key": str(i), "names": ["a.py"]} for i in range(len(reviews))]
+    return qa_team.combine({"criteria_ids": list(ids)}, parts, {str(i): r for i, r in enumerate(reviews)},
+                           list(previous), {str(i) for i in range(len(reviews))})
+
+
+@pytest.mark.parametrize("said, verdict", [
+    (("unclear", "met"), "pass"), (("unclear", "unclear"), "changes"), (("met", "not met"), "changes")])
+def test_a_criterion_needs_one_reviewer_who_confirms_it_and_none_who_denies_it(said, verdict):
+    rs = [review(criteria=[{"id": "C1", "criterion": "Works", "status": s, "evidence": ""}]) for s in said]
+    assert joined(rs, ids=["C1"]).verdict == verdict
+
+
+ITEM = {"id": "R1-F1", "severity": "blocker", "file": "", "line": None, "problem": "Old bug.", "fix": ""}
+
+
+@pytest.mark.parametrize("said, verdict", [
+    ((("unresolved", ""), ("resolved", "gone")), "pass"),              # left out by one, closed by the other
+    ((("unresolved", ""), ("unresolved", "")), "changes"),             # nobody settled it
+    ((("resolved", "gone"), ("unresolved", "still there")), "changes")])
+def test_an_earlier_finding_needs_one_reviewer_who_closes_it_and_none_who_does_not(said, verdict):
+    rs = [review("changes", previous=[{**ITEM, "status": s, "note": n}]) for s, n in said]
+    assert joined(rs, previous=[ITEM]).verdict == verdict
+
+
+def test_a_reviewer_who_asks_for_changes_without_a_finding_still_blocks():
+    assert joined([review(), review("changes", asked=True)]).verdict == "changes"
+    assert qa.parse(json.dumps({"verdict": "changes", "findings": []})).asked_for_changes is True
+
+
+def test_the_live_command_reads_the_setting():
+    from pathlib import Path
+    source = Path("runtime/__main__.py").read_text()
+    assert 'team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on"' in source
+    assert qa.Context(None, "", b"", [], set()).team is False

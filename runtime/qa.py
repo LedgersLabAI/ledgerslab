@@ -267,6 +267,8 @@ class Review:
     vendor: str = ""
     model: str = ""
     cost_usd: float | None = None
+    asked_for_changes: bool = False  # the model wrote "changes" itself, whatever its findings
+    team: list = field(default_factory=list)       # who read which part (runtime/qa_team.py)
 
 
 def safe(text) -> str:
@@ -490,6 +492,11 @@ def elastic_authors(gh, issue: int, pr: dict, login: str, secret: bytes) -> set[
     return vendors
 
 
+def judges(reviews: list) -> set[str]:
+    """Every vendor that reviewed in these records: each one of a team, not only the last."""
+    return {str(v) for r in reviews for v in [r.get("qa_vendor"), *(r.get("qa_vendors") or [])] if v}
+
+
 def ranked(providers: list, ranking: list | None) -> list:
     """Reviewers in order of measured catch rate (the benchmark's planted-bug
     review cases, ``LEDGERSLAB_QA_RANKING``), else the configured order."""
@@ -659,7 +666,7 @@ def material(gh, pr: dict, head: str, trusted: set = frozenset()) -> dict:
     diff = "\n\n".join(patches)
     if len(diff) > MAX_PATCH_CHARS:
         raise DiffTooLong(f"the diff is {len(diff):,} characters; the limit is {MAX_PATCH_CHARS:,}")
-    context, used = [], 0
+    context, contexts, used = [], {}, 0
     for f in files:
         if f.get("status") == "removed" or not f.get("patch"):
             continue
@@ -667,11 +674,12 @@ def material(gh, pr: dict, head: str, trusted: set = frozenset()) -> dict:
         if text is None or used + len(text) > MAX_CONTEXT_CHARS:
             continue
         used += len(text)
+        contexts[f["filename"]] = text
         context.append(f"=== {f['filename']} at {head[:7]} ===\n{text}")
     base = (pr.get("base") or {}).get("ref") or "staging"
     linked, accept, ids, ignored = criteria(gh, pr, trusted)
     return {"files": files, "names": [f["filename"] for f in files], "diff": diff,
-            "context": "\n\n".join(context), "binary": binary,
+            "context": "\n\n".join(context), "contexts": contexts, "binary": binary,
             "rules": _rules(gh, base)[:12_000],
             "check": REQUIRED_CHECK,
             "title": pr.get("title") or "", "body": (pr.get("body") or "")[:6000],
@@ -817,7 +825,7 @@ def _parse(text: str, previous: list, expected_criteria: list) -> Review | None:
                 or any(c["status"] == "not met" for c in crits)
                 or data.get("verdict") == "changes")
     return Review("changes" if blocking else "pass", clean(str(data.get("summary") or ""))[:900],
-                  findings, checklist, crits)
+                  findings, checklist, crits, asked_for_changes=data.get("verdict") == "changes")
 
 
 def numbered(r: Review, rnd: int) -> list:
@@ -1018,6 +1026,13 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
              (f"**Verdict: `qa:{verdict}`** · round {rnd} · CI `{safe(check)}`: {ci} · "
               f"author: {author}" + (f" · reviewer chosen by {chosen_by}" if chosen_by else "")),
              "", safe(r.summary)]
+    if r.team:
+        lines[0] = f"## {kind} by a team (Quadrahelm QA, none of them the author) of {head}"
+        lines += ["", f"**{len(r.team)} reviews at the same time**, every line of the diff in one of them:", ""]
+        lines += [f"- {'Across all parts' if t['part'] == 'fit' else 'Part ' + t['part']}: "
+                  f"`{safe(t['vendor'])}/{safe(t['model'].split('/')[-1])}`"
+                  + (f", {t['files']} file{'' if t['files'] == 1 else 's'}" if t["files"] else "")
+                  + f": {'pass' if t['verdict'] == 'pass' else 'changes'}" for t in r.team]
     if record.get("verdict") == "advisory":
         lines[0] = f"## Advisory QA review (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`) of {head}"
         lines[2] = f"**Advisory only** · round {rnd} · CI `{safe(check)}`: {ci} · author: {author}"
@@ -1283,6 +1298,7 @@ class Context:
     # models are compared on real work.
     once: str = ""
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
+    team: bool = False             # a large change is reviewed by several vendors at once (runtime/qa_team.py)
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1316,7 +1332,8 @@ class Context:
                                f"and the next request could add up to ${reserve:.2f}")
 
 
-PAID = ("review", "attempt", "fix", "signoff", "superseded")
+PAID = ("review", "attempt", "part", "fix", "signoff", "superseded")
+INTERIM = ("attempt", "part")      # carry their own share of a step that is not over yet
 
 
 def _moved(ctx: Context, pr: dict, head: str, result, spend: Spend, kind: str) -> dict | None:
@@ -1333,11 +1350,11 @@ def _moved(ctx: Context, pr: dict, head: str, result, spend: Spend, kind: str) -
     except Exception as exc:  # noqa: BLE001  can't confirm the head: no verdict, but the spend is recorded
         why, status = (f"GitHub could not confirm that `{head[:7]}` is still the head ({type(exc).__name__}), "
                        "so no verdict is given; a later pass reviews it again."), "unconfirmed"
-    # Only the final, readable reply: earlier unreadable replies already have their own records.
+    # Only the readable replies: earlier unreadable replies already have their own records.
     ctx.say(n, note_comment(f"{kind} not posted", why, ctx.secret,
                             spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                         "kind": "superseded", "qa_vendor": result.vendor,
-                                        "cost_usd": result.cost_usd, "at": ctx.clock()})))
+                                        "cost_usd": result.cost_usd, "at": ctx.clock()}, remainder=True)))
     return {"pr": n, "status": f"deferred: the head {'moved during' if status == 'moved' else 'was not confirmed after'}"
                                " the review", "vendor": result.vendor}
 
@@ -1440,11 +1457,11 @@ def _counted(history: list) -> float:
     unknown is never zero. An allowance, not a measurement: see ``_measured``."""
     # Only a terminal record resolves a reservation; an intermediate attempt does not (QA on #227, R1-F2).
     resolved = {r.get("reserve") for r in history
-                if r.get("kind") not in ("reserve", "attempt") and r.get("reserve")}
+                if r.get("kind") != "reserve" and r.get("kind") not in INTERIM and r.get("reserve")}
     attempted: dict = {}
     for r in history:
         c = r.get("counted_usd")
-        if r.get("kind") == "attempt" and r.get("reserve") and isinstance(c, (int, float)) \
+        if r.get("kind") in INTERIM and r.get("reserve") and isinstance(c, (int, float)) \
                 and not isinstance(c, bool) and c >= 0:
             attempted[r["reserve"]] = attempted.get(r["reserve"], 0.0) + c
     total = 0.0
@@ -1618,6 +1635,7 @@ def _outgrown(record: dict) -> bool:
 
 def step(ctx: Context, pr: dict) -> dict:
     """Take one pull request one step. Returns what happened."""
+    from . import qa_team
     n, head = pr["number"], pr["head"]["sha"]
     rec = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head}
     history = records(ctx.gh, n, ctx.login, ctx.secret)
@@ -1689,7 +1707,10 @@ def step(ctx: Context, pr: dict) -> dict:
     except AuthorshipUnproven as exc:
         return _stop(ctx, n, head, "a person decides", str(exc), "authorship not proven")
     fixers = fixed_by(fixes)
-    silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"}
+    team = qa_team.wanted(ctx, m)
+    # A vendor whose reply a team could not read is left out of that part only.
+    silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"
+              and not (team and r.get("part") and not r.get("error"))}
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
@@ -1702,8 +1723,9 @@ def step(ctx: Context, pr: dict) -> dict:
     _reserve(ctx, n, head, "review", spend, history)
     asked = time.monotonic()
     try:
-        result = _ask(ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head,
-                      total, spend)
+        result = (qa_team.ask if team else _ask)(
+            ctx, pr, m, ci, lessons, known, previous, authors | fixers | silent, sticky, head, total, spend,
+            **({"history": here} if team else {}))
     except LimitReached as exc:
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
@@ -1737,6 +1759,8 @@ def step(ctx: Context, pr: dict) -> dict:
     rnd = len(reviews) + 1
     record = {**rec, "kind": "review", "round": rnd, "verdict": result.verdict, "qa_vendor": result.vendor,
               "qa_model": result.model, "cost_usd": result.cost_usd, "ci": ci, "authors": sorted(authors),
+              **({"qa_vendors": sorted({t["vendor"] for t in result.team}), "team": result.team}
+                 if result.team else {}),
               "fixable": can_fix, "items": numbered(result, rnd) if result.verdict == "changes" else [],
               "resolved": [i["id"] for i in result.previous if i["status"] == "resolved"],
               # A third-vendor sign-off is skipped only when every fix was made
@@ -1753,7 +1777,7 @@ def step(ctx: Context, pr: dict) -> dict:
     author = ", ".join(sorted(authors)) if known else "unknown (independence not proven)"
     if (moved := _moved(ctx, pr, head, result, spend, "review")) is not None:
         return moved
-    spend.note(record)
+    spend.note(record, remainder=True)
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
@@ -1771,7 +1795,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     the passed head afresh. If it disagrees, a person decides: two independent
     models disagreeing is not settled by another round."""
     n, head = pr["number"], pr["head"]["sha"]
-    reviewers = {r.get("qa_vendor") for r in history if r.get("kind") == "review"}
+    reviewers = judges([r for r in history if r.get("kind") == "review"])
     fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
@@ -1836,8 +1860,7 @@ def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = Fal
     """Vendors that may not fix this head: this round's reviewer, every vendor that
     judged this pull request in any round or sign-off, and every vendor that already
     failed on this head. With qa_fixes (AJ, 31 Dec 2026) also every author of the change."""
-    judges = {r.get("qa_vendor") for r in history if r.get("kind") in ("review", "signoff") and r.get("qa_vendor")}
-    return {last.get("qa_vendor"), *judges, *failed, *((last.get("authors") or []) if qa_fixes else [])}
+    return {*judges([last, *(r for r in history if r.get("kind") in ("review", "signoff"))]), *failed, *((last.get("authors") or []) if qa_fixes else [])}
 
 
 def fixer_left(ctx: Context, pr: dict) -> bool:

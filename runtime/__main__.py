@@ -1223,6 +1223,7 @@ def cmd_qa(args) -> int:
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
                          chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
+                         team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
