@@ -201,6 +201,12 @@ class Budget:
     def price(self, provider: str, model: str) -> tuple[float, float] | None:
         return self.prices.get((provider, model))
 
+    def week_left(self) -> float | None:
+        """What the weekly limit still allows, by this ledger; None without one."""
+        if self.policy is None or self.policy.weekly_usd is None:
+            return None
+        return self.policy.weekly_usd - self.spent(since=self.store.clock() - WEEK_SECONDS)
+
     def spent(self, provider: str | None = None, day: str | None = None,
               task: str | None = None, since: float | None = None) -> float:
         """Estimated spend from known prices (unpriced calls count as 0)."""

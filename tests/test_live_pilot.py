@@ -333,7 +333,7 @@ SAFE_KEY = {"label": "existing-weekly-key", "limit": 250, "limit_reset": "weekly
             "usage_weekly": 40, "byok_usage_weekly": 0}
 
 
-@pytest.mark.parametrize("unsafe", [{"limit": None}, {"limit": 251}, {"limit_reset": "monthly"},
+@pytest.mark.parametrize("unsafe", [{"limit": None}, {"limit_reset": "monthly"},
                                     {"limit_reset": "daily"}, {"usage_weekly": None},
                                     {"byok_usage_weekly": None}, {"limit_remaining": 300},
                                     {"label": "other-key"}, {"is_management_key": True}])
@@ -367,7 +367,7 @@ def test_current_key_endpoint_reports_a_masked_label_for_the_key_in_use():
 
 
 @pytest.mark.parametrize("unsafe,reason", [
-    ({"limit": None}, "no positive credit limit"), ({"limit": 251}, "above the configured weekly"),
+    ({"limit": None}, "no positive credit limit"),
     ({"limit_reset": "monthly"}, "reset weekly or never"), ({"usage_weekly": None}, "usage_weekly"),
     ({"byok_usage_weekly": None}, "byok_usage_weekly"), ({"limit_remaining": 300}, "limit_remaining"),
     ({"is_management_key": True}, "management")])
@@ -398,6 +398,15 @@ def test_weekly_budget_counts_aggregate_provider_and_byok_charges():
                   {**included, "usage_weekly": 240}):
         with pytest.raises(ProviderError, match="weekly OpenRouter budget exhausted"):
             weekly_remaining({**SAFE_KEY, **spent}, 250)
+
+
+def test_a_key_limit_above_the_cap_never_raises_what_may_be_spent():
+    """AJ, 30 Dec 2026: a higher key limit doesn't stop the agents, and doesn't give them more."""
+    raised = {**SAFE_KEY, "limit": 439, "limit_remaining": 399}
+    assert weekly_remaining(raised, 250) == 210                       # 250-40, not 399
+    for spent in (250, 300):
+        with pytest.raises(ProviderError, match="weekly OpenRouter budget exhausted"):
+            weekly_remaining({**raised, "usage_weekly": spent}, 250)
 
 
 def test_byok_outside_the_provider_ceiling_fails_closed():

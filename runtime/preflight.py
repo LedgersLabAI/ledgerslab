@@ -28,9 +28,10 @@ def _check(out: list, name: str, fn) -> bool:
         return False
 
 
-def _openrouter_key(env, out: list, share, in_round: bool = False) -> None:
+def _openrouter_key(env, out: list, share, in_round: bool = False, warnings: list | None = None) -> None:
     """The agents' key: label, reachable metadata, and a limit that bounds the
-    week inside their share (the same rules the paid path enforces)."""
+    week (the same rules the paid path enforces). A limit above the agents' share
+    is a warning, not a problem: the share is held before every call (AJ, 30 Dec 2026)."""
     from .__main__ import agents_week_ceiling
     from .pilot_spend import masked_key_matches, urllib_transport
     key = (env.get("LEDGERSLAB_PILOT_OPENROUTER_KEY") or "").strip()
@@ -60,8 +61,10 @@ def _openrouter_key(env, out: list, share, in_round: bool = False) -> None:
         return
     if not _check(out, "openrouter", lambda: agents_week_ceiling(data)):
         return
-    if share is not None and agents_week_ceiling(data) > share:
-        out.append("openrouter: the key limit is above agents_weekly_usd, the agents' share")
+    if warnings is not None and share is not None and agents_week_ceiling(data) > share:
+        warnings.append(f"openrouter: the key's limit is above agents_weekly_usd. The agents still stop at ${share:g} "
+                        "a week, but OpenRouter would stop them only at the key's own limit if that count went wrong. "
+                        "To change what they may spend, change agents_weekly_usd")
 
 
 def _layer(env, out: list) -> None:
@@ -160,8 +163,9 @@ def _controls(env, out: list, pilot: list[str]) -> None:
                        "are refused. Register it in the Control Centre, or remove it from the settings")
 
 
-def problems(env) -> list[str]:
-    """Every problem the paid paths would trip on, in one list."""
+def problems(env, warnings: list | None = None) -> list[str]:
+    """Every problem the paid paths would trip on, in one list. What is worth
+    knowing but stops nothing is added to ``warnings``."""
     from .autonomous import settings
     out: list[str] = []
     resolved = None
@@ -179,7 +183,8 @@ def problems(env) -> list[str]:
             out.append("settings: QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB, "
                        "the agents' fixed share of the weekly budget")
     _check(out, "openrouter", lambda: _openrouter_key(
-        env, out, share, in_round=bool(repos) and bool((env.get("LEDGERSLAB_QA_NO_STORAGE_ROUND") or "").strip())))
+        env, out, share, in_round=bool(repos) and bool((env.get("LEDGERSLAB_QA_NO_STORAGE_ROUND") or "").strip()),
+        warnings=warnings))
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         _layer(env, out)
     _qa_app(env, out)
