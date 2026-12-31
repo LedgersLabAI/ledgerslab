@@ -14,6 +14,7 @@ from datetime import date
 from .core.cases import Cases, Recheck
 from .core.exam import Question, Score, sit
 from .core.rulebook import Rulebook, RuleSet
+from .market_rules import Outcome, Rules, gaps
 from .settlement import Terms
 
 # Never offered. An operator can add to this list and can't take from it.
@@ -65,7 +66,8 @@ def draft(s: Story, countries: tuple[str, ...], licences: tuple[str, ...], ruleb
     names = sorted(s.sources)
     rules = (f"Yes if {' and '.join(names) or '[no source]'} say that it happened by the end of {s.by.isoformat()} "
              f"(UTC). Otherwise no. If they disagree, or say nothing by {s.result_by.isoformat()}, a person decides "
-             "under the published dispute rules. If it can no longer happen, the answer is no.")
+             "under the published dispute rules. If it is cancelled, postponed past that day or can no longer "
+             "happen, the answer is no. A correction by a source counts until the dispute period ends.")
     out: list[tuple[str, str]] = []
     text = f"{s.subject} {s.event} {s.topic}".lower()
     for name, words in {**(also_banned or {}), **BANNED}.items():
@@ -96,6 +98,9 @@ def draft(s: Story, countries: tuple[str, ...], licences: tuple[str, ...], ruleb
             out.append(("MC-7", f"{country}: nobody has written down that {s.topic} markets are allowed"))
     if question.lower() in {q.lower() for q in open_questions}:
         out.append(("MC-8", "this market is already open"))
+    # The same check that any other market gets before it opens.
+    out += [("MC-9", gap) for rule, gap in gaps(Rules(s.ref, question, rules, (Outcome("yes"), Outcome("no")),
+                                                      tuple(s.sources))) if rule != "MR-8" or s.sources]
     terms = Terms(s.ref, question, frozenset({"yes", "no"}), frozenset(s.sources), hour(today),
                   hour(s.result_by) + 24)
     return Draft(s.ref, question, rules, s.topic, s.by, terms, tuple(out))
