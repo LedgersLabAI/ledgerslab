@@ -16,6 +16,7 @@ from specialists.wallet_screening.policy import Policy
 from specialists.wallet_screening.providers import CLIENTS, TRM, Arkham, Chainalysis, live_clients
 from specialists.wallet_screening.records import Payout, Transfer, wallet_key
 from specialists.wallet_screening.tracing import percentages, trace
+from specialists.wallet_screening.try_wallets import try_wallets
 
 OUT, IN = wallet("out"), wallet("in")
 
@@ -92,6 +93,10 @@ def test_a_client_that_crashes_and_one_that_is_missing_both_hold(world):
     ("chainalysis", {"addressIdentifications": [{"category": "sanctions"}]}, "escalate"),
     ("chainalysis", {"status": "IN_PROGRESS",
                      "addressIdentifications": [{"category": "sanctions"}]}, "escalate"),
+    ("chainalysis", {"status": "IN_PROGRESS", "cluster": {"name": "OFAC list"}}, "escalate"),
+    ("chainalysis", {"status": "IN_PROGRESS", "cluster": {"name": "A", "category": "ofac"}}, "escalate"),
+    ("chainalysis", {"status": "IN_PROGRESS",
+                     "exposures": [{"category": "sanctioned entity", "value": 5}]}, "escalate"),
     ("arkham", {"sanctioned_1hop_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3}, "escalate"),
     ("arkham", {"sanctions_score": 3, "exposure": [
@@ -228,7 +233,9 @@ def test_live_use_is_off_until_a_person_switches_it_on():
 @pytest.mark.parametrize("text", [
     '{"required": ["trm"]}', '{"hold_level": "severe"}',
     '{"source_check_usd": "NaN"}', '{"source_check_usd": -1}', '{"min_explained_pct": 101}',
-    '{"min_explained_pct": true}', '{"ignore_sanctions": true}', '[]'])
+    '{"providers": []}', '{"providers": ["arkham", "trm"]}', '{"providers": ["chainalysis", "x"]}',
+    '{"providers": "chainalysis"}', '{"providers": ["chainalysis", "chainalysis"]}',
+    '{"providers": [["chainalysis"]]}', '{"min_explained_pct": true}', '{"ignore_sanctions": true}', '[]'])
 def test_a_policy_that_is_malformed_or_loosens_a_fixed_rule_is_refused(text):
     with pytest.raises(ValueError):
         Policy.load(text)
@@ -460,3 +467,70 @@ def test_the_key_check_skips_a_missing_key_and_never_shows_a_failing_one(world):
     assert "key-123" not in " ".join(check(on, lambda *a: (200, b'{"key-123": "key-123"}')))
     spaced = check({**on, "WALLET_SCREENING_CHAINALYSIS_KEY": "key 123"}, world.transport)
     assert "not asked" in spaced[0] and "123" not in spaced[0] and world.calls == []
+
+
+def test_a_reply_without_a_status_never_clears(world):
+    def without_status(method, url, headers, body, timeout):
+        code, raw = world.transport(method, url, headers, body, timeout)
+        return code, json.dumps({k: v for k, v in json.loads(raw).items() if k != "status"}).encode()
+    screener = world.chainalysis_only()
+    assert screener.screen(payout())["outcome"] == "clear"
+    screener.clients = [Chainalysis("k", without_status)]
+    assert rules(screener.screen(payout(n="2"))) == {"WS-1"}
+
+
+@pytest.mark.parametrize("reply, usd, found", [
+    ({}, "100", set()), ({}, "10000", {"WS-6"}), ({"risk": "High"}, "100", {"WS-4"}),
+    ({"status": "IN_PROGRESS"}, "100", {"WS-1"}),
+    ({"exposures": [{"category": "sanctioned entity", "value": 5}]}, "100", {"WS-2"}),
+    ({"exposures": [{"category": "mixing", "value": 5}]}, "100", {"WS-8"}),
+    ({"exposures": [{"category": "mixing", "value": 0}]}, "100", set()),
+    ({"cluster": {"name": "Shop", "category": "darknet market"}}, "100", {"WS-8"})])
+def test_chainalysis_alone_keeps_every_rule_it_can_answer(world, reply, usd, found):
+    world.risk[OUT] = {"chainalysis": reply}
+    case = world.chainalysis_only().screen(payout(usd=usd))
+    assert rules(case) == found and case["not_used"] == ["arkham", "trm"]
+    assert "Not asked, because the policy leaves them out: arkham, trm" in case_note(case)
+    assert {url.split("/")[2] for _, url, _ in world.calls} == {"api.chainalysis.com"}
+
+
+def test_chainalysis_alone_holds_when_it_is_down_and_still_links_shared_wallets(world):
+    screener = world.chainalysis_only()
+    screener.screen(payout())
+    assert rules(screener.screen(payout(n="2", who="b"))) == {"WS-7"}
+    world.down.add("api.chainalysis.com")
+    assert "WS-1" in rules(screener.screen(payout(n="3")))
+
+
+def test_leaving_a_provider_out_takes_a_policy_not_just_a_missing_client(world):
+    screener = world.chainalysis_only()
+    screener.policy = Policy()
+    assert rules(screener.screen(payout())) == {"WS-1"}
+
+
+TRY = {"WALLET_SCREENING_LIVE": "on", "WALLET_SCREENING_CHAINALYSIS_KEY": "made-up-key",
+       "WALLET_SCREENING_PROVIDERS": "chainalysis", "WALLET_SCREENING_TRY": f"ethereum:{OUT}, base:{IN}"}
+
+
+def test_public_wallets_can_be_tried_with_chainalysis_alone(world):
+    world.risk[IN] = {"chainalysis": {"risk": "Severe"}}
+    first, second = try_wallets(TRY, world.transport)
+    assert "TEST-1: clear" in first and "TEST-2: hold" in second and "made-up-key" not in first + second
+    assert len(world.calls) == 4
+
+
+@pytest.mark.parametrize("change", [
+    {"WALLET_SCREENING_LIVE": ""}, {"WALLET_SCREENING_CHAINALYSIS_KEY": ""},
+    {"WALLET_SCREENING_PROVIDERS": ""}, {"WALLET_SCREENING_TRY": " , "},
+    {"WALLET_SCREENING_TRY": f"ethereum:{OUT},{IN}"}, {"WALLET_SCREENING_TRY": f"ethereum:{OUT},nochain:{IN}"},
+    {"WALLET_SCREENING_TRY": ",".join([f"ethereum:{OUT}"] * 11)}])
+def test_a_try_that_is_off_or_unreadable_calls_nobody(world, change):
+    with pytest.raises(RuntimeError):
+        try_wallets({**TRY, **change}, world.transport)
+    assert world.calls == []
+
+
+def test_a_try_refuses_an_unknown_provider(world):
+    with pytest.raises(ValueError):
+        try_wallets({**TRY, "WALLET_SCREENING_PROVIDERS": "trm"}, world.transport)
+    assert world.calls == []

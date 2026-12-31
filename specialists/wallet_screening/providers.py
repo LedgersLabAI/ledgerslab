@@ -309,11 +309,14 @@ CLIENTS = {"chainalysis": (Chainalysis, "WALLET_SCREENING_CHAINALYSIS_KEY"),
            "trm": (TRM, "WALLET_SCREENING_TRM_KEY")}
 
 
-def live_clients(env: dict, transport: Transport = no_redirect_transport) -> list[Client]:
-    """Real clients, only when a person has switched them on where the bot runs."""
+def live_clients(env: dict, transport: Transport = no_redirect_transport,
+                 providers: tuple[str, ...] = tuple(CLIENTS)) -> list[Client]:
+    """Real clients for the policy's providers, only when a person has switched
+    them on where the bot runs. A key for any other provider is not used."""
     if env.get("WALLET_SCREENING_LIVE") != "on":
         raise RuntimeError("live screening is off")
-    missing = [name for _, name in CLIENTS.values() if not env.get(name)]
+    wanted = [CLIENTS[name] for name in providers]
+    missing = [name for _, name in wanted if not env.get(name)]
     if missing:
         raise RuntimeError("missing " + ", ".join(missing))
-    return [client(env[name], transport) for client, name in CLIENTS.values()]
+    return [client(env[name], transport) for client, name in wanted]

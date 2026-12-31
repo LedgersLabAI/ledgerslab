@@ -5,7 +5,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from .cases import Cases
-from .policy import Policy, decide
+from .policy import PROVIDERS, Policy, decide
 from .records import UNAVAILABLE, Payout, Report, is_service, wallet_key
 from .tracing import Incoming, percentages, trace
 
@@ -56,6 +56,7 @@ class Screener:
             "payout": payout.id, "customer": payout.customer, "chain": payout.chain,
             "asset": payout.asset, "address": payout.address, "usd": str(payout.usd),
             "outcome": outcome,
+            "not_used": [name for name in PROVIDERS if name not in self.policy.providers],
             "reasons": [{"rule": r.rule, "outcome": r.outcome, "text": r.text} for r in reasons],
             "reports": [{"provider": r.provider, "status": r.status, "level": r.level,
                          "owner": r.owner, "owner_type": r.owner_type, "detail": r.detail,
@@ -90,6 +91,8 @@ def case_note(case: dict) -> str:
             how = {True: "direct", False: "indirect", None: "direct or indirect not stated"}[e["direct"]]
             value = "amount not stated" if e["usd"] is None else f"{plain(e['usd'])} USD"
             out.append(f"  - {plain(e['category'])}: {how}, {value}")
+    if case.get("not_used"):
+        out.append(f"- Not asked, because the policy leaves them out: {', '.join(case['not_used'])}")
     out += ["", "## Source of funds (estimate)", ""]
     for t in case["traces"]:
         out.append(f"- {plain(t['address'])}, across {', '.join(t['chains'])}"
