@@ -110,7 +110,6 @@ button work. Filters and searches are kept in the address (for example
 | `#/` | Dashboard. Each number links to the filtered records it counts |
 | `#/needs-you` | Decisions (tasks labelled `needs-human` or awaiting approval), warnings, security concerns and informational signals, kept apart. Decisions show the reason, the agent’s recommendation, issue and PR links, and the actions you are allowed to take |
 | | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and listed under Up next as "On hold", after the work that can start. This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. Up next shows the first six rows and says how many more are in All work |
-| `#/bugs` | What went wrong in Quadrahelm itself: errors, page faults and answers the assistant missed, with repeats counted as one ([the bug list](#the-bug-list)) |
 | `#/agents`, `#/agents/<peer>` | The workforce and each agent’s profile: assignment, model and provider, tests, budget, blockers and retries, recent activity |
 | `#/tasks`, `#/tasks/<n>` | Searchable tasks with filters; each task’s facts, blockers, PRs and journal |
 | `#/prs`, `#/runs`, `#/journal`, `#/ledger` | Evidence records |
@@ -139,7 +138,7 @@ Nothing is created or spent without your confirmation.
 
 ## The bug list
 
-Quadrahelm records its own faults and lists them on `#/bugs` for administrators ([#360](https://github.com/LedgersLabAI/ledgerslab/issues/360), `runtime/bugs.py`). It never asks a model, starts an agent or spends money: finding causes and fixing bugs are later steps.
+Quadrahelm records its own faults and shows the open ones to administrators in the existing *Signals* list on `#/needs-you` ([#360](https://github.com/LedgersLabAI/ledgerslab/issues/360), `runtime/bugs.py`). It never asks a model, starts an agent or spends money: finding causes and fixing bugs are later steps.
 
 | Caught | How |
 | --- | --- |
@@ -152,7 +151,7 @@ Quadrahelm records its own faults and lists them on `#/bugs` for administrators 
 
 **Repeats.** The same type of fault in the same place is one bug. A page fault follows its line of code when a release moves it.
 
-**Marking.** *Mark as fixed* reopens if it happens again. *Not a bug* stays hidden unless it affects more people. Neither changes any code.
+**Marking.** `POST /api/jarvis/bugs/mark` takes `fixed` (it reopens if it happens again), `ignored` (not a bug: hidden unless it affects more people) or `open`. It changes no code. There is no button for it yet: that waits for the new design. `GET /api/jarvis/bugs` gives the whole list. Both are for administrators only.
 
 **Limits.** At most 500 bugs, 1,000 people counted for each, 60 page faults an hour from one person, and 90 days since a bug was last seen. The list is kept beside the ledger (`<state>-bugs.db`), so a host without a persistent disk loses it on a restart. Members' pages don't report script errors, because members reach only `MEMBER_PATHS`.
 

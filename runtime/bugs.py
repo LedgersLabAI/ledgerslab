@@ -40,7 +40,7 @@ PAGE_KINDS = ("TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalE
 CODE_FAULTS = (ArithmeticError, AssertionError, AttributeError, LookupError, NameError, RecursionError,
                TypeError, sqlite3.Error)
 VIEWS = frozenset({
-    "dashboard", "deploy", "needs-you", "bugs", "agents", "tasks", "prs", "qa", "runs", "learning", "journal",
+    "dashboard", "deploy", "needs-you", "agents", "tasks", "prs", "qa", "runs", "learning", "journal",
     "ledger", "controls", "guide", "missions", "connect-github", "projects", "map", "replay", "performance",
     "memory", "settings", "command"})
 STATUSES = ("open", "fixed", "ignored")
@@ -185,6 +185,22 @@ class BugLog:
         return [{**{k: r[k] for k in ("id", "source", "kind", "place", "line", "view", "version", "first_at",
                                       "last_at", "times", "people", "status", "status_at", "reopened")},
                  "title": self._title(r)} for r in rows]
+
+    def signals(self, limit=20) -> list[dict]:
+        """Open bugs in the shape of Quadrahelm's signals, for the list Needs you already has."""
+        try:
+            found = [b for b in self.list() if b["status"] == "open"][:limit]
+        except sqlite3.Error:
+            return []
+        out = []
+        for b in found:
+            times = "once" if b["times"] == 1 else f"{b['times']} times"
+            people = "1 person" if b["people"] == 1 else f"{b['people']} people"
+            where = b["place"] + (f", line {b['line']}" if b["line"] else "")
+            out.append({"id": f"bug:{b['id']}", "kind": "bug", "level": "warning", "task": None, "number": None, "project": None,
+                        "text": f"{b['title']}: {times}, affecting {people}" + (". It came back after a fix." if b["reopened"] else "."),
+                        "evidence": [] if b["source"] == "assistant" else [b["kind"], where]})
+        return out
 
     @staticmethod
     def _title(r) -> str:

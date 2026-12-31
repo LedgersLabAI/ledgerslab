@@ -972,6 +972,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     "voice": voice.usage() if voice and voice.enabled() else None,
                     "assistant": assistant.usage() if assistant else None}
                 state["model_choices"] = assistant.model_choices() if assistant else None
+                if bugs is not None and state["operator"]:
+                    state["signals"] = [*(state.get("signals") or []), *bugs.signals()]
                 return self._json(200, state)
             if parsed.path in ("/api/jarvis/events", "/api/jarvis/replay"):
                 try:

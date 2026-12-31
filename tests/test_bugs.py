@@ -252,6 +252,25 @@ def test_only_administrators_reach_the_list(hosted):
     assert hosted["bugs"].list() == []
 
 
+def test_open_bugs_join_the_signals_administrators_already_see(hosted):
+    call, bugs = hosted["call"], hosted["bugs"]
+    before = call("/api/jarvis/state")[1]["signals"]
+    for who in "aab":
+        bugs.server_error(_raised(KeyError(SECRET)), who)
+    bugs.assistant("no_answer", "a")
+    added = [s for s in call("/api/jarvis/state")[1]["signals"] if s not in before]
+    assert sorted(s["text"] for s in added) == ["Quadrahelm failed to answer a request: 3 times, affecting 2 people.",
+                                                "The assistant couldn't answer: once, affecting 1 person."]
+    assert "Priya" not in json.dumps(added) and {s["level"] for s in added} == {"warning"}
+    for bug in bugs.list():
+        bugs.mark(bug["id"], "fixed")
+    assert call("/api/jarvis/state")[1]["signals"] == before
+    bugs.assistant("no_answer", "a")
+    assert call("/api/jarvis/state")[1]["signals"][-1]["text"].endswith("It came back after a fix.")
+    bugs.db.close()
+    assert call("/api/jarvis/state")[0] == 200               # a broken bug list never breaks the page
+
+
 def test_the_assistant_failing_or_misunderstanding_is_recorded(hosted, monkeypatch):
     from runtime import jarvis_commands
     call, answers = hosted["call"], [{"reply": "x", "assistant_failed": True}, {"reply": "x"}, {"reply": "x"}]
