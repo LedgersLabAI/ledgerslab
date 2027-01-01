@@ -24,7 +24,7 @@ log = logging.getLogger("ledgerslab.jarvis.commands")
 WAKE = re.compile(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:quadrahelm|quadra\s*helm|jarvis)[\s,.:!-]*", re.I)
 NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item)\s+#?)([1-9][0-9]{0,6})\b", re.I)
 # A bare number in an order is a task ("pause 34", "send Claude to 34"), unless it counts something or is a model's version.
-BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
+BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )(?<!for )([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
                          r"|\s*(?:percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|times?|agents?|dollars?|pounds?|usd|am|pm|o'clock)\b)", re.I)
 TASK_ORDER = re.compile(r"\b(?:pause|resume|unpause|hold|unblock|continue|release|clear|remove|lift|stop working|let|approve|(?:de)?prioriti[sz]e"
                         r"|priority|urgent|mark|make|set|label|send|deploy|move|put|take|assign|reassign)\b", re.I)
@@ -43,10 +43,41 @@ CARRIES_WORDS = re.compile(
     + "|" + NEW_TASK + r"\s*[:,-]"
     + "|" + LEAD + r"(?:start|open|assign|give (?:it|them|the workforce))\s+(?:(?:a|an|another|new)\s+)+" + TASK_KIND
     + r"\s+(?:to|for|on|about)\b|" + INVESTIGATE + "|" + REPLY_TO
-    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/", re.I)
-# Asking about the kill switch: one plain question and nothing that could be a request to press it.
-ABOUT_SWITCH = re.compile(LEAD + r"(?:is|are|was|has|did|does|what|why|how)\b[^.?!;]*\bkill switch\b[^.?!;]*[.?!]*", re.I)
-PRESSES = re.compile(r"\b(?:stop|halt|press|hit|pull|push|use|engage|activate|trigger|flip|throw|turn|switch it|do it|now)\b", re.I)
+    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/[A-Za-z0-9._-]+", re.I)
+# Asking about the kill switch: only these whole questions. Anything else that names it is offered the stop, because
+# a stop offered by mistake costs a "no", and a stop missed costs far more.
+_SWITCH = r"(?:the |your |our )?(?:master )?kill switch"
+ABOUT_SWITCH = re.compile(
+    LEAD + r"(?:(?:is|was) " + _SWITCH + r"(?: (?:currently|still|already|really))?"
+    r" (?:on|off|on or off|off or on|working|active|engaged|enabled|disabled|pressed|ready)"
+    r"|has " + _SWITCH + r" been (?:pressed|used|engaged|tripped|turned on|turned off)"
+    r"|(?:what(?:'s|’s| is)|tell me|show me) (?:the )?(?:state|status) of " + _SWITCH +
+    r"|what(?:'s|’s| is) " + _SWITCH + r"(?:'s|’s)?(?: (?:state|status|set to|doing))?|what does " + _SWITCH + r" do|how is " + _SWITCH + ")"
+    r"(?: (?:right now|now|at the moment|today|yet|please))?\s*[.?!]*", re.I)
+# A request to stop everything that is a whole clause of its own.
+_EMERGENCY = (r"(?:(?:press|hit|pull|push|use|engage|activate|trigger|flip|throw|turn on|switch on) )?(?:an |the |my )?"
+              r"(?:master )?(?:emergency stop|kill switch)")
+_TAIL = r"(?: (?:now|please|immediately|at once|right now|straight away))*"
+EMERGENCY = re.compile(LEAD + _EMERGENCY + _TAIL, re.I)
+STOPS_ALL = re.compile(LEAD + "(?:" + _EMERGENCY + r"|(?:stop|halt) (?:everything|all (?:the )?(?:development|work|agents)|the agents|all of (?:it|them)))"
+                       + _TAIL, re.I)
+
+
+def stops_too(text, carries) -> bool:
+    """Whether a message that opens with a task or a reply also asks, in a clause of its own, for the emergency stop:
+    "open a task, then emergency stop". After a colon the words belong to the task, so there only a last clause that
+    names the emergency stop or the kill switch counts."""
+    words = text[carries.end():]
+    marked = carries.group(0).rstrip().endswith(":") or words.lstrip().startswith(":")
+    apart = r"[,.;:!?\n–—]|\s-+\s|\b(?:and|then)\s"
+    clauses = [c.strip() for c in re.split(apart, words, flags=re.I) if c.strip(" -")]
+    if marked:
+        return len(clauses) > 1 and bool(EMERGENCY.fullmatch(clauses[-1]))
+    # Straight after the opening, or last. "Create a task about the kill switch" is neither.
+    at_once = carries.group(0).rstrip()[-1:] in ",-" or re.match(rf"\s*(?:{apart}|-)", words, re.I)
+    return bool(clauses) and bool(at_once and STOPS_ALL.fullmatch(clauses[0]) or len(clauses) > 1 and STOPS_ALL.fullmatch(clauses[-1]))
+
+
 THIS = re.compile(r"\b(this|that|it|selected|current one)\b", re.I)
 PROJECT_WORDS = {"caliber": "Caliber", "ledger": "Ledger’s Lab", "ledgers": "Ledger’s Lab",
                  "ledger's": "Ledger’s Lab", "lab": "Ledger’s Lab", "arena": "Arena"}
@@ -783,6 +814,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             return res
 
     carries = CARRIES_WORDS.match(text)
+    both = bool(carries) and stops_too(text, carries)      # the stop comes first, and it says the task wasn't made
     # -- navigation ---------------------------------------------------------
     for pattern, view in ((r"dependenc", "dependencies"), (r"collaborat", "collaboration"),
                           (r"execution|workstream|parallel", "execution")):
@@ -804,18 +836,19 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if not carries and ABOUT_SWITCH.fullmatch(low) and not PRESSES.search(low):
+    if not carries and ABOUT_SWITCH.fullmatch(low):
         switch = jarvis.stop_switch()       # a question about it is never a request to press it
         told = "" if switch["told GitHub"] == "confirmed" else " It isn't confirmed that the runs on GitHub know that."
         out["reply"] = ("I can't read the kill switch on this host." if switch["on"] is None else
                         "The kill switch is on here: Quadrahelm starts no work and asks no model." + told if switch["on"] else
                         "The kill switch is off here." + told + " Say “emergency stop” to press it.")
         return out
-    if not carries and re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
+    if both or not carries and re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out
-        return propose({"kind": "master_stop"}, "This engages the master kill switch: no dispatch and no model "
+        return propose({"kind": "master_stop"}, ("I haven't done the rest of that, because you also asked for the emergency "
+                       "stop. " if both else "") + "This engages the master kill switch: no dispatch and no model "
                        "requests on any project. Resuming needs the Control Centre and the word RESUME.")
 
     # -- proposed follow-up tasks (suggested by the Control Tower) -----------

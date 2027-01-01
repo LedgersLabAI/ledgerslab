@@ -405,7 +405,7 @@ def room(provider) -> int:
     return MAX_TOKENS if limit is None else min(MAX_TOKENS, limit)
 
 
-_OBJECT = re.compile(r'\{\s*(?:"(\w*)(?:"\s*(?::|$)|$)|\w*$)')
+_OBJECT = re.compile(r'\{\s*(?:"(\w*)(?:"\s*(?::|$)|$)|$)')
 _OURS = {"tool", "args", "command", "answer", "open", "do", "ability"}
 
 

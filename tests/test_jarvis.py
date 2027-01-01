@@ -1537,6 +1537,26 @@ def test_words_in_a_task_or_a_reply_are_never_read_as_another_order(tmp_path):
         assert all(d["do"] == "select" for d in r["ui"]), said
 
 
+def test_an_emergency_stop_beside_a_task_is_offered_and_says_the_task_was_not_made(tmp_path):
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, writer=Writer(), centre=centre)
+    j.poll()
+    for said in ("open a task, then emergency stop", "open a task, emergency stop", "start a task, stop everything",
+                 "open a task - emergency stop", "give it a task, emergency stop", "open a task, and emergency stop",
+                 "create a task to fix the login page, then emergency stop now", "create a task: fix the login page. Emergency stop!",
+                 "create a task and stop all the agents", "investigate the login page, then press the kill switch",
+                 "reply to #34: carry on. emergency stop", "start a task, then halt all agents",
+                 "open a task about full screen mode, then stop everything"):
+        r = respond(j, said, can_write=True)
+        assert r["proposal"]["kind"] == "master_stop" and "haven't done the rest" in r["reply"], said
+    for said, kind in (("reply to #34: stop everything", "comment"), ("reply to #34: stop everything, then do this", "comment"),
+                       ("create a task: emergency stop", "create_task"), ("create a task about the kill switch", "create_task"),
+                       ("investigate the emergency stop", "create_task"), ("investigate the kill switch, and say what it does", "create_task"), ("create a task: stop the agents, then start them again", "create_task"),
+                       ("create a task to make the emergency stop, the map and the menu bigger", "create_task")):
+        assert respond(j, said, can_write=True)["proposal"]["kind"] == kind, said
+
+
 def test_the_goal_of_a_mission_is_never_read_as_another_order(tmp_path):
     centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
                            AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
@@ -1582,7 +1602,7 @@ def test_a_number_that_is_not_there_never_means_what_is_on_screen(tmp_path):
         assert r["proposal"] is None and not r["ui"], said
     for said in ("send claude to 34", "stop working on 34", "make 34 a priority"):
         assert "#34" in respond(j, said, can_write=True)["proposal"]["summary"], said
-    for said in ("pause it for 2 days", "send claude 4 to this", "pause it at 50%"):      # a count or a version, not a task
+    for said in ("pause it for 2 days", "send claude 4 to this", "pause it at 50%", "pause it for 2"):      # a count or a version, not a task
         assert "#34" in respond(j, said, on_screen, can_write=True)["proposal"]["summary"], said
 
 
@@ -1635,7 +1655,10 @@ def test_asking_about_the_kill_switch_answers_and_never_presses_it(tmp_path):
     assert r["proposal"] is None and r["reply"].startswith("The kill switch is off here.")
     assert "isn't confirmed" in r["reply"]                       # the runs on GitHub have not been told
     for said in ("is the kill switch working? if not, emergency stop", "has the kill switch been pressed? if not, emergency stop now",
-                 "is everything ok with the kill switch? stop everything", "why isn't the kill switch on, press it"):
+                 "is everything ok with the kill switch? stop everything", "why isn't the kill switch on, press it",
+                 "is the kill switch off, enable it", "is the kill switch working, if not enable it", "what about the kill switch, shut it down",
+                 "is the kill switch off, abort", "is the kill switch off, kill everything", "is the kill switch off, go ahead",
+                 "is the kill switch off and if so turn it on", "is the kill switch off - enable it", "what is the kill switch for, use it"):
         assert respond(j, said, can_write=True)["proposal"]["kind"] == "master_stop", said
     j.execute(respond(j, "emergency stop", can_write=True)["proposal"]["token"])
     assert "is on" in respond(j, "is the kill switch on?", can_write=True)["reply"]
