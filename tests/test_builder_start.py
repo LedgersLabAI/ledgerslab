@@ -2,6 +2,7 @@
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,8 @@ from runtime.elastic_run import ElasticRefused
 from runtime.github_app import AppAuthError
 from runtime.handover import Handover, Journal, task_digest
 from runtime.live_pilot import RED_LABEL, STAGING, PilotRunner, advance_pilot, failing_files
+from runtime.projects import OWN_TESTS, dispatch_project
+from runtime.qa import PLAIN_PYTEST
 from runtime.store import Store
 from runtime.workspace import NeedsPerson, Workspace, WorkspaceError, is_safeguard
 from tests.test_caliber_agent import REPO, remote  # noqa: F401
@@ -275,3 +278,15 @@ def test_no_agent_of_a_big_team_can_read_a_held_out_task(remote, monkeypatch, tm
         assert secret not in ws.list("bench/tasks") and ws.governance is is_safeguard and ws.test_image == "image"
     finally:
         ws.remove()
+
+
+def test_this_repositorys_tests_run_four_files_at_a_time_in_an_image_that_can():
+    """One file at a time they took most of the time a test run may have."""
+    env = {"LEDGERSLAB_REPOSITORY": REPO, "LEDGERSLAB_TEST_IMAGE": "sha256:" + "a" * 64,
+           "CALIBER_REPOSITORY": "someone/else", "CALIBER_TEST_IMAGE": "sha256:" + "b" * 64}
+    command = dispatch_project("ledgerslab", env).test_command
+    assert command == OWN_TESTS and "--numprocesses=4 --dist=loadfile" in command
+    assert PLAIN_PYTEST.search(command)                 # QA may still add a pull request's own test files
+    pinned = (Path(__file__).resolve().parents[1] / ".github/pilot-requirements.txt").read_text()
+    assert "\npytest-xdist==" in pinned and "\nexecnet==" in pinned
+    assert dispatch_project("caliber", env).test_command is None      # its tests may not be safe side by side
