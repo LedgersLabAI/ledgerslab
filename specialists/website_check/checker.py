@@ -7,15 +7,16 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit, urlunsplit
-from urllib.robotparser import RobotFileParser
 
 from . import checks
 from .checks import LEVELS, RULES, Fault, Page, place
-from .gateway import AGENT, Gateway
+from .gateway import NAME, Gateway
+from .robots import Robots
 from .scope import Refused
 
 MAX_PAGES = 20
 MAX_FILES = 5
+MAX_LINKS = 2000
 # A visitor pressing one of these would change something, so the check doesn't.
 CHANGES = re.compile(r"log-?out|sign-?out|delete|remove|unsubscribe|cancel|confirm|withdraw|deposit", re.I)
 # Looks up a domain's text records.
@@ -82,12 +83,11 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
     except Exception as why:
         missed.append(f"Unencrypted address: {why if isinstance(why, Refused) else 'no usable answer'}")
 
-    robots = RobotFileParser()
     asked = attempt("The site's rules for robots", lambda: gateway.read(home + "robots.txt"))
-    if asked is None or asked.status >= 500:  # rules that can't be read are taken as a no, except for the home page
-        robots.parse(["User-agent: *", "Disallow: /"])
-    else:
-        robots.parse(asked.body.splitlines() if asked.status == 200 else [])
+    if asked and asked.status == 200:
+        robots = Robots(asked.body, NAME)
+    else:  # no such file means no rules. Anything else can't be read, which is a no, except for the home page.
+        robots = Robots("" if asked and 400 <= asked.status < 500 else "User-agent: *\nDisallow: /", NAME)
 
     pages, files = _read_pages(gateway, home, robots, attempt, missed, faults)
     for url, linked_from in list(files.items())[:MAX_FILES]:
@@ -119,7 +119,7 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
 def _read_pages(gateway, home, robots, attempt, missed, faults):
     """Follow the site's own links, in order, from its home page."""
     queue, known, files, read, origin = deque([home]), {home}, {}, 0, urlsplit(home).netloc
-    kept_out = 0
+    kept_out, full = 0, False
     while queue and read < MAX_PAGES:
         url = queue.popleft()
         reply = attempt(f"Page {place(url)}", lambda: gateway.read(url))
@@ -144,13 +144,20 @@ def _read_pages(gateway, home, robots, attempt, missed, faults):
             parts = urlsplit(link)
             if parts.scheme != "https" or parts.netloc != origin or link in known:
                 continue
+            if len(known) >= MAX_LINKS:
+                full = True
+                break
             known.add(link)
-            if checks.PRIVATE.search(parts.path):
+            # Judged by what the server would open, however the address is written.
+            real = checks.real_path(parts.path)
+            if checks.PRIVATE.search(real):
                 files[link] = url
-            elif not robots.can_fetch(AGENT, link):
+            elif not (robots.allows(parts.path) and robots.allows(real)):
                 kept_out += 1
-            elif not CHANGES.search(parts.path):
+            elif not CHANGES.search(real):
                 queue.append(link)
+    if full:
+        missed.append(f"Links after the first {MAX_LINKS}")
     if kept_out:
         missed.append(f"{kept_out} linked pages that the site's rules for robots keep out")
     if not read:

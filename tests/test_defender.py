@@ -10,6 +10,7 @@ from specialists.defender.alarms import Alarms, Contact
 from specialists.defender.plans import PLANS, ROLE, STEPS, TARGETED, advice, ask
 from specialists.defender.practice import DAYS, START, watch
 from specialists.defender.watch import SEVERITIES, Alert, Event, Settings, Watcher, read_log, watched_from
+from specialists.website_check.checks import Fault
 from specialists.website_check.practice import health_check
 
 PEOPLE = {n: Person(n, n.upper(), frozenset({ROLE})) for n in ("ann", "bob", "eve")}
@@ -28,6 +29,17 @@ def test_one_attack_is_one_alert_and_a_replay_gives_the_same_ids():
         assert len(alerts) == len(rules) and alerts == watch(rows), name
 
 
+def test_an_attack_that_comes_back_after_a_quiet_hour_is_a_new_alert():
+    watcher, new_place = Watcher(), lambda at: Event(START + at, "admin_sign_in", "a", "boss")
+    seen = [len([a for a in watcher.see(new_place(at)) if a.rule == "DF-6"]) for at in (0, 3000, 6000, 9600)]
+    assert seen == [1, 0, 0, 1]
+
+
+def test_an_encoded_address_in_the_health_check_is_still_watched():
+    fault = Fault("WC-13", "https://a.example/", "links to https://a.example/backup/players%2Esql, which opens")
+    assert watched_from([fault]) == {"/backup/players.sql"}
+
+
 def test_a_log_that_stops_is_noticed_without_a_new_line():
     watcher = Watcher()
     watcher.see(Event(START, "alive"))
@@ -42,7 +54,8 @@ def test_the_health_check_tells_the_defender_what_to_watch():
     assert [a.rule for a in seen] == ["DF-7"]
 
 
-@pytest.mark.parametrize("path", ["/backup/players.sql?x=1", "/backup/players%2Esql"])
+@pytest.mark.parametrize("path", ["/backup/players.sql?x=1", "/backup/players%2Esql", "/backup/players%252Esql",
+                                  "/backup/players.sql/", "//backup/./players.sql", "/BACKUP/players.sql"])
 def test_an_exposed_file_is_seen_however_its_address_is_written(path):
     seen = Watcher(Settings(watched=frozenset({"/backup/players.sql"}))).see(Event(START, "request", "a", path=path))
     assert [a.rule for a in seen] == ["DF-7"]
@@ -152,7 +165,8 @@ def test_who_may_answer():
 
 def test_real_destinations_and_bad_lists_are_refused():
     ann = Contact("ann", "chat", "test:ann", 5)
-    for rota in (dict.fromkeys(SEVERITIES, [replace(ann, address="ann@casino.example")]),
+    for rota in (*(dict.fromkeys(SEVERITIES, [replace(ann, address=to)])
+                   for to in ("ann@casino.example", "test:ann@casino.example", "test:", "test:ann\n")),
                  dict.fromkeys(SEVERITIES, [replace(ann, channel="fax")]), {"critical": [ann]},
                  dict.fromkeys(SEVERITIES, []), dict.fromkeys(SEVERITIES, [replace(ann, wait_minutes=0)])):
         with pytest.raises(ValueError):

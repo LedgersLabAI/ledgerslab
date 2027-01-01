@@ -1,10 +1,11 @@
 """What is looked at, and what each fault means. Only what a page already shows its visitors."""
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from .gateway import Encryption, Reply
 
@@ -93,6 +94,16 @@ def place(url: str) -> str:
     """An address without its query, which can hold private details."""
     parts = urlsplit(url)
     return clean(f"{parts.scheme}://{parts.netloc}{parts.path}")
+
+
+def real_path(path: str) -> str:
+    """The path with its encoding, dots and doubled or last slashes removed, as a server may read it."""
+    for _ in range(10):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    return posixpath.normpath("/" + re.sub("/+", "/", path).strip("/"))
 
 
 def addresses(base: str, found: list[str]) -> list[str]:

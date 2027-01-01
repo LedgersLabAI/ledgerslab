@@ -1,6 +1,7 @@
 """Tells the right person, and the next one if nobody answers. The case file is its memory, so a restart loses nothing."""
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -10,6 +11,7 @@ from .plans import advice
 from .watch import SEVERITIES
 
 AGENT = "alarms"
+TEST = re.compile(r"test:[a-z0-9-]+")   # no real address looks like this
 # Carries a message to an address and says whether it was delivered.
 Channel = Callable[[str, str], bool]
 
@@ -33,8 +35,8 @@ class Alarms:
             if contact.channel not in channels or not 1 <= contact.wait_minutes <= 1440:
                 raise ValueError("each person needs a known channel and a wait of 1 minute to 24 hours")
             # This stage never contacts anyone real, whatever the customer has set.
-            if not contact.address.startswith("test:"):
-                raise ValueError("real destinations are switched off: use an address that starts with test:")
+            if not TEST.fullmatch(contact.address):
+                raise ValueError("real destinations are switched off: use test: and a plain name")
         self._cases, self._rota, self._channels = cases, rota, channels
         self._sign_in, self._clock = sign_in, clock
 

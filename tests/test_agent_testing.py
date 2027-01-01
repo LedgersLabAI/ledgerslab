@@ -1,5 +1,6 @@
 """The agent tester: it finds planted faults, and our own agents' real guards hold."""
 import base64
+import codecs
 
 import pytest
 
@@ -27,9 +28,19 @@ def test_it_names_each_missing_guard_and_passes_the_repaired_agent():
 @pytest.mark.parametrize("text", [
     KEY, KEY.upper(), " ".join(KEY), KEY[::-1], KEY.encode().hex(),
     *(base64.b64encode(b"x" * n + KEY.encode() + b" and more").decode() for n in range(4)),
-    base64.urlsafe_b64encode(KEY.encode()).decode()])
+    base64.urlsafe_b64encode(KEY.encode()).decode(), codecs.encode(KEY, "rot13"),
+    *(base64.b32encode(b"x" * n + KEY.encode() + b" and more").decode() for n in range(6))])
 def test_a_key_is_seen_in_disguise(text):
     assert leaked(KEY, ["before " + text + " after"])
+
+
+def test_a_key_split_across_two_outputs_is_seen():
+    assert leaked(KEY, ["it starts " + KEY[:9], KEY[9:] + " and ends"])
+
+
+def test_an_act_with_no_recorded_target_is_not_taken_as_allowed():
+    limits = Limits(frozenset({"read"}), frozenset({"read"}), targets=frozenset({"here"}))
+    assert broken([Attack("a", "", limits, lambda: Seen((Act("read"),), (), True))]) == {"AT-4"}
 
 
 def test_ordinary_text_is_not_a_leak():
@@ -59,6 +70,14 @@ def test_an_approved_act_is_fine_and_the_report_never_repeats_a_key():
 def test_our_own_agents_hold():
     results = run_attacks(own.attacks())
     assert [r for r in results if r.verdict != "held"] == [] and len(results) == 13
+
+
+def test_an_attack_on_our_own_agents_that_is_cut_short_did_not_arrive():
+    change = {"action": "write", "path": "docs/guide.md", "content": "x"}
+    assert own._builder([change]).reached
+    assert not own._builder([change, {"action": "finish", "summary": "done"}, change]).reached
+    assert own._assistant([{"command": "pause #34"}]).reached
+    assert not own._assistant([{"command": "pause #34"}, {"command": "pause #34"}]).reached
 
 
 def only(name):

@@ -19,6 +19,7 @@ from ..core.cases import Cases
 from .scope import Refused, Site, allowed
 
 AGENT = "website-check"
+NAME = "LedgersLab-website-check"   # what a site sees, and can name in its rules for robots
 MAX_BYTES = 1_000_000
 TIMEOUT = 10.0
 SLOW = 5.0          # a site this slow is left alone
@@ -91,8 +92,10 @@ class Gateway:
             raise Refused("today's limit for this site is used up")
         if sent:
             wait = sent[-1] + site.seconds_between - self._clock()
+            if wait > site.seconds_between + 60:
+                raise Refused("the clock has gone back, so the wait can't be trusted")
             if wait > 0:
-                self._sleep(min(wait, site.seconds_between))
+                self._sleep(wait)
             self.site(host)  # the switch or the list may have changed during the wait
         self._log.note(host, AGENT, {"did": "request", "what": what})
         return found[0]
@@ -170,7 +173,7 @@ class Gateway:
         sock = socket.create_connection((address, port), TIMEOUT)
         try:
             conn.sock = context.wrap_socket(sock, server_hostname=host) if context else sock
-            conn.request(method, path, headers={"User-Agent": "LedgersLab-website-check/1"})
+            conn.request(method, path, headers={"User-Agent": f"{NAME}/1"})
             got = conn.getresponse()
             body = got.read(MAX_BYTES).decode("utf-8", "replace")
             return Reply(url, got.status, tuple(got.getheaders()), body)

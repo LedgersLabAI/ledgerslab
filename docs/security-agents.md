@@ -10,7 +10,7 @@ Three agents in `specialists/` that help an operator find and stop attacks. This
 
 ## Website health check
 
-It reads up to 20 pages that the site itself links to, at most one request a second, and respects the site's rules for robots. It checks 18 things: the certificate and encryption, security headers, cookies, four common public libraries, linked files that look private, and email protection. The report puts the worst fault first, each with its evidence, the risk and the fix. Anything that couldn't be checked is listed, and never counted as fine.
+It reads up to 20 pages that the site itself links to, at most one request a second, and keeps to the site's rules for robots (RFC 9309), which can name it as `LedgersLab-website-check`. Only the home page is read whatever they say. It checks 18 things: the certificate and encryption, security headers, cookies, four common public libraries, linked files that look private, and email protection. The report puts the worst fault first, each with its evidence, the risk and the fix. Anything that couldn't be checked is listed, and never counted as fine.
 
 It doesn't guess passwords, submit forms, send attack text, look for hidden pages, log in or download a private file. Deeper testing would be a separate tool, with its own written permission for each site.
 
@@ -37,7 +37,7 @@ It looks for password guessing, lists of stolen passwords, a break-in after gues
 - **Alarms.** Each has a severity: `critical`, `high` or `warn`. The customer chooses who is told, in what order, by which channel and how long to wait. If nobody answers, the next person is told. If a message can't be delivered, it goes straight on. An alarm stops only when a signed-in person on the list answers.
 - **Other agents** can use the same alarms: `Alarms.accept(alert)` returns True once an alert is written down.
 - **What to do.** Each kind of attack has a plan: contain, fix, recover and record. Each containing step says what it affects and how to undo it, and waits for the incident lead's yes through `core/cases.py`. **Nothing is carried out**, because no such code exists yet. No step reaches out to an attacker.
-- **Test destinations only.** An address that doesn't start with `test:` is refused.
+- **Test destinations only.** Any address but `test:` and a plain name is refused.
 
 **Limits.** The default thresholds are a starting guess, to be set from each customer's own traffic. An attacker who goes slowly enough stays under them.
 

@@ -6,10 +6,11 @@ import pytest
 
 from specialists.core.cases import Cases
 from specialists.core.exam import Question, sit
-from specialists.website_check import checks, gateway as gw
+from specialists.website_check import checker, checks, gateway as gw
 from specialists.website_check.checker import check
 from specialists.website_check.gateway import Encryption, Gateway, Reply
 from specialists.website_check.practice import HOST, MAIL, PLANTABLE, health_check, practice
+from specialists.website_check.robots import MAX_RULES, Robots
 from specialists.website_check.scope import Refused, Site, allowed, sign
 
 KEY = b"k" * 32
@@ -174,7 +175,7 @@ class Scripted:
     """Stands in for the gateway with fixed answers, for replies our practice site can't give."""
 
     def __init__(self, pages):
-        self.pages, self.asked = pages, []
+        self.pages, self.asked, self.heads = pages, [], []
 
     def site(self, host):
         return Site(host, "a", "b", "c", "2026-01-01", "2026-01-31")
@@ -183,7 +184,7 @@ class Scripted:
         return Encryption("TLSv1.3", None, 10**10)
 
     def read(self, url, *, only_headers=False):
-        self.asked.append(url)
+        (self.heads if only_headers else self.asked).append(url)
         status, head, body = self.pages.get(url, (404, (), ""))
         return Reply(url, status, head, body)
 
@@ -206,9 +207,79 @@ def test_a_page_or_redirect_that_can_not_be_read_does_not_end_the_check(monkeypa
 
 
 @pytest.mark.parametrize("rules_file,read", [
-    ((200, (), "User-agent: *\nDisallow: /games"), False), ((503, (), ""), False), ((404, (), ""), True)])
+    ((200, (), "User-agent: *\nDisallow: /games"), False), ((503, (), ""), False), ((404, (), ""), True),
+    ((301, (("Location", "/r"),), ""), False),
+    ((200, (), "User-agent: LedgersLab-website-check\nDisallow: /games\n\nUser-agent: *\nAllow: /"), False)])
 def test_the_rules_for_robots_are_kept_and_what_they_hide_is_said(rules_file, read):
     site = Scripted({HOME: (200, (HTML,), '<a href="/games">x</a>'), HOME + "robots.txt": rules_file})
     report = check(site, "a.example")
     assert (HOME + "games" in site.asked) is read
     assert any("rules for robots keep out" in line for line in report.not_checked) is not read
+
+
+@pytest.mark.parametrize("rule,path,yes", [
+    ("Disallow: /priv*", "/private/a", False), ("Disallow: /*secret$", "/x/secret", False),
+    ("Disallow: /*secret$", "/x/secrets", True), ("Disallow: /a$", "/a", False), ("Disallow: /a$", "/ab", True),
+    ("Disallow: /*a*b*c", "/1a2b3c4", False), ("Disallow: /*a*b*c", "/1c2b3a", True), ("Disallow: /*aa$", "/a", True),
+    ("Disallow: /a\nAllow: /a/b", "/a/b/c", True), ("Disallow: /a\nAllow: /a", "/a", True), ("Disallow:", "/a", True),
+    ("Disallow: /%67ames", "/games", False), ("Disallow: /games # closed", "/g%61mes", False),
+    ("Sitemap: /s\nUser-agent: other\nDisallow: /a", "/a", False), ("Allow: /\nUser-agent: other\nDisallow: /a", "/a", True),
+])
+def test_rules_for_robots(rule, path, yes):
+    assert Robots("User-agent: *\n" + rule, "me").allows(path) is yes
+
+
+def test_rules_for_robots_that_name_us_come_first_and_too_many_are_a_no():
+    named = Robots("User-agent: ME/2\nDisallow: /a\n\nUser-agent: *\nDisallow: /b\n\nUser-agent: me\nDisallow: /c", "Me")
+    assert [named.allows(path) for path in ("/a", "/b", "/c")] == [False, True, False]
+    assert not Robots("User-agent: *\n" + "Disallow: /x\n" * (MAX_RULES + 1), "me").allows("/a")
+
+
+@pytest.mark.parametrize("link", ["/backup/players%2Esql", "/data%252Esql", "/a/%2E%2E/backup/players%2Esql",
+                                  "/%2Egit/config", "/players.sql/"])
+def test_a_private_file_is_never_downloaded_however_its_address_is_written(link):
+    site = Scripted({HOME: (200, (HTML,), f'<a href="{link}">x</a>'), HOME[:-1] + link: (200, (), "secret")})
+    report = check(site, "a.example")
+    assert site.heads == [HOME[:-1] + link] and "WC-13" in rules(report)
+
+
+@pytest.mark.parametrize("link", ["/log%6Fut", "/%6cogout", "/account/%64elete", "/log%256Fut"])
+def test_a_link_that_changes_something_is_left_alone_however_it_is_written(link):
+    site = Scripted({HOME: (200, (HTML,), f'<a href="{link}">x</a>')})
+    check(site, "a.example")
+    assert HOME[:-1] + link not in site.asked
+
+
+def test_it_stays_on_the_secure_site_and_stops_after_enough_pages_and_links(monkeypatch):
+    monkeypatch.setattr(checker, "MAX_LINKS", 50)
+    links = ["https://b.example/x", "http://a.example/x", "https://a.example:8443/x", *(f"/p{n}" for n in range(99))]
+    site = Scripted({HOME: (200, (HTML,), "".join(f'<a href="{a}">x</a>' for a in links)),
+                     **{f"{HOME}p{n}": (200, (HTML,), "") for n in range(99)}})
+    report = check(site, "a.example")
+    assert not set(links[:3]) & set(site.asked)
+    assert report.pages == 20 and len(site.asked) == 22  # with the plain address and the rules for robots
+    assert {"30 more linked pages: the check stops after 20", "Links after the first 50"} <= set(report.not_checked)
+
+
+def test_a_cookie_value_is_never_kept():
+    reply = Reply(HOME, 200, (("Set-Cookie", "language=made-up-secret"), ("Set-Cookie", "session=made-up-secret")), "")
+    found = checks.cookies(reply)
+    assert {f.rule for f in found} == {"WC-10", "WC-11"} and "made-up-secret" not in str(found)
+
+
+@pytest.mark.parametrize("back,waits", [(30, [31.0]), (3600, [])])
+def test_a_clock_that_goes_back_can_not_shorten_the_wait(back, waits):
+    now, slept = [1_798_700_000.0], []
+    clock = lambda: now[0]
+    with practice() as site:
+        door_ = door(site, clock=clock, log=Cases("test", clock=clock), sleep=slept.append,
+                     entries=[site.site(since="2026-01-01", until="2027-12-31")])
+        page = f"https://{HOST}:{site.https_port}/"
+        door_.read(page)
+        now[0] -= back
+        if waits:
+            door_.read(page)
+        else:
+            with pytest.raises(Refused, match="clock"):
+                door_.read(page)
+    assert slept == waits
