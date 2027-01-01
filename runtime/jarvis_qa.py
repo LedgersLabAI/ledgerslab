@@ -53,7 +53,7 @@ STATE = re.compile(r"\b(?P<verb>pause|stop|halt|resume|restart|unpause)\s+(?:the
 # Not an order: told not to, asked about it, or the words of a new task.
 NOT_NOW = re.compile(r"\b(?:don['’]?t|do not|never|disconnect|why|(?:can|could|would|did|should)n['’]?t|when (?:did|was|will)|who"
                      r"|rather (?:you |we |it )?(?:not|didn['’]?t)|no need|not to|should (?:i|we|you)|what (?:happens|would happen|if))\b"
-                     r"|^\s*(?:a\s+)?new task\b|^\s*(?:did|has|have|was|were|is|are)\b(?! you able)", re.I)
+                     r"|^\s*(?:a\s+)?new task\b|^\s*(?:did|has|have(?!\s+(?:the\s+|your\s+)?q)|was|were|is|are)\b(?! you able)", re.I)
 # Where a name ends and the rest of the sentence begins. A word inside a name ("acme/add-on") doesn't end it.
 CUT = re.compile(r"\s*(?:[,;:!?]|\.(?:\s|$)|\s-+\s|#|\$|(?<![\w./-])(?:and|not|then|but|so|if|because|for|please|now|today|right|with|only|just|review|reviews|"
                  r"pull|prs?|every|all|at most|up to|limit|number|except|excluding|skip|without|using|via|through|on|to|are|can|is)(?![\w/-])).*$", re.I | re.S)
