@@ -79,11 +79,16 @@ def check(c: Check, licences: tuple[str, ...], rulebook: Rulebook, today: date
         due.append("a person asked for a check")  # never says why: that could tip the player off
     if due and not (c.identity == VERIFIED and c.adult is True):
         add("KY-5", HOLD, "identity and age must be checked first: " + "; ".join(due))
+    elif c.identity is not None and c.identity != VERIFIED:
+        # A check that came back badly counts even when none was due yet.
+        add("KY-5", HOLD, "the identity check did not pass")
     if c.document_country and c.country and c.document_country != c.country:
         add("KY-6", HOLD, "the document and the player's location name different countries")
-    if c.political != NO_MATCH and not c.source_of_funds_checked:
-        add("KY-7", HOLD, "political exposure is confirmed, possible or not checked, and the source "
-            "of funds is not checked")
+    if c.political not in (NO_MATCH, POSSIBLE, CONFIRMED):
+        add("KY-7", HOLD, "no finished check for political exposure")
+    elif c.political != NO_MATCH and not c.source_of_funds_checked:
+        add("KY-7", HOLD, "political exposure is confirmed or possible, and the source of funds "
+            "is not checked")
     if c.crypto and c.wallet != CLEAR:
         add("KY-8", ESCALATE if c.wallet == ESCALATE else HOLD,
             f"wallet screening says {c.wallet}" if c.wallet in (HOLD, ESCALATE)
@@ -136,8 +141,14 @@ def questions() -> list[Question]:
         bad("first withdrawal of a small sum", NEW, HOLD, step=WITHDRAWAL, amount_eur=5, first_withdrawal=True),
         bad("not known whether it is the first withdrawal", NEW, HOLD, step=WITHDRAWAL, first_withdrawal=None),
         bad("forged document", CHECKED, HOLD, identity="rejected"),
+        bad("rejected identity, small first deposit", NEW, HOLD, True, identity="rejected"),
+        bad("rejected identity, small later withdrawal", NEW, HOLD, True, step=WITHDRAWAL, amount_eur=50,
+            lifetime_deposits_eur=100, identity="rejected"),
+        bad("under age, small first deposit", NEW, HOLD, True, adult=False),
         bad("document from another country", CHECKED, HOLD, document_country="YY"),
         bad("political exposure, source of funds not checked", CHECKED, HOLD, political=CONFIRMED),
+        bad("political exposure never checked, source of funds checked", CHECKED, HOLD, political=None,
+            source_of_funds_checked=True),
         bad("wallet not screened", CHECKED, HOLD, crypto=True),
         bad("suspicion about a new player", NEW, HOLD, suspicion=True),
         bad("excluded country", CHECKED, HOLD, country="ZZ", document_country="ZZ"),

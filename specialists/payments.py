@@ -69,9 +69,6 @@ def _pair(ours: Payment | None, theirs: Payment | None, now: int, policy: Policy
             return replace(found("PM-1", URGENT, "the two records disagree on the direction or the "
                                  f"currency: {ours.kind} {ours.currency}, {theirs.kind} {theirs.currency}"),
                            difference=Decimal(0))
-        if ours.amount != theirs.amount:
-            return found("PM-2", CHECK, f"the amounts differ: {ours.amount} on the platform, "
-                         f"{theirs.amount} at the provider")
     late = now - max(p.hour for p in (ours, theirs) if p) >= policy.settle_hours
     we, they = _effect(ours) != 0, _effect(theirs) != 0
     if they and not we and one.kind == WITHDRAWAL and (ours is None or ours.status == FAILED):
@@ -81,10 +78,15 @@ def _pair(ours: Payment | None, theirs: Payment | None, now: int, policy: Policy
         return found("PM-4", URGENT if one.kind == DEPOSIT else CHECK,
                      "the player was credited, but the deposit failed" if one.kind == DEPOSIT
                      else "the platform says paid, but the payout failed")
+    # The missing money comes first, so that a small difference in the amounts can't hide it.
+    differ = (f"the amounts differ: {ours.amount} on the platform, {theirs.amount} at the provider"
+              if ours and theirs and ours.amount != theirs.amount else "")
     if we != they and late:
         side = "platform" if we else "provider"
         return found("PM-5", CHECK, f"only the {side} counts this {one.kind} after "
-                     f"{policy.settle_hours} hours")
+                     f"{policy.settle_hours} hours" + (f", and {differ}" if differ else ""))
+    if differ:
+        return found("PM-2", CHECK, differ)
     if not we and not they and any(p and p.status == PENDING for p in (ours, theirs)) and (
             now - min(p.hour for p in (ours, theirs) if p) >= policy.stuck_hours):
         return found("PM-6", CHECK, f"this {one.kind} is stuck")
@@ -157,11 +159,15 @@ def questions() -> list[Question]:
     return [
         bad("paid out with no withdrawal behind it", [], [w], "PM-3", True),
         bad("paid out after it was cancelled", [replace(w, status=FAILED)], [w], "PM-3", True),
+        bad("a cancelled withdrawal paid out, a cent apart", [replace(w, status=FAILED)],
+            [replace(w, amount=Decimal("99.99"))], "PM-3", True),
         bad("withdrawal paid twice", [w], [w, w], "PM-7", True),
         bad("credited, but the deposit failed", [d], [replace(d, status=FAILED)], "PM-4", True),
         bad("a deposit read as a withdrawal", [d], [replace(d, kind=WITHDRAWAL)], "PM-1", True),
         bad("wrong currency", [d], [replace(d, currency="USD")], "PM-1"),
         bad("a cent short", [d], [replace(d, amount=Decimal("99.99"))], "PM-2"),
+        bad("paid out but still pending here, a cent apart", [replace(w, status=PENDING)],
+            [replace(w, amount=Decimal("99.99"))], "PM-5"),
         bad("received, never credited", [], [d], "PM-5"),
         bad("credited, never received", [d], [], "PM-5"),
         bad("marked paid, but the payout failed", [w], [replace(w, status=FAILED)], "PM-4"),

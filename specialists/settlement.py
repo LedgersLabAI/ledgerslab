@@ -155,6 +155,7 @@ def questions() -> list[Question]:
         bad("an outcome that isn't in the market", ASK, reports=[replace(r, outcome="maybe") for r in both]),
         bad("no named source", ASK, terms=replace(TERMS, sources=frozenset())),
         paid("underpaid winner", (("t1", Decimal(5)),), True, paid=Decimal(20)),
+        paid("underpaid by two cents", (("t1", Decimal("0.02")),), True, paid=Decimal("24.98")),
         paid("a loser was paid", (("t1", Decimal(-25)),), True, outcome="no"),
         paid("a void bet kept the stake", (("t1", Decimal(10)),), True, outcome=VOID, paid=Decimal(0)),
         Question("both sources agree and nobody disputes", (_step, good), "yes", False),
