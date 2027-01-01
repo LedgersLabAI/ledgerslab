@@ -359,7 +359,7 @@
     return Boolean(data && data.signin && Object.keys(PROVIDERS).every((p) => typeof data.signin[p] === "boolean")
       && Array.isArray(data.people) && data.people.every((p) => p && Object.keys(PROVIDERS).includes(p.via)
         && ["id", "login", "invited_as"].every((k) => p[k] && typeof p[k] === "string")
-        && ["admin", "member"].includes(p.role) && ["active", "invited", "removed"].includes(p.status)
+        && [undefined, null, true, false].includes(p.agents) && ["admin", "member"].includes(p.role) && ["active", "invited", "removed"].includes(p.status)
         && (p.last_seen === null || (typeof p.last_seen === "number" && p.last_seen >= 0 && p.last_seen < 1e12)))
       && new Set(data.people.map((p) => p.id)).size === data.people.length);
   }
@@ -384,7 +384,8 @@
     const signin = data.signin; $("people-stale").hidden = true;
     $("people-loaded").textContent = "List last updated at " + new Date().toISOString().slice(11, 19) + " UTC.";
     $("people-block").hidden = false; $("people-panel").hidden = false;
-    $("people-hint").textContent = "Only people listed here can sign in. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
+    $("people-hint").textContent = (data.signup ? "Anyone can sign up as a member, and appears here once they do. "
+      : "Only people listed here can sign in. ") + "A member's agents stay off until you turn them on. Members see their own page and nothing else; administrators can do everything you can, including these controls.";
     $("invite-login").placeholder = signin.google && signin.github ? "Gmail or Google Workspace address, or GitHub username"
       : signin.google ? "Gmail or Google Workspace address" : "GitHub username";
     // Rows that say the same as before are kept, never moved: a refresh doesn't take a button from under someone.
@@ -392,7 +393,7 @@
     for (const tr of [...body.children]) if (!wanted.has(tr.dataset.drawn)) tr.remove();
     const kept = new Map([...body.children].map((tr) => [tr.dataset.drawn, tr]));
     let next = body.firstElementChild;
-    if (!data.people.length) empty(body, 6, "Nobody has been invited yet.");
+    if (!data.people.length) empty(body, 7, data.signup ? "Nobody has signed up or been invited yet." : "Nobody has been invited yet.");
     for (const p of data.people) {
       const same = kept.get(drawn(p));
       if (same && same === next) { next = next.nextElementSibling; continue; }
@@ -410,6 +411,7 @@
     const off = p.status !== "removed" && !signin[p.via];
     cell(tr, off ? pill("no access: " + PROVIDERS[p.via] + " sign-in is off", "warning")
       : pill(p.status, {active: "good", invited: "warning"}[p.status] || ""));
+    cell(tr, typeof p.agents === "boolean" ? agentsButton(p, name) : "");
     cell(tr, when(p.last_seen));
     if (p.status === "removed") { cell(tr, ""); return tr; }
     const b = el("button", "Remove", "danger"); b.type = "button"; b.setAttribute("aria-label", "Remove " + name);
@@ -422,12 +424,22 @@
     cell(tr, b);
     return tr;
   }
+  function agentsButton(p, name) {
+    const b = el("button", p.agents ? "On · turn off" : "Off · turn on"); b.type = "button";
+    b.setAttribute("aria-label", b.textContent + " agents for " + name);
+    b.addEventListener("click", () => {
+      if (!p.agents && !window.confirm("Let " + name + " run agents such as QA on their own repositories? You pay for what those agents use.")) return;
+      changePeople({action: "agents", id: p.id, on: !p.agents}, "Agents are " + (p.agents ? "off" : "on") + " for " + name + ".");
+    });
+    return b;
+  }
   async function changePeople(change, done, unchanged) {
     const err = $("people-error"); err.hidden = true; $("people-done").textContent = "";
     let problem = "";
     try {
       const result = await api("/api/team/people", change);
       const readable = result && (change.action === "remove" ? typeof result.removed === "boolean"
+        : change.action === "agents" ? result.agents === change.on
         : typeof result.login === "string" && result.role === change.role
           && result.login.toLowerCase() === change.login.trim().replace(/^@+/, "").toLowerCase());
       if (!readable) throw new Error("unreadable response");
