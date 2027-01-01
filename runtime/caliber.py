@@ -23,6 +23,7 @@ from urllib.parse import quote
 from .agent import Agent, AgentOutcome
 from .dispatcher import Dispatcher, Job, Peer, Result
 from .github_app import AppAuthError, WriteClient
+from .policy import BROKEN_MODEL
 from .projects import CALIBER_CHECKS, Project
 from .providers import Provider
 from .store import (AWAITING_CI, DONE, ERROR, MERGE_READY, PASS, READY, REDTEAM, REJECT,
@@ -30,8 +31,7 @@ from .store import (AWAITING_CI, DONE, ERROR, MERGE_READY, PASS, READY, REDTEAM,
 from .telemetry import WORKER_RUN_ID
 from .workspace import NeedsPerson, Workspace, WorkspaceError, default_test_command
 
-SAFE_FAILURES = frozenset({"step limit reached", "the model kept sending empty replies",
-                           "blocked by a protected test"})
+SAFE_FAILURES = frozenset({"step limit reached", *BROKEN_MODEL, "blocked by a protected test"})
 TASK_LABEL = "agent-task"
 CALIBER_BASE_BRANCH = "ledger/core"
 MARKER = re.compile(r"<!-- ledgerslab (\{.*?\}) -->")

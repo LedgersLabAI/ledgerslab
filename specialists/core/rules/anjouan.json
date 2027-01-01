@@ -1,0 +1,17 @@
+{
+  "id": "licence:anjouan",
+  "source": "https://anjouangaming.com/wp-content/uploads/2026/10/2026-License-Conditions-v5-Final.pdf",
+  "checked": "2026-12-31",
+  "values": {
+    "identity_before_lifetime_deposits_eur": 3000,
+    "identity_before_first_withdrawal": true,
+    "self_exclusion_block_working_days": 1,
+    "suspicion_report_hours": 24,
+    "keep_records_years": 5
+  },
+  "excluded_countries": ["AT", "AU", "DE", "ES", "FR", "GB", "KM", "NL", "US"],
+  "notes": [
+    "The source calls its country list non-exhaustive. Sanctioned and FATF high-risk places are also excluded, and need their own check.",
+    "Read by an AI model from the published conditions. A lawyer has not checked it."
+  ]
+}

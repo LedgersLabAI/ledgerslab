@@ -315,8 +315,8 @@
   async function signOut() {
     closeMic();
     try { await api("/logout", {}); }
-    catch (err) {          // no such page in local mode, which has no session to end
-      if (!err.status || err.status === 403 || err.status >= 500) { const text = "I couldn't sign you out just now, so you're still signed in. Try again in a minute."; say("jarvis", text, {err: true}); speak(text, voiceTurn); return; }
+    catch (err) {          // 401: it had already ended. 405: local mode, which has no session to end
+      if (![401, 405].includes(err.status)) { const text = "I couldn't sign you out just now, so you're still signed in. Try again in a minute."; say("jarvis", text, {err: true}); speak(text, voiceTurn); return; }
     }
     window.location.assign("/login");
   }
@@ -324,6 +324,8 @@
   async function afterwards(spoken, act) {
     const turn = askTurn;
     await Promise.race([spoken, new Promise((r) => setTimeout(r, 8000))]);
+    // You are starting to talk, talking, or what you said is still being read: it may be "no, wait".
+    while (turn === askTurn && (holding || (live && (live.gate.loud || live.gate.speech || live.reading)))) await new Promise((r) => setTimeout(r, 50));
     if (turn === askTurn) act();
   }
   // ------------------------------------------------------------------ chrome
@@ -3315,6 +3317,12 @@
     const asked = messages[messages.length - 2], next = asked && asked.next;
     if (next && !pending && Talk.reply(bare) === "yes") { go(next); return say("jarvis", "Here it is."); }
     if (next && !pending && Talk.reply(bare) === "no") return say("jarvis", "OK. I'm here when you need me.");
+    // "Shall I sign you out?": only a plain yes does it.
+    if (asked && asked.leave && !pending) {
+      const answer = Talk.reply(bare) || (/^no\b.*\b(?:sign|log|stay)/i.test(bare) ? "no" : "");
+      if (answer === "yes") { askTurn++; return doAtOnce(atOnce("sign out"), bare, opts); }
+      if (answer === "no") { askTurn++; const stay = "OK. You're still signed in."; say("jarvis", stay); return speak(stay, voiceTurn); }
+    }
     if (pending && Talk.agrees(bare)) return confirmPending();
     if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
@@ -3605,13 +3613,14 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
     }, 50);
     return true;
   }
+  const BYE = "Bye. The microphone is off. Press Talk when you need me.";      // on screen too: aloud alone, it can look as if nothing was heard
   async function heardClip(me, blob, clip) {
     if (live !== me) return;
     const n = ++me.clip; let text = "";
@@ -3621,7 +3630,7 @@
     if (live !== me) return;
     const what = Talk.order(text);
     if (me.quiet) {
-      if (what === "off") return endLive();
+      if (what === "off") return endLive(BYE);
       const rest = Talk.woken(text);
       if (rest == null) { if (++me.ignored >= QUIET_CLIPS) endLive("I closed the microphone: a lot was said while I was quiet, and none of it was to me. Tap the orb to talk again."); return; }
       me.quiet = false; me.ignored = 0; me.heardAt = Date.now(); listenState(true);
@@ -3634,10 +3643,16 @@
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
       stopSpeaking(); askTurn++; pending = null; say("you", text);
-      if (what === "off") { endLive(); speak("Bye.", true); return; }
+      if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
     stopSpeaking();
+    const last = messages[messages.length - 1], leaving = !pending && last && last.leave;
+    if ((clip.over || clip.late) && Talk.unsure(text, lastSpoken) || leaving && mid && Talk.reply(text) === "yes") {
+      askTurn++; if (pending) { pending = null; if (current && current.update) current.update(); }
+      const question = "Shall I sign you out?";
+      say("you", text); say("jarvis", question, {leave: true}); remember("it", question); speak(question, true); return;
+    }
     // A yes counts only once the whole question has been heard.
     if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
     ask(text, {voice: true});

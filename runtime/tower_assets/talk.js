@@ -23,11 +23,16 @@
   // Is this its own voice, picked up by the microphone? Most of the words are ones it has just said.
   function echo(text, spoken) {
     // "Call me AJ" is mostly made of the words in "I'll call you AJ", but it is never Quadrahelm that says it.
-    // Nor "sign out", though an answer may just have used those words.
-    if (["rename", "sound"].includes((about(text) || {}).do) || (basic(text) || {}).do === "leave") return false;
+    if (["rename", "sound"].includes((about(text) || {}).do)) return false;
+    // "Can you sign out for me?" shares its words with an answer about signing out, so it is never taken for its voice: see unsure().
+    const leave = basic(text) || {};
+    if (leave.do === "leave") return !!leave.how && within(text, spoken);
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
+  const within = (text, spoken) => ` ${plain(spoken)} `.includes(` ${plain(text)} `);
+  // "Sign out", just as the answer said those very words ("You don't need to sign out."): you or its own voice? Only you can say, so it asks.
+  const unsure = (text, spoken) => { const b = basic(text) || {}; return b.do === "leave" && !b.how && within(text, spoken); };
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
   // The briefing's last question ("Shall we start with that?") takes only a plain yes or no, the whole of what
   // you said. Anything more, such as "please stop everything", is a request of its own: "".
@@ -184,6 +189,6 @@
     const m = t.match(/^(?:open|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(task|issue|pr|pull request|p r)(?: number)? (\d{1,6})$/);
     return m ? {do: "record", kind: /^(?:task|issue)$/.test(m[1]) ? "task" : "pr", number: Number(m[2])} : null;
   }
-  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, agrees, refuses, reply, about, nameIn, sounded, Gate};
+  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, unsure, agrees, refuses, reply, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();
