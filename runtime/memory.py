@@ -448,13 +448,22 @@ def regressions(pairs: list[dict]) -> list[dict]:
     return out
 
 
+def teachable(findings: str) -> str:
+    """The sentences of a reviewer's findings that memory may hold. A finding also reports
+    the test run ("191 skipped") and where it looked ("the workflow"), and one such word used
+    to lose the whole lesson. Reviewers repeat the brief's own name for AGENTS.md, which
+    says nothing new, so "binding" goes from it; anywhere else it still counts."""
+    text = re.sub(r"\bbinding (engineering rules)\b", r"\1", findings, flags=re.I)
+    return " ".join(s for s in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if not OUT_OF_SCOPE.search(s))
+
+
 def lessons_from_corrections(history: list[dict], *, issue: int, pr: int, title: str,
                              merged: str, files: list[str], rounds: int) -> list[Lesson]:
     """Each rejection that was followed by a corrected, independently verified
     and merged change is a candidate lesson. More rounds: lower confidence."""
     lessons = []
     for item in history:
-        text = (item.get("findings") or "").strip()
+        text = teachable(item.get("findings") or "")
         if not text:
             continue
         lessons.append(Lesson(

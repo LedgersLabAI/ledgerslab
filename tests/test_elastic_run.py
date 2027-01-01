@@ -718,7 +718,7 @@ def _commands(monkeypatch, hub, *, work=None, week=100.0, on_call=None, **policy
         return loaded
     monkeypatch.setattr(pilot_spend, "pilot_providers", pilot)
     ctx = _ctx(hub, **policy)
-    monkeypatch.setattr(cli, "setup", lambda env: ctx)
+    monkeypatch.setattr(cli, "setup", lambda env, **kw: ctx)
     if work:
         monkeypatch.setattr(cli, "_agent_fn", lambda *a, **k: work)
     return cli, ctx

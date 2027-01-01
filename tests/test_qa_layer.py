@@ -199,6 +199,70 @@ def test_only_a_refusal_no_model_answered_is_free(kind, outcomes, free):
     assert e.value.possibly_billed is not free and (b.spent() == 0) is free
 
 
+# ------------------------------------------ a maker whose account can't pay ---
+
+BOTH = [("openai", "gpt-6.2-sol"), ("openrouter", "openai/gpt-6.2-sol")]
+
+
+def both():
+    layer = Layer()
+    layer.sale = {**layer.sale, BOTH[0]: (1.0, 10.0), BOTH[1]: (2.0, 5.0)}
+    return layer
+
+
+def asked(layer):
+    return [(r["providers"][0], r["model"]) for r in layer.paid]
+
+
+@pytest.mark.parametrize("kind", ["quota", "auth", "not_configured"])
+def test_the_same_model_is_bought_through_openrouter_when_its_makers_account_cannot_pay(monkeypatch, kind):
+    """The Layer lists a model as ready while its maker is out of credit, so a build of #356 asked
+    DeepSeek three times over 30 minutes, and OpenRouter, inside the Layer, was never asked."""
+    layer, b = both(), budget()
+    gpt = team(layer, b).providers[0]
+    assert b.prices[("ajllm", "openai/gpt-6.2-sol")] == (4.0, 20.0)             # the dearer of the two, twice
+    layer.replies = [refusal(402, kind, f"skipped:cooling_down:{kind}")]
+    done = gpt.complete("s", "hi")
+    assert asked(layer) == BOTH and done.vendor == gpt.vendor == "openai"     # still judged as its maker's
+    rows = b.store.db.execute("SELECT status, actual_usd FROM spend").fetchall()
+    assert [tuple(r) for r in rows] == [("settled", 0.001)]                    # one call, one charge
+    gpt.complete("s", "hi")
+    assert asked(layer)[2:] == BOTH[1:]                                        # the maker rests meanwhile
+    clock = qa_layer.time.monotonic() + 601
+    monkeypatch.setattr("runtime.providers.time.monotonic", lambda: clock)
+    gpt.complete("s", "hi")
+    assert asked(layer)[3:] == BOTH[:1]
+
+
+@pytest.mark.parametrize("reply", [refusal(402, "quota", "timeout", "quota"), refusal(402, "app_limit"),
+                                   refusal(400, "too_costly", "too_costly"), refusal(504, "timeout", "timeout")])
+def test_nothing_else_moves_a_call_to_openrouter(reply):
+    """A try that may have been billed, and the Layer's own limits, are not the maker's empty account."""
+    layer = both()
+    gpt = team(layer).providers[0]
+    layer.replies = [reply] * 4
+    with pytest.raises(ProviderError):
+        gpt.complete("s", "hi")
+    assert set(asked(layer)) == {BOTH[0]}
+
+
+def test_when_openrouter_cannot_pay_either_the_call_fails_and_costs_nothing():
+    layer, b = both(), budget()
+    gpt = team(layer, b).providers[0]
+    layer.replies = [refusal(402, "quota", "quota")] * 2
+    with pytest.raises(ProviderError) as e:
+        gpt.complete("s", "hi")
+    assert asked(layer) == BOTH and e.value.possibly_billed is False
+    assert b.spent() == 0
+
+
+def test_a_fixers_turns_stay_calm_on_either_route():
+    layer = both()
+    layer.replies = [refusal(402, "quota", "quota")]
+    qa_layer.for_turns(team(layer).providers[0]).complete("s", "hi")
+    assert [r["effort"] for r in layer.paid] == ["low", "low"]
+
+
 # ------------------------------------------------- one route, and no other ---
 
 @pytest.mark.parametrize("down", [Layer(down=True), lambda *a: (503, b"")])

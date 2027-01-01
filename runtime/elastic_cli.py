@@ -54,10 +54,12 @@ class Context:
     policy: object
 
 
-def setup(env=os.environ, *, paid: bool = True, switch=require_enabled, comments_only: bool = False) -> Context:
+def setup(env=os.environ, *, paid: bool = True, switch=require_enabled, comments_only: bool = False,
+          tests: bool = True) -> Context:
     """The existing paid runtime's checks, in the same order. ``switch`` refuses
     when the feature that asks is off. ``comments_only`` asks for a token that
-    can't change code, touches no branch, and needs no budget: such work is free."""
+    can't change code, touches no branch, and needs no budget: such work is free.
+    ``tests=False`` is for work that runs no repository code, so it has no test container to name."""
     switch(env)
     if paid and env.get("LEDGERSLAB_PAID_CALLS") != "enabled":
         raise ElasticRefused("paid calls are disabled (LEDGERSLAB_PAID_CALLS)")
@@ -67,7 +69,7 @@ def setup(env=os.environ, *, paid: bool = True, switch=require_enabled, comments
     from .pilot_gates import verify_github_gates, verify_pilot_installation
     from .projects import dispatch_project
     from .qa_repos import LEDGERSLAB_REPOS
-    project = dispatch_project("ledgerslab", require_image=not comments_only)
+    project = dispatch_project("ledgerslab", require_image=tests and not comments_only)
     if project.repository.lower() not in LEDGERSLAB_REPOS:
         raise ElasticRefused("this work is restricted to Ledger's Lab")
     policy = BudgetPolicy.from_env(env)
@@ -411,7 +413,7 @@ def merge(args, env=os.environ) -> int:
     import tempfile
     from .handover import Journal
     from .workspace import Workspace
-    ctx = setup(env)
+    ctx = setup(env, tests=False)
     signed = _signed_plan(ctx, args.plan, env)
     plan, digest, number = signed.plan, signed.digest, signed.number
     issue = _issue(ctx, number, digest)

@@ -450,7 +450,7 @@ def test_the_pool_worker_keeps_using_the_shared_queue(monkeypatch):
     team = [(v, v + "/m") for v in ("v1", "v2", "v3", "v4")]
     used = []
     monkeypatch.setenv("LEDGERSLAB_WORKER_POOL", "render")
-    monkeypatch.setattr(cli, "setup", lambda env: types.SimpleNamespace(
+    monkeypatch.setattr(cli, "setup", lambda env, **kw: types.SimpleNamespace(
         policy=types.SimpleNamespace(weekly_cap=5.0)))
     monkeypatch.setattr(cli, "_pool_issue", lambda ctx, queue, task: ({"number": 7}, None))
     monkeypatch.setattr(cli, "_providers", lambda *a, **k: (None, team, 5.0, None, budget))
