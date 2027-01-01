@@ -4,6 +4,9 @@ from pathlib import Path
 
 import pytest
 
+from runtime import bench
+from runtime.workspace import WITHHELD_ENV
+
 
 @pytest.fixture(autouse=True)
 def container(tmp_path, monkeypatch):
@@ -32,3 +35,16 @@ sys.exit(subprocess.run(["/bin/sh", "-c", args[-1]], cwd=source, env=env).return
 """)
     shim.chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim.parent}:{os.environ['PATH']}")
+
+
+@pytest.fixture(autouse=True)
+def withheld_set(monkeypatch):
+    """Where held-out files are withheld from agents, a test that needs them is skipped
+    when it asks for them; the rest still run. GitHub's own run has them all."""
+    load = bench.frozen_tasks
+
+    def frozen_tasks(group, *a, **kw):
+        if group == "held_out" and os.environ.get(WITHHELD_ENV) == "1":
+            pytest.skip("held-out files are withheld from agents")
+        return load(group, *a, **kw)
+    monkeypatch.setattr(bench, "frozen_tasks", frozen_tasks)
