@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -98,6 +99,37 @@ def test_a_prose_reply_is_not_sent_back_and_the_ask_is_explicit():
     sent = json.dumps(model.seen)
     assert secret_prose not in sent
     assert "prose with no JSON object" in sent and "starting with {" in sent
+
+
+class CutOff(Spy):
+    """Every reply in ``texts`` that isn't whole JSON ended at the length limit."""
+
+    def chat(self, *args):
+        done = super().chat(*args)
+        return replace(done, truncated=not done.text.endswith("}"))
+
+
+def test_two_cut_off_replies_in_a_row_stop_the_run():
+    """#429: a fixer wrote six full-length replies in a row ($0.99) and never an action."""
+    model = CutOff(['{"action": "write", "content": "' + "x" * 9000])
+    out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    assert out.failure == UNREADABLE_FAILURE and policy.broken_model(out.failure)
+    assert model.calls == policy.MAX_CUT_OFF_IN_A_ROW == 2
+
+
+def test_a_cut_off_reply_is_shown_again_only_by_its_start():
+    model = CutOff(['{"action": "write", "content": "' + "x" * 9000, json.dumps({"action": "finish", "summary": "x"})])
+    Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    sent = json.dumps(model.seen)
+    assert "the rest of this cut-off reply is left out" in sent and "x" * 600 not in sent
+    assert "write a small part now" in sent
+
+
+def test_a_cut_off_reply_between_actions_does_not_stop_the_run():
+    look = json.dumps({"action": "list", "path": "."})
+    model = CutOff(['{"action": "write"', look] * 5 + [json.dumps({"action": "finish", "summary": "x"})])
+    out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    assert out.failure != UNREADABLE_FAILURE
 
 
 def test_prose_mixed_with_actions_does_not_stop_the_run():
