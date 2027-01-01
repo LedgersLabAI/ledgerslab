@@ -1,5 +1,6 @@
 "use strict";
-try { localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ }     // each sign-in gets the talking intro
+let introSeen = null;
+try { introSeen = localStorage.getItem("jarvis.intro"); localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ }     // each sign-in gets the talking intro
 
 // Sign-in by invitation (#166, #336): each button shows only when it is switched on.
 (async () => {
@@ -7,6 +8,12 @@ try { localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ 
   const params = new URLSearchParams(window.location.search);
   const status = await fetch("/auth/status", {cache: "no-store", credentials: "same-origin"})
     .then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  // A link from another site arrives without the session. If there is one after all, go where the link went.
+  if (status.signed_in && !params.get("team")) {
+    try { if (introSeen !== null) localStorage.setItem("jarvis.intro", introSeen); } catch (_) { /* private mode */ }
+    window.location.replace("/" + window.location.hash);
+    return;
+  }
   if (!box || !(status.google || status.github)) return;
   box.hidden = false;
   document.getElementById("with-google").hidden = !status.google;
@@ -52,7 +59,7 @@ document.getElementById("login-form").addEventListener("submit", async (event) =
     body: JSON.stringify({token: field.value}),
   }).catch(() => null);
   field.value = ""; field.type = "password"; reveal.textContent = "Show"; reveal.setAttribute("aria-pressed", "false");
-  if (response && response.ok) { window.location.assign("/"); return; }
+  if (response && response.ok) { window.location.assign("/" + window.location.hash); return; }
   submit.disabled = false; submit.textContent = "Sign in";
   error.textContent = !response ? "Couldn't reach Quadrahelm. Check your connection and try again."
     : response.status === 429 ? "Too many attempts. Try again in a few minutes." : "That password wasn't accepted.";

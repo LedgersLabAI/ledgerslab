@@ -688,6 +688,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             return host in allowed_hosts and self.headers.get("Sec-Fetch-Site") not in (
                 "cross-site", "same-site")
 
+        def _page_visit(self, path):
+            """Someone following a link here from another site, such as chat or email: a
+            whole-tab visit to one of the pages. Pages hold no data of their own; the
+            API, every file and every POST still refuse other sites. The session cookie
+            is SameSite=Strict, so this request arrives signed out."""
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            return (host in allowed_hosts and self.command == "GET"
+                    and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                    and self.headers.get("Sec-Fetch-Dest") == "document"
+                    and assets.get(path, ("", ""))[1].endswith(".html"))
+
         def _person(self):
             """The person signed in with GitHub or Google (team sign-in), with their
             current role, or None. The invite is checked on every request, so
@@ -797,7 +808,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if host not in allowed_hosts:
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/auth/status":
-                return self._json(200, {name: bool(team and team.get(name)) for name in ID_COLUMN})
+                # The sign-in page asks this from our own site, so a session its visit came without is seen here.
+                known = self._trusted() and (self._signed_in() or self._member())
+                return self._json(200, {**{name: bool(team and team.get(name)) for name in ID_COLUMN},
+                                        **({"signed_in": True} if known else {})})
             _, _, provider, *rest = parsed.path.split("/")
             if provider not in ID_COLUMN or rest not in ([], ["callback"]):
                 return self._json(404, {"error": "not found"})
@@ -901,7 +915,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 # The provider sends the person back cross-site: checked by host, a
                 # one-time state bound to this browser, and PKCE instead.
                 return self._provider_signin(parsed)
-            if not self._trusted():
+            if not self._trusted() and not self._page_visit(parsed.path):
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/healthz":
                 return self._json(200, {"ok": True})
