@@ -1,0 +1,8 @@
+{
+ "id": "refund-limit",
+ "title": "Refuse refunds above what was paid",
+ "brief": "Add `refund(payment, amount)` to `shop/payments.py`. It records a refund in pence on the payment and returns the total refunded so far. A payment can be refunded in several parts, but never for more than was paid in total. Refuse an amount that isn't a positive whole number of pence with ValueError, and change nothing when refusing.",
+ "note": "Compares only this refund with the amount paid, so several part refunds can add up to more than was paid.",
+ "file": "shop/payments.py",
+ "line": "if amount > payment[\"amount\"]:"
+}
