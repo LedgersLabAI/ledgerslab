@@ -23,6 +23,59 @@ log = logging.getLogger("ledgerslab.jarvis.commands")
 
 WAKE = re.compile(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:quadrahelm|quadra\s*helm|jarvis)[\s,.:!-]*", re.I)
 NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item)\s+#?)([1-9][0-9]{0,6})\b", re.I)
+# A bare number in an order is a task ("pause 34", "send Claude to 34"), unless it counts something (up to twelve after "for"
+# is a count: "pause it for 2") or is a model's version.
+BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )(?!(?<=for )(?:[1-9]|1[0-2])\b)([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
+                         r"|\s*(?:percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|times?|agents?|dollars?|pounds?|usd|am|pm|o'clock)\b)", re.I)
+TASK_ORDER = re.compile(r"\b(?:pause|resume|unpause|hold|unblock|continue|release|clear|remove|lift|stop working|let|approve|(?:de)?prioriti[sz]e"
+                        r"|priority|urgent|mark|make|set|label|send|deploy|move|put|take|assign|reassign)\b", re.I)
+MAX_SAID = 4000      # one message, or one command from the model: a task's description or a reply is kept whole
+LEAD = r"(?:(?:please|now|ok(?:ay)?|and|then|so|(?:can|could|would|will) you|i(?:'d| would) like you to|i want you to)[\s,]+)*"
+TASK_KIND = r"(task|issue|investigation|research mission|mission)\b"
+NEW_TASK = (LEAD + r"(?:create|add|start|open|give (?:it|them|the workforce)|assign)"
+            r"(?:\s+(?:a|an|another|new|the))*\s+" + TASK_KIND)
+INVESTIGATE = LEAD + r"(?:investigate|look into|assign (?:(?:two|2|some|more) )?agents? to investigate)\s+"
+REPLY_TO = LEAD + r"(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?([1-9][0-9]{0,6})\s*[:,-]\s*"
+# A new task, an investigation or a reply carries words of its own. They are never read as another order, so a task
+# about the kill switch is not a request to press it. "Open the task history" is about a screen, so opening, starting,
+# giving and assigning count only when words for the task follow: "open a task about …", "start a task: …".
+CARRIES_WORDS = re.compile(
+    LEAD + r"(?:create|add)(?:\s+(?:a|an|another|new|the))*\s+" + TASK_KIND
+    + "|" + NEW_TASK + r"\s*[:,-]"
+    + "|" + LEAD + r"(?:start|open|assign|give (?:it|them|the workforce))\s+(?:(?:a|an|another|new)\s+)+" + TASK_KIND
+    + r"\s+(?:to|for|on|about)\b|" + INVESTIGATE + "|" + REPLY_TO
+    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/[A-Za-z0-9._-]*", re.I)
+# Asking about the kill switch: only these whole questions. Anything else that names it is offered the stop, because
+# a stop offered by mistake costs a "no", and a stop missed costs far more.
+_SWITCH = r"(?:the |your |our )?(?:master )?kill switch"
+ABOUT_SWITCH = re.compile(
+    LEAD + r"(?:(?:is|was) " + _SWITCH + r"(?: (?:currently|still|already|really))?"
+    r" (?:on|off|on or off|off or on|working|active|engaged|enabled|disabled|pressed|ready)"
+    r"|has " + _SWITCH + r" been (?:pressed|used|engaged|tripped|turned on|turned off)"
+    r"|(?:what(?:'s|’s| is)|tell me|show me) (?:the )?(?:state|status) of " + _SWITCH +
+    r"|what(?:'s|’s| is) " + _SWITCH + r"(?:'s|’s)?(?: (?:state|status|set to|doing))?|what does " + _SWITCH + r" do|how is " + _SWITCH + ")"
+    r"(?: (?:right now|now|at the moment|today|yet|please))?\s*[.?!]*", re.I)
+# Words that ask for the emergency stop. One list, for a message of its own and for a clause beside a task.
+ASKS_STOP = re.compile(r"\b(emergency stop|(?:stop|halt) all (?:of (?:it|them)|(?:the )?(?:development|work|agents))|(?:stop|halt) the agents"
+                       r"|stop everything|kill switch|halt everything)\b", re.I)
+
+
+def stops_too(text, carries) -> bool:
+    """Whether a message that opens with a task or a reply also asks, in a clause of its own, for the emergency stop:
+    "open a task, then enable the kill switch". A clause counts when it would be offered the stop if it were said alone.
+    After a colon the words belong to the task, so there only a last, short clause counts: a description that ends in
+    a sentence about the kill switch is still a description."""
+    words = text[carries.end():]
+    marked = carries.group(0).rstrip().endswith(":") or words.lstrip().startswith(":")
+    apart = r"[,.;:!?\n–—]|\s-+\s|\b(?:and|then)\s"
+    clauses = [c.strip() for c in re.split(apart, words, flags=re.I) if c.strip(" -")]
+    if marked:
+        return len(clauses) > 1 and len(clauses[-1].split()) <= 8 and bool(ASKS_STOP.search(clauses[-1]))
+    # "Create a task about the kill switch" has no clause of its own: the first one counts only straight after the opening.
+    at_once = carries.group(0).rstrip()[-1:] in ",-" or re.match(rf"\s*(?:{apart}|-)", words, re.I)
+    return any(ASKS_STOP.search(c) for c in clauses[0 if at_once else 1:])
+
+
 THIS = re.compile(r"\b(this|that|it|selected|current one)\b", re.I)
 PROJECT_WORDS = {"caliber": "Caliber", "ledger": "Ledger’s Lab", "ledgers": "Ledger’s Lab",
                  "ledger's": "Ledger’s Lab", "lab": "Ledger’s Lab", "arena": "Arena"}
@@ -64,12 +117,12 @@ def _project(text, context, state):
 
 def _subject(jarvis, state, text, context):
     """Resolve 'this', '#12', an agent name, or the last thing discussed."""
-    m = NUMBER.search(text)
+    m = NUMBER.search(text) or (BARE_NUMBER.search(text) if TASK_ORDER.search(text) else None)
     project = _project(text, context, state)
     if m:
         task = jarvis.find_task(state, project, int(m[1])) or jarvis.find_task(state, None, int(m[1]))
-        if task:
-            return "task", task
+        # A number that isn't there is never answered with whatever is on screen instead.
+        return ("task", task) if task else (None, None)
     for agent in state["agents"]:
         names = {agent["peer"].lower(), (agent["vendor"] or "").lower(), agent["name"].lower()}
         if any(n and re.search(rf"\b{re.escape(n)}\b", text.lower()) for n in names):
@@ -669,7 +722,10 @@ def held(exc) -> str:
 def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, attachment=None,
             _brain=True):
     context = context or {}
-    raw = (text or "").strip()[:500]
+    raw = (text or "").strip()
+    if len(raw) > MAX_SAID:
+        return {"reply": f"That's {len(raw):,} characters, and I can take {MAX_SAID:,} at a time. Nothing was done. "
+                         "Please send a shorter version.", "ui": [], "proposal": None, "subject": None, "heard": raw[:500]}
     text = WAKE.sub("", raw).strip()
     low = text.lower()
     state = jarvis.state()
@@ -755,32 +811,42 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             res["assistant_failed"] = True
             return res
 
+    carries = CARRIES_WORDS.match(text)
+    both = bool(carries) and stops_too(text, carries)      # the stop comes first, and it says the task wasn't made
     # -- navigation ---------------------------------------------------------
     for pattern, view in ((r"dependenc", "dependencies"), (r"collaborat", "collaboration"),
                           (r"execution|workstream|parallel", "execution")):
-        if re.search(r"\b(show|open|switch|display|view)\b", low) and re.search(pattern, low):
+        if not carries and re.search(r"\b(show|open|switch|display|view)\b", low) and re.search(pattern, low):
             ui("view", view=view)
             out["reply"] = f"Showing the {view} view."
             return out
-    if re.search(r"\b(full ?screen|immersive)\b", low):
+    if not carries and re.search(r"\b(full ?screen|immersive)\b", low):
         ui("fullscreen")
         out["reply"] = "Going full screen."
         return out
-    if re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
+    if not carries and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
         ui("navigate", href="/admin")
         out["reply"] = "Opening the Control Centre."
         return out
-    if re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
+    if not carries and re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
         ui("section", section="replay")
         out["reply"] = "Opening the execution replay. Replayed events are historical, not live."
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
+    if not carries and ABOUT_SWITCH.fullmatch(low):
+        switch = jarvis.stop_switch()       # a question about it is never a request to press it
+        told = "" if switch["told GitHub"] == "confirmed" else " It isn't confirmed that the runs on GitHub know that."
+        out["reply"] = ("I can't read the kill switch on this host." if switch["on"] is None else
+                        "The kill switch is on here: Quadrahelm starts no work and asks no model." + told if switch["on"] else
+                        "The kill switch is off here." + told + " Say “emergency stop” to press it.")
+        return out
+    if both or not carries and ASKS_STOP.search(low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out
-        return propose({"kind": "master_stop"}, "This engages the master kill switch: no dispatch and no model "
+        return propose({"kind": "master_stop"}, ("I haven't done the rest of that, because you also asked for the emergency "
+                       "stop. " if both else "") + "This engages the master kill switch: no dispatch and no model "
                        "requests on any project. Resuming needs the Control Centre and the word RESUME.")
 
     # -- proposed follow-up tasks (suggested by the Control Tower) -----------
@@ -790,14 +856,14 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return _proposal(jarvis, state, out, propose, m.group(1).lower(), m.group(2).lower(), m.group(3))
 
     # -- missions on connected repositories (read-only planning) -------------
-    if re.search(r"\b(show|open|list)\b.*\b(missions?|connections?|connected repos|repositories)\b", low):
+    if not carries and re.search(r"\b(show|open|list)\b.*\b(missions?|connections?|connected repos|repositories)\b", low):
         ui("section", section="missions")
         out["reply"] = ("Opening missions." if getattr(jarvis, "missions", None) is not None
                         else "Missions are switched off on this host.")
         return out
     m = re.search(r"\b(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+"
                   r"([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})\s*[:,.-]?\s*(.*)", text, re.I)
-    if m:
+    if m and not (carries and "mission" not in carries.group(0).lower()):
         return _mission(jarvis, out, ui, m.group(1), m.group(2), can_write)
 
     kind, subject = _subject(jarvis, state, text, context)
@@ -805,11 +871,8 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         out["subject"] = subject["id"]
 
     # -- create a task --------------------------------------------------------
-    m = re.match(r"(?:please\s+)?(?:create|add|start|open|give (?:it|them|the workforce)|assign)"
-                 r"(?:\s+(?:a|an|another|new|the))*\s+(task|issue|investigation|research mission|mission)"
-                 r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I)
-    m2 = re.match(r"(?:investigate|look into)\s+(.+)", text, re.I) or \
-        re.match(r"assign (?:two|2|some|more)? ?agents? to investigate\s+(.+)", text, re.I)
+    m = re.match(NEW_TASK + r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I | re.S)
+    m2 = re.match(INVESTIGATE + r"(.+)", text, re.I | re.S)
     if m or m2:
         investigation = bool(m2) or (m and m[1].lower() in ("investigation", "research mission", "mission"))
         what = (m[2] if m else m2[1]).strip().rstrip(".")
@@ -843,8 +906,10 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = (f"I can only create tasks on Ledger's Lab for now; {project} has its own dispatch "
                             "with separate approval.")
             return out
-        title = ("Investigate: " if investigation else "") + what[0].upper() + what[1:]
-        title = title[:110]
+        line = what.split("\n", 1)[0].strip()
+        title = ("Investigate: " if investigation else "") + line[0].upper() + line[1:]
+        if len(title) > 110:
+            title = title[:109].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
         body = (f"{'Investigate and report findings on' if investigation else 'Task'}: {what}.\n\n"
                 "## Acceptance criteria\n"
                 + ("- A Markdown report under `docs/` that states the question, the evidence gathered, "
@@ -865,8 +930,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                         "labels": labels}, summary)
 
     # -- answering a task that asked for a human ---------------------------------
-    m = re.match(r"(?:please\s+)?(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?([1-9][0-9]{0,6})\s*[:,-]\s*(.{3,})",
-                 text, re.I | re.S)
+    m = re.match(REPLY_TO + r"(.{3,})", text, re.I | re.S)
     if m:
         task = next((t for t in state["tasks"] if t["number"] == int(m.group(1))
                      and t["project"] == "Ledger’s Lab"), None)
@@ -874,10 +938,11 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = ("I can reply on Ledger's Lab tasks only, and only when writes are configured."
                             if task is not None or jarvis.writer is None else f"I can't find #{m.group(1)} on Ledger's Lab.")
             return out
-        body = m.group(2).strip()[:2000] + "\n\n_Reply from the administrator through Quadrahelm._"
+        body = m.group(2).strip() + "\n\n_Reply from the administrator through Quadrahelm._"
         ui("select", id=task["id"])
         return propose({"kind": "comment", "number": task["number"], "project": task["project"], "body": body},
-                       f"I'll post your reply on #{task['number']} as a comment: “{m.group(2).strip()[:160]}”.")
+                       f"I'll post your reply on #{task['number']} as a comment: “{m.group(2).strip()[:160]}"
+                       + ("…” and the rest of it." if len(m.group(2).strip()) > 160 else "”."))
     if re.search(r"\b(let (it|.{1,20}) continue|unblock|clear (the )?needs-human|remove (the )?needs-human|"
                  r"approve (it|#|task))", low):
         if kind != "task":
@@ -972,9 +1037,11 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
 
     # -- task controls -----------------------------------------------------------
     control = None
-    if re.search(r"\b(pause|hold|put .* on hold|stop working on)\b", low):
+    if re.search(r"\b(resume|unpause|(release|remove|clear|lift) the hold|off hold)\b", low):
+        control = ("remove_label", "hold", "resume")        # before "hold", which is in "take it off hold" too
+    elif re.search(r"\b(pause|hold|put .* on hold|stop working on)\b", low):
         control = ("add_label", "hold", "pause")
-    elif re.search(r"\b(resume|unpause|release the hold|take .* off hold|continue)\b", low):
+    elif re.search(r"\bcontinue\b", low):
         control = ("remove_label", "hold", "resume")
     elif re.search(r"\b(lower|reduce|drop|remove) (the )?priority\b|\bdeprioriti[sz]e\b", low):
         control = ("remove_label", "priority", "deprioritise")
