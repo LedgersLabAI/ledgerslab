@@ -558,6 +558,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),
         "/team.js": ("text/javascript; charset=utf-8", "team.js"),
     }
+    if jarvis is not None:
+        # Quadrahelm on display glasses: read only, behind the same sign-in as everything else.
+        assets["/glasses"] = ("text/html; charset=utf-8", "glasses.html")
+        assets["/glasses.css"] = ("text/css; charset=utf-8", "glasses.css")
+        assets["/glasses.js"] = ("text/javascript; charset=utf-8", "glasses.js")
     # The approved typefaces, served from here (SIL Open Font Licence; licences in fonts/).
     for _font in sorted((ASSETS / "fonts").glob("*.woff2")):
         assets["/fonts/" + _font.name] = ("font/woff2", "fonts/" + _font.name)
