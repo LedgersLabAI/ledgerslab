@@ -487,3 +487,76 @@ def test_a_long_answer_is_never_cut_off_without_saying_so(page):
                 page.evaluate("() => { const b = document.getElementById('it'); b.scrollTop = b.scrollHeight; }")
                 page.wait_for_function("() => !document.getElementById('it').classList.contains('more')")
                 assert page.evaluate("() => getComputedStyle(document.getElementById('it')).scrollbarWidth") == "thin"
+
+
+def says(page, words, aloud):
+    if not aloud:
+        return type_in(page, words)
+    page.unroute("**/api/jarvis/voice/**")
+    page.route("**/api/jarvis/voice/**", lambda r: r.fulfill(json={"text": words}) if "transcribe" in r.request.url else r.fulfill(status=503, json={"error": "no voice here"}))
+    page.evaluate("""() => { let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+      if (n === 10) { this.speech = true; return 'start'; } if (n === 30) { this.speech = false; return 'end'; } return ''; }; }""")
+    page.click("#mic")
+
+
+@pytest.mark.parametrize("aloud", [True, False])
+def test_asking_to_sign_out_signs_you_out_without_the_model(page, aloud):
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "There's no sign-out control on my side.", "ui": []}))
+    says(page, "Can you sign out for me?", aloud)
+    page.wait_for_url("**/login", timeout=15000)
+    assert not [c for c in page.context.cookies() if c["name"] == "ll_session" and c["value"]]
+    assert asked == []
+
+
+def test_a_sign_out_that_failed_says_you_are_still_signed_in(page):
+    page.route("**/logout", lambda r: r.fulfill(status=503, body="<html>restarting</html>"))
+    type_in(page, "sign out")
+    page.wait_for_function("() => document.getElementById('it').textContent.includes('still signed in')")
+    assert "/login" not in page.url
+
+
+def test_something_else_said_before_it_signs_out_keeps_you_signed_in(page):
+    out = []
+    page.route("**/logout", lambda r: out.append(1) or r.fulfill(json={"ok": True}))
+    page.evaluate("() => { type = (t) => { document.getElementById('ask-text').value = t; document.getElementById('ask').requestSubmit(); }; type('sign out'); type('open settings'); }")
+    page.wait_for_function("() => location.hash.includes('settings')")
+    page.wait_for_timeout(500)
+    assert out == [] and "/login" not in page.url
+
+
+def test_signing_out_while_a_question_waits_for_a_yes_drops_the_question(page):
+    answers(page, {"pause #12": {"reply": "Shall I pause 12?", "proposal": proposal("P1")}})
+    type_in(page, "pause #12")
+    page.wait_for_timeout(300)
+    type_in(page, "sign me out")
+    page.wait_for_url("**/login", timeout=15000)
+    assert page.confirmed == []
+
+
+def test_each_settings_button_can_be_asked_for(page):
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(r.request.post_data_json["text"]) or r.fulfill(json={"reply": "No.", "ui": []}))
+    page.evaluate("() => { localStorage.setItem('jarvis.used', '[1]'); window.confirm = () => true; window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { window.hearing = true; } stop() { window.hearing = false; } }; location.hash = '#settings'; }")
+    page.wait_for_selector("text=Wake word")
+    prefs = "() => JSON.parse(localStorage.getItem('jarvis.prefs'))"
+    for words, key, value in [("turn on the daily briefing", "dailyBrief", True), ("read every reply aloud", "speakAll", True), ("stop reading every reply aloud", "speakAll", False),
+                              ("match my system", "theme", "system"), ("turn on the intro", "intro", True), ("turn off the intro", "intro", False), ("no intro music", "introMusic", False)]:
+        type_in(page, words)
+        page.wait_for_timeout(150)
+        assert page.evaluate(prefs)[key] == value, words
+    assert page.evaluate("() => localStorage.getItem('jarvis.used')") is None        # as its switch promises
+    wake = page.locator("label.pref", has_text="Wake word").locator("input")
+    for words, on in (("turn on the wake word", True), ("turn off the wake word", False)):
+        type_in(page, words)
+        page.wait_for_timeout(150)
+        assert page.evaluate("() => window.hearing") is on and wake.is_checked() is on
+    type_in(page, "play the intro")
+    page.wait_for_selector(".stage")
+    page.goto(page.base + "/#dashboard")
+    page.reload()
+    page.wait_for_selector("#ask-text", state="attached")
+    page.wait_for_timeout(800)
+    type_in(page, "open the control centre")
+    page.wait_for_url("**/admin", timeout=15000)
+    assert asked == []

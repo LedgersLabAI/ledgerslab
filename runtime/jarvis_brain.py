@@ -17,6 +17,8 @@ The model works in short steps. Each step it returns one JSON object:
 - ``{"answer": "...", "do": [...]}`` to change the administrator's own page: its
   colour, theme, who answers, the name it uses, a few switches (``changes``).
   Nothing outside that page changes, so these happen at once and can be undone.
+  It can also press that page's other buttons: the intro, the tour, the wake
+  word, the two pages outside Quadrahelm, and signing out of this browser.
 - ``{"answer": "...", "open": "ledger"}`` to reply, and optionally to bring one
   of the dashboard's own pages to the front (``PAGES``, or a task it names).
 
@@ -53,6 +55,7 @@ PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs"
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
 SWITCHES = ("speakAll", "dailyBrief", "intro", "introMusic")
+AWAY = {"control-centre": "/admin", "classic-tables": "/tower"}     # the pages outside Quadrahelm's own
 MAX_CHANGES = 5
 NOT_UNDERSTOOD = "I didn't recognise an instruction I can carry out."
 
@@ -109,6 +112,11 @@ again. Never passwords, card or account numbers, health, or anything about someb
     {"act": "switch", "name": SWITCH, "on": true|false}  SWITCH is speakAll (read every reply aloud), \
 dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "brief"}                    play the spoken briefing
+    {"act": "intro"}                    play the talking intro now
+    {"act": "tour"}                     show the tour of the screens
+    {"act": "wake", "on": true|false}   listen for your name while the microphone is closed. Their browser asks them first
+    {"act": "away", "to": "control-centre"|"classic-tables"}   leave this page for the Control Centre, or for the plain tables
+    {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
     {"act": "undo"}                     take back the last change to the page
 
 Tools (all read-only):
@@ -473,7 +481,11 @@ def changes(asked) -> list[dict]:
             out.append({"do": act, "to": to})
         elif act == "switch" and c.get("name") in SWITCHES and isinstance(c.get("on"), bool):
             out.append({"do": "switch", "name": c["name"], "on": c["on"]})
-        elif act in ("brief", "undo"):
+        elif act == "away" and low in AWAY:
+            out.append({"do": "away", "to": AWAY[low]})
+        elif act == "wake" and isinstance(c.get("on"), bool):
+            out.append({"do": "wake", "on": c["on"]})
+        elif act in ("brief", "undo", "intro", "tour", "signout"):
             out.append({"do": act})
     return out
 
