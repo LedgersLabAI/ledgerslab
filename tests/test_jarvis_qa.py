@@ -1,0 +1,164 @@
+"""Connecting a repository and starting QA on it by asking (runtime/jarvis_qa.py). GitHub is
+the same pretend one as in test_qa_deploy.
+
+Keeps FB-G: nothing is sent, and nothing can be spent, before the operator confirms an order
+that names the repository and the most it can cost.
+"""
+import json
+
+import pytest
+
+from runtime import jarvis_qa as jq
+from runtime.jarvis_commands import respond
+from tests.test_jarvis import make_jarvis
+from tests.test_qa_deploy import REPO, pem, pull, world  # noqa: F401  fixtures
+
+HEARD = "Quadra HAM, I wanna connect to a repository. For instance, let's connect to Calibre repository. Are you able to do that for me?"
+
+
+@pytest.fixture
+def jarvis(tmp_path, world):  # noqa: F811
+    j, _ = make_jarvis(tmp_path)
+    j.missions, j.qa_deploy = world.missions, world.host
+    return j
+
+
+def ask(j, text, **context):
+    return respond(j, text, context, can_write=True, owner="me")
+
+
+def confirm(j, res):
+    return j.execute(res["proposal"]["token"], owner="me")
+
+
+@pytest.mark.parametrize("text, do, name", [
+    (HEARD, "connect", "Calibre"),
+    ("how do I connect a GitHub repository?", "connect", ""),
+    ("connect GitHub", "connect", ""),
+    ("can you connect my GitHub account", "connect", ""),
+    ("connect the repository acme/app please", "connect", "acme/app"),
+    ("add a repo called billing-api", "connect", "billing-api"),
+    ("connect to any GitHub repository and start doing QA", "connect", ""),
+    ("run QA on Caliber", "start", "Caliber"),
+    ("start doing Q&A on the TB assistant repository", "start", "TB assistant"),
+    ("run the QA agent on acme/app, every pull request, at most $2 each", "start", "acme/app"),
+    ("run QA on pull request 12 of acme/app", "start", "acme/app"),
+    ("run QA on every pull request of acme/app", "start", "acme/app"),
+    ("start QA", "start", ""),
+    ("pause QA on Caliber", "paused", "Caliber"),
+    ("resume the QA agent on acme/app.", "on", "acme/app"),
+])
+def test_what_is_asked_for(text, do, name):
+    asked = jq.understood(text, {})
+    assert (asked["do"], asked["name"]) == (do, name)
+
+
+@pytest.mark.parametrize("text", [
+    "don't connect to Caliber", "why can't you connect to the Caliber repository?", "did you connect the repository?",
+    "is the repository connected?", "what did QA find on 422?", "pause #12", "show the repositories", "what needs me?",
+    "who connected the GitHub repository?",
+])
+def test_what_is_not_an_order_is_left_alone(text):
+    assert jq.understood(text, {}) is None
+
+
+def test_a_name_finds_its_repository_and_never_guesses_between_two():
+    repos = [{"repository": r} for r in ("acme/caliber-app", "acme/TB-Travel-Assistant", "acme/site", "other/site", "acme/caliber-app-old")]
+    names = lambda said: [r["repository"] for r in jq.find(said, repos)]  # noqa: E731
+    assert names("TB assistant") == ["acme/TB-Travel-Assistant"] and names("caliber app") == ["acme/caliber-app"]
+    assert names("Calibre") == ["acme/caliber-app", "acme/caliber-app-old"]
+    assert names("site") == ["acme/site", "other/site"] and names("other/site") == ["other/site"]
+    assert names("payroll") == [] and names("") == []
+
+
+def test_asking_connects_proposes_one_pull_request_and_deploys_only_on_yes(jarvis, world):  # noqa: F811
+    world.gh.pulls[4] = pull(4)
+    res = ask(jarvis, "connect to the acme app repository")
+    assert "acme/app is connected" in res["reply"] and "number 3" in res["reply"] and "at most $3." in res["reply"]
+    assert res["proposal"] and world.gh.orders == []                # proposed, nothing sent
+    done = confirm(jarvis, res)
+    assert done["ok"] and "starts within a few minutes" in done["message"]
+    [on] = world.host.status()["deployments"]
+    assert (on["only"], on["mode"], on["per_pr_usd"], on["weekly_usd"], on["check"]) == (3, "review", 3, 3, "tests")
+    assert on["actor"] == jq.ACTOR
+    with pytest.raises(PermissionError):
+        confirm(jarvis, res)                                          # one yes, one order
+
+    world.at += 1
+    again = ask(jarvis, "run QA on acme/app")
+    assert "already running" in again["reply"] and not again["proposal"] and again["ui"] == [{"do": "qa", "step": 0, "repo": None}]
+    wider = ask(jarvis, "run QA on every pull request of acme/app, at most $2 each")
+    assert "$2 on each, and $20 a week" in wider["reply"]
+    assert confirm(jarvis, wider)["ok"]
+    [on] = world.host.status()["deployments"]
+    assert on["only"] is None and (on["per_pr_usd"], on["weekly_usd"]) == (2, 20)
+
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on app"))["ok"] and world.host.status()["deployments"][0]["state"] == "paused"
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "run QA on app"))["ok"] and world.host.status()["deployments"][0]["state"] == "on"
+
+
+def test_somebody_who_is_not_signed_in_gets_nothing(jarvis, world):  # noqa: F811
+    res = respond(jarvis, "run QA on acme/app", {}, can_write=False)
+    assert "signed in as the administrator" in res["reply"] and not res["proposal"] and "acme" not in res["reply"]
+
+
+def test_the_question_which_one_takes_a_name_as_its_answer(jarvis):
+    first = ask(jarvis, "how do I connect a GitHub repository?")
+    assert first["reply"].endswith(jq.WHICH) and first["ui"] == [{"do": "qa", "step": 2, "repo": None}]
+    recent = [{"who": "you", "text": "connect"}, {"who": "it", "text": first["reply"]}]
+    assert ask(jarvis, "the app one", recent=recent)["proposal"]["kind"] == "qa_deploy"
+    assert ask(jarvis, "the app one")["proposal"] is None              # the same words alone are no order
+
+
+def test_what_only_a_person_can_do_opens_the_page_there(jarvis, world):  # noqa: F811
+    res = ask(jarvis, HEARD)
+    assert "doesn't share a repository called Calibre" in res["reply"] and res["ui"][0]["step"] == 1 and not res["proposal"]
+    res = ask(jarvis, "run QA on acme/app and fix what it finds")
+    assert res["ui"] == [{"do": "qa", "step": 2, "repo": REPO}] and "command that runs your tests" in res["reply"]
+    world.gh.perms["pull_requests"] = "read"
+    res = ask(jarvis, "run QA on acme/app")
+    assert "needs more access" in res["reply"] and res["ui"] == [{"do": "qa", "step": 2, "repo": REPO}] and not res["proposal"]
+    world.gh.installed = False
+    res = ask(jarvis, "run QA on acme/app")
+    assert "GitHub isn't connected yet" in res["reply"] and res["ui"][0]["step"] == 1
+
+
+def test_it_says_no_in_plain_words(jarvis, world, monkeypatch):  # noqa: F811
+    assert "no open pull request 99" in ask(jarvis, "run QA on pull request 99 of acme/app")["reply"]
+    assert "at most $10" in ask(jarvis, "run QA on acme/app with a limit of $500")["reply"]
+    assert "isn't deployed" in ask(jarvis, "pause QA on acme/app")["reply"]
+    monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
+    assert "kill switch is on" in ask(jarvis, "run QA on acme/app")["reply"]
+    monkeypatch.undo()
+    res = ask(jarvis, "run QA on acme/app")
+    world.gh.down = True
+    assert confirm(jarvis, res)["message"].startswith("Not done")
+    res = ask(jarvis, "run QA on acme/app")
+    assert res["reply"].endswith("Nothing was started.") and not res["proposal"]
+    jarvis.qa_deploy = None
+    assert "isn't set up" in ask(jarvis, "connect a repository")["reply"]
+
+
+def test_a_task_about_it_and_the_emergency_stop_are_never_read_as_this(jarvis):
+    for text in ("create a task: connect the repository acme/app to QA", "stop everything and run QA on acme/app"):
+        res = ask(jarvis, text)
+        assert (res["proposal"] or {}).get("kind") not in ("qa_deploy", "qa_state")
+        assert not any(d["do"] == "qa" for d in res["ui"])
+
+
+def test_the_model_proposes_the_same_order_and_never_sees_the_repositories(jarvis):
+    class Model:
+        model, sent = "m", []
+
+        def complete(self, system, prompt, max_tokens):
+            self.sent.append(system + prompt)
+            from types import SimpleNamespace
+            return SimpleNamespace(text=json.dumps({"command": "run QA on app"}), model="m", cost_usd=0.0)
+
+    from runtime.jarvis_commands import Assistant
+    jarvis.assistant = Assistant(Model())
+    res = ask(jarvis, "I'd love a second pair of eyes over that app of mine")
+    assert res["proposal"]["kind"] == "qa_deploy" and len(Model.sent) == 1 and REPO not in Model.sent[0]
+    assert ask(jarvis, "run QA on app")["proposal"] and len(Model.sent) == 1          # plain words cost nothing

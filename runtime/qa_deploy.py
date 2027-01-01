@@ -331,6 +331,8 @@ class QADeployments:
         iid, repo = int(installation), str(repository or "").lower()
         if repo in LEDGERSLAB_REPOS:
             return {"repository": repo, "own": True}
+        if self.missions._broker is not None:
+            self.missions._broker._cache = None       # asked again after "Allow it on GitHub": never the answer from before
         reader = self._reader(iid, repo)
         base = reader.repo_path(repo)
         about = reader.get(base) or {}

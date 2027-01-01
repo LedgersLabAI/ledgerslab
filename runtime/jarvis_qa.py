@@ -1,0 +1,269 @@
+"""Connecting a repository, and starting QA on it, by asking (docs/qa-deploy.md).
+
+"Connect to my Caliber repository", "run QA on acme/app", "pause QA on acme/app". Asked in
+words, Quadrahelm does the steps of the QA page itself: it asks GitHub what it may see, finds
+the repository that was meant, reads what QA would wait for, and proposes one order with the
+most it can spend. Nothing is sent until the operator confirms, and ``QADeployments`` checks
+the order again. Where only a person can go on (GitHub's own page, a missing permission, the
+commands for fixing), it opens the QA page at that step and says what to press.
+
+This is matched before the language model: it costs nothing, works when no model answers, and
+a repository's name isn't sent to a model to find it. Anything it isn't sure is about this
+returns None and is answered as before.
+"""
+from __future__ import annotations
+
+import difflib
+import re
+
+from .qa_deploy import DeployError, whole_cents
+
+ACTOR = "administrator via Quadrahelm"
+WHICH = "Which repository should QA check?"
+ASKED = re.compile(re.escape(WHICH) + r"\s*$")
+
+_QA = r"(?:q\.?\s?(?:&|and)?\s?a\.?|quality assurance)(?:\s+(?:agent|reviews?|checks?))?"
+_NAME = r"[\w.-]+(?:/[\w.-]+)?(?:\s+[\w.-]+(?:/[\w.-]+)?){0,4}"
+_FILL = r"(?:(?:my|the|a|an|our|your|this|that|another|new|any|one|some|own|git ?hub|called|named|for|from|in|of)\s+)*"
+_REPO = r"(?:git ?hub\s+)?(?:repo(?:sitor(?:y|ies))?s?)\b"
+_LINK = r"\b(?:connect|link|hook up|add)(?:\s+(?:up|me|you|yourself|us|it))?(?:\s+(?:to|with))?\s+"
+CONNECT = (re.compile(_LINK + _FILL + _REPO + r"\s+(?:called|named)?\s*(?P<name>" + _NAME + ")", re.I),
+           re.compile(_LINK + _FILL + r"(?P<name>" + _NAME + r"?)\s+" + _REPO, re.I),
+           re.compile(_LINK + _FILL + _REPO, re.I),
+           re.compile(_LINK + r"(?:(?:my|the|our)\s+)?git ?hub(?:\s+account)?\b(?!\s+[\w-])", re.I))
+# "Connect Caliber" says neither GitHub nor repository, so it counts only for a repository GitHub shares.
+BARE = re.compile(_LINK + _FILL + r"(?P<name>" + _NAME + ")", re.I)
+START = re.compile(r"\b(?:run|start|do|begin|deploy|launch|turn on|set up|use|put)\s+(?:doing\s+|running\s+)?(?:the\s+|a\s+|your\s+)?" + _QA
+                   + r"\s+(?:on|for|to|in|over)\s+(?P<name>.+)", re.I)
+START_ANY = re.compile(r"\b(?:run|start|begin|deploy|launch|set up)\s+(?:doing\s+|running\s+)?(?:the\s+|your\s+)?" + _QA + r"\s*(?:please)?[.!?]*$", re.I)
+# "… on pull request 12 of acme/app": the repository comes after it.
+_WHICH_PULLS = re.compile(r"^(?:(?:every|all|each|any|the|its|my|open|new|of)\s+)*(?:#[0-9]+|(?:pull requests?|prs?)(?:\s+(?:number\s+)?#?[0-9]+)?)"
+                          r"\s+(?:of|in|on|for|from)\s+", re.I)
+STATE = re.compile(r"\b(?P<verb>pause|stop|halt|resume|restart|unpause)\s+(?:the\s+)?" + _QA + r"\s+(?:on|for|in)\s+(?P<name>.+)", re.I)
+# Not an order: told not to, or asked about what has happened.
+NOT_NOW = re.compile(r"\b(?:don['’]?t|do not|never|disconnect|why|(?:can|could|would|did|should)n['’]?t|when (?:did|was|will)|who)\b"
+                     r"|^\s*(?:did|has|have|was|were|is|are)\b(?! you able)", re.I)
+# Where a name ends and the rest of the sentence begins.
+CUT = re.compile(r"\s*(?:[,;:!?]|\.(?:\s|$)|\s-+\s|#|\$|\b(?:and|then|but|so|if|because|for me|please|now|today|right|with|only|just|review|reviews|"
+                 r"pull|prs?|every|all|at most|up to|limit|number|using|via|through|on|to|are|can|is)\b).*$", re.I | re.S)
+_LOOSE = re.compile(r"\b(?:the|my|our|a|an|this|that|git ?hub|repo(?:sitor(?:y|ies))?s?|projects?|called|named|code|it|them|one)\b", re.I)
+PULL = re.compile(r"(?:#|\b(?:pull request|pr)\s+(?:number\s+)?#?)([1-9][0-9]{0,6})\b", re.I)
+EVERY = re.compile(r"\b(?:every|all|each|any)\s+(?:of\s+)?(?:the\s+|its\s+|open\s+|new\s+)*(?:pull requests?|prs?)\b|\bevery(?:thing)?\s*[.!?]*$", re.I)
+FIX = re.compile(r"\b(?:and|also|can|may|to|let it)\s+(?:also\s+)?fix\b|\breview and fix\b", re.I)
+LIMIT = re.compile(r"\$\s?([0-9]{1,5}(?:\.[0-9]{1,2})?)\b|\b([0-9]{1,5}(?:\.[0-9]{1,2})?)\s+(?:us\s+)?dollars?\b", re.I)
+
+
+def _plain(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _parts(name: str) -> list[str]:
+    return [p for p in re.split(r"[^a-z0-9]+", name.lower()) if p]
+
+
+def _said(name: str | None) -> str:
+    """The repository's name alone, out of the words that came with it."""
+    return re.sub(r"\s+", " ", _LOOSE.sub(" ", CUT.sub("", (name or "").strip()))).strip(" .-'\"“”")
+
+
+def _alike(a: str, b: str) -> bool:
+    return a == b or len(a) > 3 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+
+
+def find(said: str, repos: list[dict]) -> list[dict]:
+    """The repositories ``said`` can mean, by the closest way that fits any: the exact name, then
+    the same words, then words that only sound alike ("Calibre"). Never a guess between two."""
+    want, words = _plain(said), _parts(said)
+    if not want:
+        return []
+    short = lambda r: r["repository"].split("/", 1)[1]  # noqa: E731
+    if "/" in said:
+        return [r for r in repos if r["repository"].lower() == said.lower().replace(" ", "")]
+    for fits in (lambda r: _plain(short(r)) == want,
+                 lambda r: all(w in _parts(short(r)) for w in words),
+                 lambda r: words[-1] in _parts(short(r)) and all(w in _parts(r["repository"]) for w in words),
+                 lambda r: _alike(want, _plain(short(r))) or all(any(_alike(w, p) for p in _parts(short(r))) for w in words)):
+        if hits := [r for r in repos if fits(r)]:
+            return hits
+    return []
+
+
+def _and(names: list[str], word: str = "and") -> str:
+    return names[0] if len(names) < 2 else ", ".join(names[:-1]) + f" {word} " + names[-1]
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def understood(text: str, context: dict) -> dict | None:
+    """What was asked, or None when it isn't about this. No reads, no guesses."""
+    if NOT_NOW.search(text):
+        return None
+    if m := STATE.search(text):
+        return {"do": "paused" if m["verb"].lower() in ("pause", "stop", "halt") else "on", "name": _said(m["name"])}
+    if m := START.search(text):
+        name = _said(_WHICH_PULLS.sub("", m["name"]))
+        return {"do": "start", "name": name} if name else None
+    if m := next((m for p in CONNECT for m in p.finditer(text) if "name" in m.groupdict() and _said(m["name"])), None):
+        return {"do": "connect", "name": _said(m["name"])}
+    if any(p.search(text) for p in CONNECT[2:]):
+        return {"do": "connect", "name": ""}
+    if START_ANY.search(text):
+        return {"do": "start", "name": ""}
+    if m := BARE.search(text):
+        return {"do": "connect", "name": _said(m["name"]), "sure": False}
+    # The answer to "Which repository should QA check?"
+    recent = [t for t in context.get("recent") or [] if isinstance(t, dict) and t.get("who") == "it"]
+    if recent and isinstance(recent[-1].get("text"), str) and ASKED.search(recent[-1]["text"]) and len(text.split()) <= 8:
+        return {"do": "start", "name": _said(re.sub(r"^\s*(?:let['’]?s\s+(?:do|use|try)|use|try|it['’]?s|check)\s+", "", text, flags=re.I)),
+                "sure": False}
+    return None
+
+
+def _shared(jarvis, refresh: bool) -> list[dict]:
+    missions = jarvis.missions
+    if refresh:
+        try:
+            missions.sync(ACTOR)
+        except Exception:  # noqa: BLE001, S110  what is already known is read below, and the order checks GitHub again
+            pass
+    return [{"repository": repo, "installation": t.installation_id, "private": None}
+            for t in missions.registry.tenants() if t.active for repo in t.repositories]
+
+
+def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: dict) -> dict | None:
+    """The reply, or None to let the message go on as before."""
+    asked = understood(text, context)
+    if asked is None:
+        return None
+    qa, sure = getattr(jarvis, "qa_deploy", None), asked.get("sure", True)
+    ready = qa is not None and getattr(jarvis, "missions", None) is not None
+    if not sure and not (ready and can_write and find(asked["name"], _shared(jarvis, False))):
+        return None
+
+    def page(step=0, repository=None):
+        ui("qa", step=step, repo=repository)
+
+    def say(reply):
+        out["reply"] = reply
+        return out
+
+    if not can_write:
+        return say("I'm afraid you need to be signed in as the administrator for me to do that.")
+    if not ready or jarvis.missions.app is None:
+        return say("This host isn't set up to connect GitHub repositories yet: it needs Quadrahelm's GitHub app. "
+                   "The guide to setting it up is docs/qa-deploy.md.")
+    try:
+        return _go(jarvis, qa, asked, text, say, page, propose)
+    except Exception as exc:  # noqa: BLE001
+        from .jarvis_missions import MissionsError, TenantError
+        page(1)
+        known = isinstance(exc, (DeployError, MissionsError, TenantError))
+        return say((str(exc).rstrip(".") if known else "GitHub didn't answer just now") + ". Nothing was started.")
+
+
+def _go(jarvis, qa, asked, text, say, page, propose):
+    from .qa_deploy import LEDGERSLAB_REPOS, MAX_PR_USD, MAX_WEEK_USD, PR_USD, WEEK_USD
+    repos = _shared(jarvis, True)
+    if not repos:
+        page(1)
+        return say("GitHub isn't connected yet, and only you can allow it. I've opened the page: press Connect GitHub, "
+                   "choose the repositories there, then ask me again.")
+    if not asked["name"]:
+        page(2)
+        return say(f"GitHub is connected, and it shares {_count(len(repos), 'repository', 'repositories')} with me. {WHICH}")
+    hits = find(asked["name"], repos)
+    if not hits:
+        page(1)
+        return say(f"GitHub doesn't share a repository called {asked['name'][:60]} with me. I've opened the page: press "
+                   "Change on GitHub, add it there, then ask me again.")
+    if len(hits) > 1:
+        page(2)
+        names = [r["repository"] for r in hits]
+        return say((f"I can see {_and(names, 'and')}. " if len(names) <= 3 else f"{len(names)} repositories fit that name. ") + WHICH)
+    repo, iid = hits[0]["repository"], hits[0]["installation"]
+    if repo.lower() in LEDGERSLAB_REPOS:
+        return say("QA already reviews my own repository, so there's nothing to connect.")
+    if qa.channel is None:
+        page(2, repo)
+        return say(f"{repo} is connected, but this host can't send QA its orders yet. The page lists the "
+                   f"{_count(len(qa.missing), 'setting', 'settings')} it still needs.")
+    now = qa.records(fresh=True).get(repo.lower())
+    now = now if now and now["state"] != "removed" else None
+
+    if asked["do"] in ("paused", "on"):
+        if now is None:
+            return say(f"QA isn't deployed on {repo}.")
+        if now["state"] == asked["do"]:
+            return say(f"QA is already {'paused' if now['state'] == 'paused' else 'running'} on {repo}.")
+        return propose({"kind": "qa_state", "repository": repo, "state": asked["do"]},
+                       f"This pauses QA on {repo}. A review that is running stops within a minute." if asked["do"] == "paused" else
+                       f"This resumes QA on {repo}, with the same limits: at most {_usd(now['weekly_usd'])} a week.")
+    if jarvis.stop_switch()["on"]:
+        return say("The kill switch is on, so QA can't start. Resume in the Control Centre first, then ask me again.")
+
+    every, number = bool(EVERY.search(text)), PULL.search(text)
+    if now and not every and not number:
+        if now["state"] == "paused":
+            return propose({"kind": "qa_state", "repository": repo, "state": "on"},
+                           f"QA is paused on {repo}. This resumes it, with the same limits: at most {_usd(now['weekly_usd'])} a week.")
+        page()
+        return say(f"QA is already running on {repo}, " + (f"on pull request {now['only']} only" if now["only"] else "on every pull request")
+                   + ". Here it is." + (" Say “run QA on every pull request” with its name to widen it." if now["only"] else ""))
+    about = qa.inspect(iid, repo)
+    if about["lacks"]["review"]:
+        page(2, repo)
+        return say(f"{repo} is connected, but QA needs more access on GitHub: {_and(about['lacks']['review'])}. "
+                   "I've opened the page: press Allow it on GitHub, then ask me again.")
+    if FIX.search(text):
+        page(2, repo)
+        return say(f"{repo} is connected. To fix things as well, QA needs the command that runs your tests, so I've opened "
+                   "the page with it chosen. Press Next, then choose Review and fix.")
+    base = now["base"] if now else about["base"]
+    pulls = [p["number"] for p in about["pulls"] if p["base"] == base]
+    if number and int(number[1]) not in pulls:
+        return say(f"{repo} has no open pull request {number[1]} that QA can review. It leaves out drafts and forks.")
+    only = int(number[1]) if number else None if every or not pulls else pulls[0]
+    limit = LIMIT.search(text)
+    each = float(limit[1] or limit[2]) if limit else now["per_pr_usd"] if now else float(PR_USD)
+    if not 0 < each <= MAX_PR_USD:
+        return say(f"The limit for one pull request must be more than $0 and at most {_usd(MAX_PR_USD)}. How much may QA spend?")
+    week = each if only else min(MAX_WEEK_USD, max(each, now["weekly_usd"] if now and not now["only"] else float(WEEK_USD)))
+    first = about["checks"][0] if about["checks"] else {"name": "", "app": "github-actions"}
+    item = {"repository": repo, "installation": iid, "mode": "review", "base": base, "only": only,
+            "check": now["check"] if now else first["name"], "check_app": now["check_app"] if now else first["app"],
+            "per_pr_usd": each, "weekly_usd": week, "test_command": "", "setup_command": ""}
+    waits = "" if item["check"] else " It has no test check, so QA only reads the change."
+    if only:
+        what = (f"{repo} is connected. This starts QA on one pull request, number {only}"
+                + ("" if number else f", the latest of {len(pulls)}" if len(pulls) > 1 else "") + f". It can spend at most {_usd(each)}.")
+    else:
+        what = (f"{repo} is connected. " + ("" if pulls or every else "It has no open pull request yet. ")
+                + f"This starts QA on every pull request into {base}"
+                + (f", beginning with the {len(pulls)} open now" if len(pulls) > 1 else "")
+                + f". It can spend at most {_usd(each)} on each, and {_usd(week)} a week.")
+    return propose({"kind": "qa_deploy", "item": item}, what + waits + " It only comments: it changes and merges nothing.")
+
+
+def _usd(value) -> str:
+    return f"${value:.2f}".removesuffix(".00")
+
+
+def carry_out(jarvis, action: dict) -> dict:
+    """The confirmed order. What was confirmed is exactly what is sent."""
+    from .jarvis_missions import MissionsError, TenantError
+    qa = jarvis.qa_deploy
+    try:
+        if action["kind"] == "qa_deploy":
+            item = action["item"]
+            done = qa.deploy([item], whole_cents(item["weekly_usd"]) / 100, ACTOR)
+            message = f"QA is deployed to {item['repository']}. It starts within a few minutes, and the QA page shows it."
+        else:
+            done = qa.set_state(action["repository"], action["state"], ACTOR)
+            message = f"QA is {'paused' if action['state'] == 'paused' else 'running again'} on {action['repository']}."
+    except (DeployError, MissionsError, TenantError) as exc:
+        return {"ok": False, "message": f"Not done: {str(exc).rstrip('.')}."}
+    if done["failed"]:
+        return {"ok": False, "message": f"That wasn't confirmed: {done['failed'][0]['error']}. Look at the QA page before you try again."}
+    return {"ok": True, "message": message}
