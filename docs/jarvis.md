@@ -259,7 +259,7 @@ the control store reads back the change):
 | “Create a task: …” / “Investigate …” | Opens an issue on Ledger’s Lab labelled `agent-task` and `ready`; the autonomous queue assigns builder, challenger and verifier from three vendors |
 | “Pause this” / “Resume #34” | Adds or removes `hold` |
 | “Prioritise #34” / “Lower its priority” | Adds or removes `priority` |
-| “Emergency stop” | Turns on the master kill switch in the Control Centre. One yes, spoken or pressed, does it; asking whether it is on never presses it. Resuming needs the Control Centre and the word RESUME; voice cannot resume |
+| “Emergency stop” | Turns on the master kill switch in the Control Centre. One yes, spoken or pressed, does it. A plain question about it is answered with whether it is on, and whether the runs on GitHub are known to have been told. Resuming needs the Control Centre and the word RESUME; voice cannot resume |
 
 “Mark #N ready” proposes adding the `ready` label to an existing task; the task's `Budget:` line still decides what it may spend. With the brain on, you can phrase any of these in your own words.
 

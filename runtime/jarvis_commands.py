@@ -22,16 +22,31 @@ from .providers import ANOTHER_COMPANY, ProviderError, company_choice, model_cho
 log = logging.getLogger("ledgerslab.jarvis.commands")
 
 WAKE = re.compile(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:quadrahelm|quadra\s*helm|jarvis)[\s,.:!-]*", re.I)
-NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item|pause|resume|unpause|unblock|hold|prioriti[sz]e|deprioriti[sz]e|mark)\s+#?)"
-                    r"([1-9][0-9]{0,6})\b", re.I)
+NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item)\s+#?)([1-9][0-9]{0,6})\b", re.I)
+# A bare number in an order is a task ("pause 34", "send Claude to 34"), unless it counts something or is a model's version.
+BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
+                         r"|\s*(?:percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|times?|agents?|dollars?|pounds?|usd|am|pm|o'clock)\b)", re.I)
+TASK_ORDER = re.compile(r"\b(?:pause|resume|unpause|hold|unblock|continue|release|clear|remove|lift|stop working|let|approve|(?:de)?prioriti[sz]e"
+                        r"|priority|urgent|mark|make|set|label|send|deploy|move|put|take|assign|reassign)\b", re.I)
 MAX_SAID = 4000      # one message, or one command from the model: a task's description or a reply is kept whole
+LEAD = r"(?:(?:please|now|ok(?:ay)?|and|then|so|(?:can|could|would|will) you|i(?:'d| would) like you to|i want you to)[\s,]+)*"
+TASK_KIND = r"(task|issue|investigation|research mission|mission)\b"
+NEW_TASK = (LEAD + r"(?:create|add|start|open|give (?:it|them|the workforce)|assign)"
+            r"(?:\s+(?:a|an|another|new|the))*\s+" + TASK_KIND)
+INVESTIGATE = LEAD + r"(?:investigate|look into|assign (?:(?:two|2|some|more) )?agents? to investigate)\s+"
+REPLY_TO = LEAD + r"(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?([1-9][0-9]{0,6})\s*[:,-]\s*"
 # A new task, an investigation or a reply carries words of its own. They are never read as another order, so a task
-# about the kill switch is not a request to press it.
+# about the kill switch is not a request to press it. "Open the task history" is about a screen, so opening, starting,
+# giving and assigning count only when words for the task follow: "open a task about …", "start a task: …".
 CARRIES_WORDS = re.compile(
-    r"(?:please\s+)?(?:(?:create|add)(?:\s+(?:a|an|another|new|the))*\s+(?:task|issue|investigation|research mission)\b"
-    r"|(?:start|open|assign)(?:\s+(?:a|an|another|new|the))*\s+(?:task|issue|investigation|research mission)\s*:"
-    r"|investigate\s|look into\s|assign (?:two|2|some|more)? ?agents? to investigate\s"
-    r"|(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?[1-9][0-9]{0,6}\s*[:,-])", re.I)
+    LEAD + r"(?:create|add)(?:\s+(?:a|an|another|new|the))*\s+" + TASK_KIND
+    + "|" + NEW_TASK + r"\s*[:,-]"
+    + "|" + LEAD + r"(?:start|open|assign|give (?:it|them|the workforce))\s+(?:(?:a|an|another|new)\s+)+" + TASK_KIND
+    + r"\s+(?:to|for|on|about)\b|" + INVESTIGATE + "|" + REPLY_TO
+    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/", re.I)
+# Asking about the kill switch: one plain question and nothing that could be a request to press it.
+ABOUT_SWITCH = re.compile(LEAD + r"(?:is|are|was|has|did|does|what|why|how)\b[^.?!;]*\bkill switch\b[^.?!;]*[.?!]*", re.I)
+PRESSES = re.compile(r"\b(?:stop|halt|press|hit|pull|push|use|engage|activate|trigger|flip|throw|turn|switch it|do it|now)\b", re.I)
 THIS = re.compile(r"\b(this|that|it|selected|current one)\b", re.I)
 PROJECT_WORDS = {"caliber": "Caliber", "ledger": "Ledger’s Lab", "ledgers": "Ledger’s Lab",
                  "ledger's": "Ledger’s Lab", "lab": "Ledger’s Lab", "arena": "Arena"}
@@ -73,7 +88,7 @@ def _project(text, context, state):
 
 def _subject(jarvis, state, text, context):
     """Resolve 'this', '#12', an agent name, or the last thing discussed."""
-    m = NUMBER.search(text)
+    m = NUMBER.search(text) or (BARE_NUMBER.search(text) if TASK_ORDER.search(text) else None)
     project = _project(text, context, state)
     if m:
         task = jarvis.find_task(state, project, int(m[1])) or jarvis.find_task(state, None, int(m[1]))
@@ -789,11 +804,12 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if not carries and re.search(r"\bkill switch\b", low) and re.match(r"(?:is|are|was|has|did|does|what|why|when|how)\b", low):
+    if not carries and ABOUT_SWITCH.fullmatch(low) and not PRESSES.search(low):
         switch = jarvis.stop_switch()       # a question about it is never a request to press it
+        told = "" if switch["told GitHub"] == "confirmed" else " It isn't confirmed that the runs on GitHub know that."
         out["reply"] = ("I can't read the kill switch on this host." if switch["on"] is None else
-                        "The kill switch is on: no new work starts and no model is asked." if switch["on"] else
-                        "The kill switch is off.")
+                        "The kill switch is on here: Quadrahelm starts no work and asks no model." + told if switch["on"] else
+                        "The kill switch is off here." + told + " Say “emergency stop” to press it.")
         return out
     if not carries and re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
         if not jarvis.centre:
@@ -816,7 +832,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
     m = re.search(r"\b(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+"
                   r"([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})\s*[:,.-]?\s*(.*)", text, re.I)
-    if m:
+    if m and not (carries and "mission" not in carries.group(0).lower()):
         return _mission(jarvis, out, ui, m.group(1), m.group(2), can_write)
 
     kind, subject = _subject(jarvis, state, text, context)
@@ -824,11 +840,8 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         out["subject"] = subject["id"]
 
     # -- create a task --------------------------------------------------------
-    m = re.match(r"(?:please\s+)?(?:create|add|start|open|give (?:it|them|the workforce)|assign)"
-                 r"(?:\s+(?:a|an|another|new|the))*\s+(task|issue|investigation|research mission|mission)"
-                 r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I | re.S)
-    m2 = re.match(r"(?:investigate|look into)\s+(.+)", text, re.I | re.S) or \
-        re.match(r"assign (?:two|2|some|more)? ?agents? to investigate\s+(.+)", text, re.I | re.S)
+    m = re.match(NEW_TASK + r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I | re.S)
+    m2 = re.match(INVESTIGATE + r"(.+)", text, re.I | re.S)
     if m or m2:
         investigation = bool(m2) or (m and m[1].lower() in ("investigation", "research mission", "mission"))
         what = (m[2] if m else m2[1]).strip().rstrip(".")
@@ -886,8 +899,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                         "labels": labels}, summary)
 
     # -- answering a task that asked for a human ---------------------------------
-    m = re.match(r"(?:please\s+)?(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?([1-9][0-9]{0,6})\s*[:,-]\s*(.{3,})",
-                 text, re.I | re.S)
+    m = re.match(REPLY_TO + r"(.{3,})", text, re.I | re.S)
     if m:
         task = next((t for t in state["tasks"] if t["number"] == int(m.group(1))
                      and t["project"] == "Ledger’s Lab"), None)
@@ -994,9 +1006,11 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
 
     # -- task controls -----------------------------------------------------------
     control = None
-    if re.search(r"\b(pause|hold|put .* on hold|stop working on)\b", low):
+    if re.search(r"\b(resume|unpause|(release|remove|clear|lift) the hold|off hold)\b", low):
+        control = ("remove_label", "hold", "resume")        # before "hold", which is in "take it off hold" too
+    elif re.search(r"\b(pause|hold|put .* on hold|stop working on)\b", low):
         control = ("add_label", "hold", "pause")
-    elif re.search(r"\b(resume|unpause|release the hold|take .* off hold|continue)\b", low):
+    elif re.search(r"\bcontinue\b", low):
         control = ("remove_label", "hold", "resume")
     elif re.search(r"\b(lower|reduce|drop|remove) (the )?priority\b|\bdeprioriti[sz]e\b", low):
         control = ("remove_label", "priority", "deprioritise")

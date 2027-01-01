@@ -199,7 +199,7 @@ class GitHubRefused(RuntimeError):
                "this host's GitHub key isn't allowed to change this repository, or GitHub is limiting it just now"
                if self.status in (403, 429) else
                "this host's GitHub key can't see that item or this repository" if self.status == 404 else
-               "the repository is at another address" if 300 <= self.status < 400 else
+               "it pointed to another address, which wasn't followed" if 300 <= self.status < 400 else
                "GitHub wouldn't take the change as it was" if self.status < 500 else "GitHub itself had a fault")
         return f"GitHub refused that step (HTTP {self.status}): {why}."
 
@@ -240,9 +240,9 @@ class IssueWriter:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body).encode()
         status, raw = self.transport(method, API + self.base + rel, headers, data, 30.0)
-        if status in (307, 308):
-            # A moved repository answers a change with its new address, which urllib doesn't follow:
-            # one step, to the same item on GitHub's own API only.
+        if status in (307, 308) or (method == "GET" and status in (301, 302)):
+            # A moved repository answers with its new address. Nothing else follows it (the host's transport
+            # never does): one step, to the same item on GitHub's own API only.
             try:
                 moved = str(json.loads(raw).get("url", ""))
             except (ValueError, AttributeError, TypeError):

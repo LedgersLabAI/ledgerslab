@@ -405,12 +405,19 @@ def room(provider) -> int:
     return MAX_TOKENS if limit is None else min(MAX_TOKENS, limit)
 
 
-_HALF_JSON = re.compile(r'\{\s*"(?:tool|args|command|answer|open|do|ability)"|^\W*(?:json\w*)?\W*\{\s*"?\w*$', re.I)
+_OBJECT = re.compile(r'\{\s*(?:"(\w*)(?:"\s*(?::|$)|$)|\w*$)')
+_OURS = {"tool", "args", "command", "answer", "open", "do", "ability"}
 
 
 def half_json(text: str) -> bool:
-    """Whether a reply that was cut off is one of our objects, not prose that has a brace in it."""
-    return bool(_HALF_JSON.search(text))
+    """Whether a reply that was cut off ends inside a JSON object, not prose that has a brace in it: the object is
+    never closed, and it is one of ours, or it starts the reply or follows a fence, a label or a full stop."""
+    for m in _OBJECT.finditer(text):
+        before, rest = text[:m.start()].rstrip(), text[m.start():]
+        if rest.count("{") > rest.count("}") and (m[1] in _OURS or not before or before[-1] in ":.!?`~[," or
+                                                  re.search(r"(?:^|\W)json\w*$", before, re.I)):
+            return True
+    return False
 
 
 def turns(recent) -> list[str]:

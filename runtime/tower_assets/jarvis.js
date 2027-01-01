@@ -3262,6 +3262,8 @@
     if (touring && /^(?:ok(?:ay)?[,.]? )?(?:next|carry on|continue|go on|yes|ok(?:ay)?)[.!]?$/i.test(text)) return touring.next();
     if (touring && /^(?:skip|finish|end|stop|close)(?: the tour| it)?[.!]?$/i.test(text)) return touring.done();
     if (!text && attached) text = "Summarise this file.";
+    // Never shortened on the quiet: too long goes back into the box, whole.
+    if (text.length > 4000) { $("ask-text").value = text; $("ask-text").dispatchEvent(new Event("input")); say("jarvis", `That's ${text.length.toLocaleString()} characters, and I can take 4,000 at a time. Nothing was sent. It's back in the box for you to shorten.`, {err: true}); return; }
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
     say("you", text);

@@ -706,9 +706,9 @@ def test_a_cut_off_reply_is_json_only_when_it_is_one_of_ours(tmp_path):
         j.assistant.provider = model = Graded(*replies, {"answer": "Good."}, cut=cut)
         return respond(j, "hello there")["reply"], len(model.prompts)
     half = '{"answer": "The screen is'
-    for bad in (half, "~~~json\n" + half, "Here it is: " + half, "json\n" + half, "[" + half, "{", '```json\n{"ans'):
+    for bad in (half, "~~~json\n" + half, "Here it is: " + half, "json\n" + half, "[" + half, "{", '{"reply": "The screen is', '```json\n{"ans'):
         assert ask(bad) == ("Good.", 2), bad
-    for prose in ("{see note 3} The build is green and all", "Use {name} in the template and", "The build is green and"):
+    for prose in ("{see note 3} The build is green and all", "Use {name} in the template and", 'The reply format is {"answer": ...} and the build is', "The build is green and"):
         assert ask(prose) == (prose, 1), prose
     assert ask(half, cut=()) == (half, 1)                  # not marked as cut off: shown, as before
 
@@ -743,7 +743,7 @@ def test_a_reply_has_room_but_never_more_than_the_administrators_limit(tmp_path,
 def test_the_model_sees_the_whole_message_and_the_kill_switch(tmp_path):
     j, model, _ = brainy(tmp_path, {"tool": "state"}, {"answer": "It's off."}, {"answer": "Off."})
     j.stop_switch = lambda: {"on": False, "told GitHub": "confirmed"}
-    respond(j, "is the kill switch on? " + "and more " * 200 + "LAST WORDS")
+    respond(j, "is the kill switch on? " + "and more " * 400 + "LAST WORDS")
     assert "LAST WORDS" in model.prompts[0][1]
     assert '"kill switch": {"on": false, "told GitHub": "confirmed"}' in model.prompts[1][1]
     respond(j, "is the kill switch on?", {"spoken": "yes"})
@@ -753,6 +753,6 @@ def test_the_model_sees_the_whole_message_and_the_kill_switch(tmp_path):
 def test_a_long_task_from_the_model_reaches_github_whole(tmp_path):
     writer, bodies = Writer(), []
     writer.create = lambda title, body, labels: bodies.append(body) or Writer.create(writer, title, body, labels)
-    j, _, _ = brainy(tmp_path, {"command": "create a task: show the history faster. " + "Detail. " * 150 + "LAST WORDS"}, writer=writer)
+    j, _, _ = brainy(tmp_path, {"command": "create a task: show the history faster. " + "Detail. " * 400 + "LAST WORDS"}, writer=writer)
     j.execute(respond(j, "yes, have the agents build that", can_write=True)["proposal"]["token"])
     assert "LAST WORDS" in bodies[0]
