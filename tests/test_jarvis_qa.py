@@ -53,6 +53,8 @@ def confirm(j, res):
     ("have QA check acme/app", "start", "acme/app"),
     ("I want QA on Caliber", "start", "Caliber"),
     ("QA something for acme/app", "unsure", "acme/app"),
+    ("pause QA on acme/why", "paused", "acme/why"),
+    ("run QA on who/never", "start", "who/never"),
     ("start QA", "start", ""),
     ("pause QA on Caliber", "paused", "Caliber"),
     ("resume the QA agent on acme/app.", "on", "acme/app"),
@@ -82,6 +84,10 @@ def test_a_name_finds_its_repository_and_never_guesses_between_two():
     repos = [{"repository": r} for r in ("acme/caliber", "other/calibre-docs")]
     assert names("Calibre") == ["acme/caliber", "other/calibre-docs"]        # one has the word, the other sounds like it
     assert names("caliber") == ["acme/caliber"] and names("calibre docs") == ["other/calibre-docs"]
+    repos = [{"repository": "acme/sight"}]
+    assert names("site") == ["acme/sight"] and names("suite") == []       # the same sound, spelt otherwise
+    repos = [{"repository": r} for r in ("acme/sight", "other/sight")]
+    assert names("site") == ["acme/sight", "other/sight"]
     assert names("payroll") == [] and names("") == []
 
 
@@ -110,7 +116,7 @@ def test_asking_connects_proposes_one_pull_request_and_deploys_only_on_yes(jarvi
     world.at += 1
     assert confirm(jarvis, ask(jarvis, "pause QA on app"))["ok"] and world.host.status()["deployments"][0]["state"] == "paused"
     world.at += 1
-    assert confirm(jarvis, ask(jarvis, "run QA on app"))["ok"] and world.host.status()["deployments"][0]["state"] == "on"
+    assert confirm(jarvis, ask(jarvis, "resume QA on app"))["ok"] and world.host.status()["deployments"][0]["state"] == "on"
 
 
 def test_somebody_who_is_not_signed_in_gets_nothing(jarvis, world):  # noqa: F811
@@ -193,7 +199,9 @@ def test_an_order_says_what_was_asked_for_or_asks_again(jarvis, world, monkeypat
     assert "at most $3." in spends("run QA on acme/app, it cost $7 last time")
     for text in ("at most $2", "with a limit of $2", "up to 2 dollars", "$2 max", "for $2 each"):
         assert "at most $2." in spends("run QA on acme/app " + text)
-    for text, why in (("at most $2.005", "whole cents"), ("at most $1,000", "at most $10")):
+    assert "at most $0.50." in spends("run QA on acme/app, at most 50 cents")
+    for text, why in (("at most $2.005", "whole cents"), ("at most $1,000", "at most $10"), ("at most fifty cents", "couldn't read"),
+                      ("at most £2", "couldn't read"), ("with no limit", "couldn't read")):
         res = ask(jarvis, "run QA on acme/app " + text)
         assert why in res["reply"] and not res["proposal"]
     assert not ask(jarvis, "new task run QA on acme/app")["reply"].startswith("acme/app is connected")
@@ -201,7 +209,7 @@ def test_an_order_says_what_was_asked_for_or_asks_again(jarvis, world, monkeypat
     assert confirm(jarvis, ask(jarvis, "run QA on acme/app, at most $1"))["ok"]
     world.at += 1
     res = ask(jarvis, "run QA on acme/app at most $5")
-    assert "its limit is still $1" in res["reply"] and "press Change" in res["reply"] and not res["proposal"]
+    assert "already running" in res["reply"] and "at most $1." in res["reply"] and "with the limit you want" in res["reply"] and not res["proposal"]
     assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
     world.at += 1
     monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
@@ -251,7 +259,7 @@ def test_resuming_is_for_the_limits_that_were_shown(jarvis, world):  # noqa: F81
     assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
     world.at += 1
     shown = ask(jarvis, "resume QA on acme/app")
-    assert "at most $1 a week" in shown["reply"]
+    assert "on pull request 3 only, at most $1." in shown["reply"]
     dearer = ask(jarvis, "run QA on pull request 3 of acme/app, at most $5")
     assert confirm(jarvis, dearer)["ok"]
     world.at += 1
@@ -260,3 +268,36 @@ def test_resuming_is_for_the_limits_that_were_shown(jarvis, world):  # noqa: F81
     done = confirm(jarvis, shown)
     assert not done["ok"] and "changed since you were asked" in done["message"]
     assert world.host.status()["deployments"][0]["state"] == "paused"
+
+
+def test_resuming_keeps_the_limits_that_were_shown(jarvis, world):  # noqa: F811
+    assert confirm(jarvis, ask(jarvis, "run QA on every pull request of acme/app, at most $2 each"))["ok"]
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    res = ask(jarvis, "run QA on acme/app at most $1")                 # not said which: never the wider order it had
+    assert "paused" in res["reply"] and "$2 on each and $20 a week" in res["reply"] and not res["proposal"]
+    res = ask(jarvis, "run QA on acme/app and fix what it finds")
+    assert res["ui"] == [{"do": "qa", "step": 2, "repo": REPO}] and "Review and fix" in res["reply"]
+    res = ask(jarvis, "resume QA on acme/app")
+    assert "on every pull request into main, at most $2 on each and $20 a week" in res["reply"]
+    assert confirm(jarvis, res)["ok"]
+    [on] = world.host.status()["deployments"]
+    assert (on["state"], on["only"], on["per_pr_usd"], on["weekly_usd"]) == ("on", None, 2, 20)
+
+
+def test_a_repository_named_like_an_instruction_is_only_a_name(jarvis, world, monkeypatch):  # noqa: F811
+    for name in ("acme/everything", "acme/fix-pr-3"):
+        assert not jq.EVERY.search(jq._around(f"run QA on {name}")) and not jq.PULL.search(jq._around(f"run QA on {name}"))
+    assert jq.EVERY.search(jq._around("run QA on acme/app, everything"))
+    assert not jq.EVERY.search(jq._around("run QA on everything", "everything"))
+
+
+def test_github_not_answering_is_never_called_not_connected(jarvis, world, monkeypatch):  # noqa: F811
+    def down(actor):
+        raise OSError("no answer")
+    monkeypatch.setattr(jarvis.missions, "sync", down)
+    for known in ([], [{"repository": "acme/site", "installation": 7, "private": None}]):
+        monkeypatch.setattr(jq, "_shared", lambda *_, known=known: known)
+        res = ask(jarvis, "run QA on acme/app")
+        assert "GitHub didn't answer" in res["reply"] and not res["proposal"] and not res["ui"]

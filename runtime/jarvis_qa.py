@@ -62,9 +62,11 @@ PULL = re.compile(r"(?:#|\b(?:pull request|pr)\s+(?:number\s+)?#?)([1-9][0-9]{0,
 EVERY = re.compile(r"\b(?:every|all|each|any)\s+(?:of\s+)?(?:the\s+|its\s+|open\s+|new\s+)*(?:pull requests?|prs?)\b|\bevery(?:thing)?\s*[.!?]*$", re.I)
 FIX = re.compile(r"\b(?:and|also|can|may|to|let it)\s+(?:also\s+)?fix\b|\breview and fix\b", re.I)
 # An amount is a limit only when it is said as one: "it cost $7 last time" isn't.
-_SUM = r"(?:\$\s?([0-9][0-9,]*(?:\.[0-9]+)?)|([0-9][0-9,]*(?:\.[0-9]+)?)\s+(?:us\s+)?dollars?\b)"
+_SUM = r"(?:\$\s?[0-9][0-9,]*(?:\.[0-9]+)?|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:(?:us\s+)?dollars?\b|cents?\b|¢))"
 LIMIT = re.compile(r"\b(?:at most|up to|limit(?:ed)?|max(?:imum)?|no more than|not more than|less than|under|cap(?:ped)?|budget|spend(?:ing)?|with)"
-                   r"(?:\s+(?:of|to|at|is|it|a|the))*\s+" + _SUM + "|" + _SUM + r"\s*(?:each|per|an?\b|max|limit|at most|cap|budget|or less)", re.I)
+                   r"(?:\s+(?:of|to|at|is|it|a|the))*\s+(?P<a>" + _SUM + ")|(?P<b>" + _SUM + r")\s*(?:each|per|an?\b|max|limit|at most|cap|budget|or less)", re.I)
+# Words for a limit, whatever amount follows: one that can't be read is asked about, never replaced by the usual one.
+LIMITED = re.compile(r"\b(?:at most|up to(?! date\b| speed\b| now\b)|limit(?:ed)?|max(?:imum)?|(?:no|not) more than|less than|budget|cap(?:ped)?|spend(?:ing)?)\b", re.I)
 # "… but not on pull request 3": QA can't leave one out, so it is never the one proposed.
 LEFT_OUT = re.compile(r"\b(?:not|except|excluding|skip(?:ping)?|without|ignor(?:e|ing)|apart from|other than|leav(?:e|ing) out)\b[^.;!?]{0,30}?" + PULL.pattern, re.I)
 
@@ -85,8 +87,40 @@ def _said(name: str | None) -> str:
     return re.sub(r"\s+", " ", _LOOSE.sub(" ", CUT.sub("", (name or "").strip()))).strip(" .-'\"“”")
 
 
+def _around(text: str, name: str = "") -> str:
+    """The sentence without the repository's name: "acme/everything" doesn't ask for everything, and
+    "acme/why" isn't a question."""
+    text = _FULL.sub("x/x", text)
+    return re.sub(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", "x/x", text, count=1, flags=re.I) if name else text
+
+
+def _limit(text: str) -> float | None:
+    """The limit asked for in dollars, or None when none was. Raises ValueError on one that can't be read."""
+    m = LIMIT.search(text)
+    if m is None:
+        if LIMITED.search(text):
+            raise ValueError("I couldn't read that limit")
+        return None
+    said = m["a"] or m["b"]
+    amount = re.search(r"[0-9][0-9,]*(?:\.[0-9]+)?", said)[0].replace(",", "")
+    cents = bool(re.search(r"cents?|¢", said, re.I))
+    if len(amount.partition(".")[2]) > (0 if cents else 2):
+        raise ValueError("The limit must be in whole cents")
+    return float(amount) / (100 if cents else 1)
+
+
+def _sound(name: str) -> str:
+    """Roughly how a name sounds, so that "site" finds "sight" and "fish" finds "phish"."""
+    key = _plain(name)
+    for spelt, sound in (("ough", "o"), ("igh", "i"), ("ph", "f"), ("ck", "k"), ("wh", "w"), ("sch", "sk"), ("qu", "kw"), ("x", "ks")):
+        key = key.replace(spelt, sound)
+    key = re.sub(r"^(?:kn|gn)", "n", re.sub(r"^wr", "r", re.sub(r"c(?=[eiy])", "s", key))).replace("c", "k").replace("z", "s").replace("y", "i")
+    key = re.sub(r"(?<=[^aeiou])e$", "", re.sub(r"ee|ea|ie|ei", "e", re.sub(r"ai|ei", "a", key)))
+    return re.sub(r"(.)\1+", r"\1", key)
+
+
 def _alike(a: str, b: str) -> bool:
-    return a == b or len(a) > 3 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
+    return a == b or len(a) > 2 and _sound(a) == _sound(b) or len(a) > 3 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
 
 
 def find(said: str, repos: list[dict]) -> list[dict]:
@@ -143,7 +177,7 @@ def _clarified(text: str, context: dict) -> dict | None:
 
 def understood(text: str, context: dict) -> dict | None:
     """What was asked, or None when it isn't about this. No reads, no guesses."""
-    if NOT_NOW.search(text):
+    if NOT_NOW.search(_around(text)):
         return None
     if m := STATE.search(text):
         return {"do": "paused" if m["verb"].lower() in ("pause", "stop", "halt") else "on", "name": _said(m["name"])}
@@ -166,17 +200,22 @@ def understood(text: str, context: dict) -> dict | None:
     return None
 
 
-def _shared(jarvis, qa, refresh: bool) -> list[dict]:
+def _refresh(jarvis, qa) -> bool:
+    """Ask GitHub again what it shares. False when it didn't answer, so what is known may be old."""
+    if hasattr(qa, "shared"):
+        return True                          # a customer's own list is read when it is asked for
+    try:
+        jarvis.missions.sync(ACTOR)
+    except Exception:  # noqa: BLE001  what is already known can still do, and the order checks GitHub again
+        return False
+    return True
+
+
+def _shared(jarvis, qa) -> list[dict]:
     if hasattr(qa, "shared"):
         return qa.shared()                   # a customer's own, proved by GitHub (runtime/qa_customers.py)
-    missions = jarvis.missions
-    if refresh:
-        try:
-            missions.sync(ACTOR)
-        except Exception:  # noqa: BLE001, S110  what is already known is read below, and the order checks GitHub again
-            pass
     return [{"repository": repo, "installation": t.installation_id, "private": None}
-            for t in missions.registry.tenants() if t.active for repo in t.repositories]
+            for t in jarvis.missions.registry.tenants() if t.active for repo in t.repositories]
 
 
 def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: dict, qa=None) -> dict | None:
@@ -187,7 +226,7 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
         return None
     qa, sure = qa or getattr(jarvis, "qa_deploy", None), asked.get("sure", True)
     ready = qa is not None and getattr(jarvis, "missions", None) is not None
-    if not sure and not (ready and can_write and _meant(asked, _shared(jarvis, qa, False))):
+    if not sure and not (ready and can_write and _meant(asked, _shared(jarvis, qa))):
         return None
 
     def page(step=0, repository=None):
@@ -219,7 +258,11 @@ def customer(qa) -> bool:
 
 def _go(jarvis, qa, asked, text, say, page, propose, ui):
     from .qa_deploy import LEDGERSLAB_REPOS, MAX_PR_USD, MAX_WEEK_USD, PR_USD, WEEK_USD
-    repos = _shared(jarvis, qa, True)
+    sure = _refresh(jarvis, qa)
+    repos = _shared(jarvis, qa)
+    hits = _meant(asked, repos)
+    if not sure and not hits:
+        return say("GitHub didn't answer just now, so I can't tell what it shares with me. Nothing was started. Ask me again in a minute.")
     if not repos:
         page(1)
         return say("GitHub isn't connected yet, and only you can allow it. I've opened the page: press Connect GitHub, "
@@ -227,7 +270,6 @@ def _go(jarvis, qa, asked, text, say, page, propose, ui):
     if not asked["name"]:
         page(2)
         return say(f"GitHub is connected, and it shares {_count(len(repos), 'repository', 'repositories')} with me. {WHICH}")
-    hits = _meant(asked, repos)
     if not hits:
         page(1)
         return say(f"GitHub doesn't share a repository called {asked['name'][:60]} with me. I've opened the page: press "
@@ -257,7 +299,7 @@ def _go(jarvis, qa, asked, text, say, page, propose, ui):
             return say(why)
         return propose({"kind": "qa_state", "repository": repo, "state": asked["do"], "seen": now["issued_at"]},
                        f"This pauses QA on {repo}. A review that is running stops within a minute." if asked["do"] == "paused" else
-                       f"This resumes QA on {repo}, with the same limits: at most {_usd(now['weekly_usd'])} a week.")
+                       f"This resumes QA on {repo}, {_scope(now)}.")
     if customer(qa) and not qa.may_spend:
         page(2, repo)
         return say(f"{repo} is connected. QA isn't switched on for your account yet, so I can't start it. "
@@ -268,22 +310,8 @@ def _go(jarvis, qa, asked, text, say, page, propose, ui):
         return say("QA can't leave out a single pull request. It reviews every one, or just the one you name. "
                    f"Say “run QA on pull request” with its number and “of {repo}”.")
 
+    text = _around(text, asked["name"])
     every, number = bool(EVERY.search(text)), PULL.search(text)
-    limit = LIMIT.search(text)
-    amount = next(a for a in limit.groups() if a).replace(",", "") if limit else ""
-    if now and not every and not number:
-        if now["state"] == "paused":
-            return propose({"kind": "qa_state", "repository": repo, "state": "on", "seen": now["issued_at"]},
-                           f"QA is paused on {repo}. This resumes it, with the same limits: at most {_usd(now['weekly_usd'])} a week.")
-        page()
-        return say(f"QA is already running on {repo}, " + (f"on pull request {now['only']} only" if now["only"] else "on every pull request")
-                   + (f", and its limit is still {_usd(now['per_pr_usd'])} for each. To change that, press Change" if limit else "")
-                   + ". Here it is." + (" Say “run QA on every pull request” with its name to widen it." if now["only"] else ""))
-    about = qa.inspect(iid, repo)
-    if about["lacks"]["review"]:
-        page(2, repo)
-        return say(f"{repo} is connected, but QA needs more access on GitHub: {_and(about['lacks']['review'])}. "
-                   "I've opened the page: press Allow it on GitHub, then ask me again.")
     if FIX.search(text) and customer(qa):
         from .qa_customers import REVIEW_ONLY
         return say(f"{REVIEW_ONLY} Say “run QA on {repo}” to have it reviewed.")
@@ -291,6 +319,23 @@ def _go(jarvis, qa, asked, text, say, page, propose, ui):
         page(2, repo)
         return say(f"{repo} is connected. To fix things as well, QA needs the command that runs your tests, so I've opened "
                    "the page with it chosen. Press Next, then choose Review and fix.")
+    try:
+        limit = _limit(text)
+    except ValueError as exc:
+        return say(f"{exc}, so nothing was started. Say it in dollars, such as “at most $2.50”.")
+    if now and not every and not number:
+        # Which pull requests was not said, so the order it has isn't changed, nor started again unasked.
+        page()
+        paused = now["state"] == "paused"
+        return say(f"QA is {'paused' if paused else 'already running'} on {repo}, {_scope(now)}. "
+                   + (f"Say “resume QA on {repo}” to go on with that. " if paused else "")
+                   + f"For something else, say “run QA on pull request” with its number, or “run QA on every pull request”, and “of {repo}”"
+                   + (", with the limit you want." if limit is not None else "."))
+    about = qa.inspect(iid, repo)
+    if about["lacks"]["review"]:
+        page(2, repo)
+        return say(f"{repo} is connected, but QA needs more access on GitHub: {_and(about['lacks']['review'])}. "
+                   "I've opened the page: press Allow it on GitHub, then ask me again.")
     base = now["base"] if now else about["base"]
     pulls = [p["number"] for p in about["pulls"] if p["base"] == base]
     if number and int(number[1]) not in pulls:
@@ -299,9 +344,8 @@ def _go(jarvis, qa, asked, text, say, page, propose, ui):
         return say(f"{repo} is connected, and it has no open pull request that QA can review yet. It leaves out drafts and forks. "
                    f"Ask me again when there is one, or say “run QA on every pull request of {repo}” and QA waits for them.")
     only = int(number[1]) if number else None if every else pulls[0]
-    if len(amount.partition(".")[2]) > 2:
-        return say("The limit must be in whole cents, such as $2.50. How much may QA spend?")
-    each = float(amount) if limit else now["per_pr_usd"] if now else float(PR_USD)
+    usual = min(now["per_pr_usd"], float(PR_USD)) if now else float(PR_USD)
+    each = usual if limit is None else limit
     if not 0 < each <= MAX_PR_USD:
         return say(f"The limit for one pull request must be more than $0 and at most {_usd(MAX_PR_USD)}. How much may QA spend?")
     week = each if only else min(MAX_WEEK_USD, max(each, now["weekly_usd"] if now and not now["only"] else float(WEEK_USD)))
@@ -328,6 +372,13 @@ def _stopped(jarvis, qa, ui) -> str:
         return "QA is paused for everyone just now. Please try again later."
     ui("navigate", href="/admin")
     return "The kill switch is on, so QA can't start. I've opened the Control Centre: press Resume development there, then ask me again."
+
+
+def _scope(rec: dict) -> str:
+    """What a deployment covers, and the most it can spend."""
+    if rec["only"]:
+        return f"on pull request {rec['only']} only, at most {_usd(min(rec['per_pr_usd'], rec['weekly_usd']))}"
+    return f"on every pull request into {rec['base']}, at most {_usd(rec['per_pr_usd'])} on each and {_usd(rec['weekly_usd'])} a week"
 
 
 def _usd(value) -> str:

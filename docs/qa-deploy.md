@@ -16,9 +16,10 @@ Afterwards the same page shows what is running, each result with its cost, and a
 Say or type it to Quadrahelm instead: "connect to my app repository", "run QA on acme/app", "run QA on every pull request of acme/app, at most $2", "pause QA on acme/app". It asks GitHub what it may see, finds the repository (a name that only sounds alike counts when nothing fits better, and the answer always gives the full name), and proposes one order with the most it can spend. Nothing is sent until the operator confirms, and the server then checks it as it checks the page's.
 
 - Unless every pull request or one number is asked for, it proposes the most recently updated pull request alone, review only, at most $3. With none open to review, it proposes nothing.
+- Where QA is already deployed, running or paused, asking to run it says what it covers and the most it can spend. Only "resume QA on …", or naming one pull request or every one, proposes a change.
 - It opens the page at the right step when only a person can go on: installing the app, sharing a repository, allowing a permission, or giving the commands that fixing needs.
 - Two repositories that fit are never guessed between: it asks which. The answer goes on with the order that was asked for, so pausing stays pausing. That includes one whose whole name only sounds like what was said.
-- An amount counts as the limit only when it is said as one, such as "at most $2". QA can't leave a single pull request out, so "not on pull request 3" proposes nothing and says so.
+- An amount counts as the limit only when it is said as one, such as "at most $2". A limit it can't read is asked about, never replaced by the usual one. QA can't leave a single pull request out, so "not on pull request 3" proposes nothing and says so.
 - This is matched before the language model ([`runtime/jarvis_qa.py`](../runtime/jarvis_qa.py)), so it is free and works when no model answers. The model can also propose the same orders, in the operator's words; it is never given the list of connected repositories, nor the ones it named to choose from. What Quadrahelm answered, with the repository's name in it, is part of the conversation that later questions send to the model.
 
 ## Customers
