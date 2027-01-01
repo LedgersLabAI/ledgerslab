@@ -352,7 +352,7 @@ class QADeployments:
         if repo in LEDGERSLAB_REPOS:
             return {"repository": repo, "own": True}
         if self.missions._broker is not None:
-            self.missions._broker._cache = None       # asked again after "Allow it on GitHub": never the answer from before
+            self.missions._broker.forget()            # asked again after "Allow it on GitHub": never the answer from before
         reader = self._reader(iid, repo)
         base = reader.repo_path(repo)
         about = reader.get(base) or {}
@@ -451,18 +451,21 @@ class QADeployments:
             raise DeployError(f"The most it can spend in a week is ${total:.2f}. Check it and press Deploy again.")
         return self._send(channel, planned)
 
-    def set_state(self, repository, state: str, actor: str) -> dict:
-        """Pause, resume or remove QA on one repository, or on every one (``repository`` None)."""
+    def set_state(self, repository, state: str, actor: str, seen: float | None = None) -> dict:
+        """Pause, resume or remove QA on one repository, or on every one (``repository`` None). With
+        ``seen``, only if its record is still the one issued then, so what was shown is what goes on."""
         with self._change:
-            return self._set_state(repository, state, actor)
+            return self._set_state(repository, state, actor, seen)
 
-    def _set_state(self, repository, state: str, actor: str) -> dict:
+    def _set_state(self, repository, state: str, actor: str, seen: float | None) -> dict:
         channel, current = self._need(), self.records(fresh=True)
         if state not in STATES:
             raise DeployError("Unknown change.", 400)
         names = [str(repository).lower()] if repository else list(current)
         if repository and current.get(names[0], {"state": "removed"})["state"] == "removed":
             raise DeployError("QA isn't deployed on that repository.", 404)
+        if seen is not None and current[names[0]]["issued_at"] != seen:
+            raise DeployError("QA on that repository was changed since you were asked, so its limits may differ. Ask again.", 409)
         now = self.clock()
         return self._send(channel, [
             {**current[n], "state": state, "actor": actor, "issued_at": max(now, current[n]["issued_at"] + 0.001)}

@@ -46,6 +46,13 @@ def confirm(j, res):
     ("run QA on every pull request of acme/app", "start", "acme/app"),
     ("run QA on acme/add-on, please", "start", "acme/add-on"),
     ("run QA on acme/app not on every one", "start", "acme/app"),
+    ("run QA on acme/reviews", "start", "acme/reviews"),
+    ("connect to the acme/the-project repository", "connect", "acme/the-project"),
+    ("run QA on my-app", "start", "my-app"),
+    ("Can you get QA running on acme/app?", "start", "acme/app"),
+    ("have QA check acme/app", "start", "acme/app"),
+    ("I want QA on Caliber", "start", "Caliber"),
+    ("QA something for acme/app", "unsure", "acme/app"),
     ("start QA", "start", ""),
     ("pause QA on Caliber", "paused", "Caliber"),
     ("resume the QA agent on acme/app.", "on", "acme/app"),
@@ -58,6 +65,7 @@ def test_what_is_asked_for(text, do, name):
 @pytest.mark.parametrize("text", [
     "don't connect to Caliber", "why can't you connect to the Caliber repository?", "did you connect the repository?",
     "is the repository connected?", "what did QA find on 422?", "pause #12", "show the repositories", "what needs me?",
+    "merge acme/app once QA passes", "what is QA doing on acme/app?",
     "who connected the GitHub repository?", "I'd rather not run QA on acme/app", "no need to run QA on acme/app",
     "should I run QA on acme/app", "what happens if I run QA on acme/app", "add the app to my favourites", "link the app in the notes",
 ])
@@ -141,7 +149,8 @@ def test_it_says_no_in_plain_words(jarvis, world, monkeypatch):  # noqa: F811
     assert "at most $10" in ask(jarvis, "run QA on acme/app with a limit of $500")["reply"]
     assert "isn't deployed" in ask(jarvis, "pause QA on acme/app")["reply"]
     monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
-    assert "kill switch is on" in ask(jarvis, "run QA on acme/app")["reply"]
+    res = ask(jarvis, "run QA on acme/app")
+    assert "kill switch is on" in res["reply"] and res["ui"] == [{"do": "navigate", "href": "/admin"}]
     monkeypatch.undo()
     res = ask(jarvis, "run QA on acme/app")
     world.gh.down = True
@@ -198,3 +207,56 @@ def test_an_order_says_what_was_asked_for_or_asks_again(jarvis, world, monkeypat
     monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
     res = ask(jarvis, "resume QA on acme/app")
     assert "kill switch is on" in res["reply"] and not res["proposal"]
+
+
+def test_the_answer_to_which_one_goes_on_with_the_order_it_was_asked_for(jarvis, world, monkeypatch):  # noqa: F811
+    two = [{"repository": r, "installation": 7, "private": None} for r in (REPO, "other/app")]
+    monkeypatch.setattr(jq, "_shared", lambda *_: two)
+    talk = []
+
+    def say(text):
+        res = ask(jarvis, text, recent=list(talk))
+        talk.extend([{"who": "you", "text": text}, {"who": "it", "text": res["reply"]}])
+        return res
+    assert say("run QA on pull request 3 of app, at most $2")["reply"].endswith(jq.WHICH)
+    res = say("acme")                                                  # the owner is enough
+    assert "number 3. It can spend at most $2." in res["reply"]
+    assert confirm(jarvis, res)["ok"]
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    assert say("pause QA on app")["reply"].endswith(jq.WHICH)
+    assert say("the app one")["reply"].endswith(jq.WHICH)              # still both: asked again
+    res = say("acme/app")
+    assert "already paused" in res["reply"] and not res["proposal"]    # never turned into starting it
+
+
+def test_a_model_never_reads_the_repositories_it_offers_to_choose_from():
+    from runtime.jarvis_brain import turns
+    said = turns([{"who": "it", "text": f"I can see acme/app and other/app. {jq.WHICH}"}])
+    assert said == [f"you said: {jq.WHICH}"]
+
+
+def test_with_nothing_to_review_it_starts_nothing_unless_every_one_is_asked_for(jarvis, world):  # noqa: F811
+    world.gh.pulls.clear()
+    res = ask(jarvis, "run QA on acme/app")
+    assert "no open pull request" in res["reply"] and not res["proposal"]
+    res = ask(jarvis, "run QA on every pull request of acme/app")
+    assert "every pull request into" in res["reply"] and res["proposal"]
+
+
+def test_resuming_is_for_the_limits_that_were_shown(jarvis, world):  # noqa: F811
+    assert confirm(jarvis, ask(jarvis, "run QA on acme/app, at most $1"))["ok"]
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    shown = ask(jarvis, "resume QA on acme/app")
+    assert "at most $1 a week" in shown["reply"]
+    dearer = ask(jarvis, "run QA on pull request 3 of acme/app, at most $5")
+    assert confirm(jarvis, dearer)["ok"]
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    done = confirm(jarvis, shown)
+    assert not done["ok"] and "changed since you were asked" in done["message"]
+    assert world.host.status()["deployments"][0]["state"] == "paused"

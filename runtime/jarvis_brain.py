@@ -41,6 +41,8 @@ import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
+from .jarvis_qa import WHICH
+
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
@@ -441,6 +443,8 @@ def turns(recent) -> list[str]:
     for turn in (recent if isinstance(recent, list) else [])[-MAX_TURNS:]:
         if isinstance(turn, dict) and turn.get("who") in ("you", "it") and isinstance(turn.get("text"), str):
             said = re.sub(r"\s+", " ", turn["text"]).strip()[:MAX_TURN_CHARS]
+            if turn["who"] == "it" and WHICH in said:
+                said = WHICH                    # the repositories it named to choose from are not for a model
             if said:
                 out.append(("administrator said: " if turn["who"] == "you" else "you said: ") + said)
     return out

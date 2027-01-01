@@ -133,7 +133,7 @@ class CustomerQA:
                 raise DeployError(REVIEW_ONLY, 403)
         return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
 
-    def set_state(self, repository, state: str, actor: str = "") -> dict:
+    def set_state(self, repository, state: str, actor: str = "", seen: float | None = None) -> dict:
         self._ready()
         rec = self.records(fresh=True).get(str(repository or "").lower())
         if rec is None or rec["state"] == "removed":
@@ -143,7 +143,7 @@ class CustomerQA:
             self._prove(rec["installation"], rec["repository"])
             if rec["mode"] != "review":
                 raise DeployError(REVIEW_ONLY, 403)
-        return self._qa.set_state(rec["repository"], state, self.workspace)
+        return self._qa.set_state(rec["repository"], state, self.workspace, seen)
 
     def run_now(self) -> dict:
         self._paid()
