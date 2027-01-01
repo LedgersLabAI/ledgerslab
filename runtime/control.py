@@ -219,6 +219,9 @@ CREATE TABLE IF NOT EXISTS control_alerts (
   key TEXT PRIMARY KEY, ts REAL NOT NULL, scope TEXT NOT NULL, window TEXT NOT NULL,
   threshold REAL NOT NULL, spent_usd REAL NOT NULL, limit_usd REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS control_adopted (
+  id INTEGER PRIMARY KEY CHECK (id = 1), ts REAL NOT NULL
+);
 """
 
 
@@ -252,6 +255,19 @@ class LocalControlStore:
         except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
             raise ControlUnavailable("control state unreadable") from exc
 
+    def adopted(self) -> bool:
+        """Whether this store holds the signed record, or the issue held none. Kept in the
+        store: a restart must not publish changes made before the record could be read."""
+        with self._lock:
+            return bool(self.db.execute("SELECT EXISTS(SELECT 1 FROM control_adopted) OR"
+                                        " EXISTS(SELECT 1 FROM control_versions WHERE change=?)",
+                                        (json.dumps({"restore": True}),)).fetchone()[0])
+
+    def settle(self) -> None:
+        """The control issue was read and holds no record: this store is the source."""
+        with self._lock:
+            self.db.execute("INSERT OR IGNORE INTO control_adopted VALUES (1,?)", (self.clock(),))
+
     def update(self, change: dict, actor: str, reason: str, expected_version: int | None) -> int:
         """Apply a validated change. Resuming anything paused requires
         ``change["confirm"] == "RESUME"``."""
@@ -272,7 +288,7 @@ class LocalControlStore:
                     return version
                 self.db.execute("INSERT INTO control_versions VALUES (?,?,?,?,?,?)",
                                 (version + 1, self.clock(), actor[:80], reason.strip()[:500],
-                                 json.dumps(_public_change(change), sort_keys=True),
+                                 json.dumps(_recorded_change(change), sort_keys=True),
                                  json.dumps(new, sort_keys=True)))
                 for scope in stopped_scopes(state, new):
                     self.db.execute("INSERT INTO control_cancellations(ts,scope,reason)"
@@ -288,7 +304,9 @@ class LocalControlStore:
         version, without the resume confirmation: it restores, not changes.
 
         What an administrator changed here before the record could be read is
-        applied again on top of it, in order, so neither side is lost."""
+        applied again on top of it, in order, so neither side is lost. One that
+        would resume something the record stops, and was not confirmed as a
+        resume, is left out and named in the audit log."""
         state = validate(state)
         with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
@@ -297,11 +315,18 @@ class LocalControlStore:
                 version = rows[-1]["version"]
                 for row in rows[1:]:
                     change = json.loads(row["change"])
-                    if change != {"restore": True}:     # confirmed when it was made
-                        state = apply_change(state, {**change, "confirm": CONFIRM_RESUME})
+                    if change == {"restore": True}:
+                        continue
+                    if change.pop("confirmed", False):
+                        change["confirm"] = CONFIRM_RESUME
+                    try:
+                        state = apply_change(state, change)
+                    except ControlError:
+                        reason += f"; change v{row['version']} not applied, make it again if it is still wanted"
                 self.db.execute("INSERT INTO control_versions VALUES (?,?,?,?,?,?)",
                                 (version + 1, self.clock(), actor[:80], reason[:500],
                                  json.dumps({"restore": True}), json.dumps(state, sort_keys=True)))
+                self.db.execute("INSERT OR IGNORE INTO control_adopted VALUES (1,?)", (self.clock(),))
                 self.db.execute("COMMIT")
                 return version + 1
             except BaseException:
@@ -344,8 +369,11 @@ class LocalControlStore:
                 "SELECT * FROM control_alerts ORDER BY ts DESC LIMIT ?", (limit,))]
 
 
-def _public_change(change: dict) -> dict:
-    return {k: v for k, v in change.items() if k != "confirm"}
+def _recorded_change(change: dict) -> dict:
+    """The change as the audit log keeps it. ``confirmed`` says that the administrator
+    confirmed a resume, so that a later replay never confirms one for them."""
+    out = {k: v for k, v in change.items() if k != "confirm"}
+    return {**out, "confirmed": True} if change.get("confirm") == CONFIRM_RESUME else out
 
 
 def _paused(state: dict) -> set[str]:

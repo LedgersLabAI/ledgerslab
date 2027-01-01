@@ -92,6 +92,12 @@ def _iso(value):
 # GitHub access
 # --------------------------------------------------------------------------
 
+class _GitHubOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The token goes along with a redirect, so only GitHub's own API is followed.
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if newurl.startswith(API + "/") else None
+
+
 class PublicReader:
     """Anonymous GET client for public repositories, used only when no
     ``LEDGERSLAB_TOWER_TOKEN`` is configured. Conditional requests (ETag) do
@@ -122,7 +128,9 @@ class PublicReader:
     def _urlopen(url, headers):
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=20, context=ssl.create_default_context()) as r:
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=ssl.create_default_context()), _GitHubOnly)
+            with opener.open(req, timeout=20) as r:
                 return r.status, {**dict(r.headers), "X-Final-Url": r.geturl()}, r.read()
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers or {}), exc.read()

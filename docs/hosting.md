@@ -43,6 +43,9 @@ python -m runtime --state /tmp/ledger.db tower --hosted
   until it has the record, and the log says why it was refused. A change made
   before then, a stop included, applies on this host at once and is published
   with the rest of the record as soon as it has been read.
+  This holds across a restart too: the store itself notes whether it has read
+  the record. A change that would resume something the record stops, without the
+  typed confirmation, is left out and named in the audit log.
 - **GitHub's hourly allowance.** GitHub limits how many requests an account's
   tokens make in an hour, all of them together. The dashboard asks
   conditionally, and GitHub doesn't count an unchanged answer. If the allowance

@@ -106,11 +106,49 @@ def test_a_confirmed_resume_before_the_restore_still_counts(monkeypatch):
     assert centre.store.current()[1]["llm_stop"] is False
 
 
+def test_a_restart_before_the_restore_still_publishes_nothing(monkeypatch, tmp_path):
+    record = signed()
+    record["master_stop"] = True
+    github = GitHub(record)
+    monkeypatch.setattr(providers, "urllib_transport", github)
+    for name, value in {"DB": str(tmp_path / "c.db"), "ISSUE": "23", "KEY": KEY.decode(), "TRUSTED_IDS": "7",
+                        "PUBLISH_TOKEN": "secret-token", "REPOSITORY": "o/r"}.items():
+        monkeypatch.setenv("LEDGERSLAB_CONTROL_" + name, value)
+    started = []
+    monkeypatch.setattr(cli.threading.Thread, "start", lambda thread: started.append(thread._target))
+    cli._control_centre(None).change({"llm_stop": True}, "stop", 1)
+    centre = cli._control_centre(None)      # the same store, GitHub still refusing
+    centre.view()
+    assert centre.unrestored and github.posts == [] and started[-1] == centre.keep_restoring
+    github.refuse = False
+    centre.keep_restoring()
+    state = centre.store.current()[1]
+    assert state["master_stop"] and state["llm_stop"] and state["models"]["ajllm/standard"]["enabled"]
+    assert len(github.posts) == 1
+    centre.change({"llm_stop": False, "confirm": "RESUME"}, "resume", None)
+    again = cli._control_centre(None)       # adopted: an older record never comes back
+    assert not again.unrestored and len(started) == 2 and again.store.current()[1]["llm_stop"] is False
+
+
+def test_an_unconfirmed_resume_never_lifts_a_stop_in_the_record(monkeypatch):
+    record = signed()
+    record["projects"]["caliber"] = {"paused": True}
+    github = GitHub(record)
+    centre, _ = centre_for(monkeypatch, github)
+    centre.change({"project": "caliber", "paused": False}, "typo", None)
+    centre.change({"llm_stop": True}, "stop", None)
+    github.refuse = False
+    centre.keep_restoring()
+    state = centre.store.current()[1]
+    assert state["projects"]["caliber"]["paused"] and state["llm_stop"]
+    assert "change v2 not applied" in centre.store.history()[0]["reason"]
+
+
 def test_an_issue_without_a_record_is_settled_and_changes_are_published(monkeypatch):
     github = GitHub(signed())
     github.refuse, github.comments = False, []
     centre, out = centre_for(monkeypatch, github)
-    assert not centre.unrestored
+    assert not centre.unrestored and centre.store.adopted()
     centre.change({"master_stop": True}, "stop", None)
     assert out.states[-1]["master_stop"]
 
@@ -129,6 +167,22 @@ def test_the_token_reader_asks_conditionally_and_signed_in():
     assert seen == [("https://api.github.com/repos/a/b/issues", "token secret-token", None),
                     ("https://api.github.com/repositories/9/issues", "token secret-token", '"v1"')]
     assert "secret-token" not in repr(reader)
+
+
+def test_a_redirect_takes_the_token_only_to_github():
+    import urllib.request
+    from runtime.jarvis import _GitHubOnly
+    request = urllib.request.Request("https://api.github.com/repos/a/b", headers={"Authorization": "token t"})
+    follow = lambda url: _GitHubOnly().redirect_request(request, None, 301, "", {}, url)  # noqa: E731
+    assert follow("https://api.github.com/repositories/9").full_url == "https://api.github.com/repositories/9"
+    assert follow("https://api.github.com.evil.example/x") is follow("https://evil.example/") is None
+
+
+def test_the_token_reader_keeps_no_reserve():
+    reader = TokenReader("t", lambda url, headers: (200, {"X-RateLimit-Remaining": "50",
+                                                          "X-RateLimit-Reset": "1800"}, b"[]"), clock=lambda: 1000)
+    reader.get("/repos/a/b/issues")
+    assert reader.limited() is None and reader.get("/repos/a/b/pulls") == []
 
 
 def test_a_used_up_allowance_says_when_github_answers_again():

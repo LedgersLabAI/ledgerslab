@@ -1040,7 +1040,7 @@ def _control_centre(state_path):
     models += [f"openrouter/{m.strip()}" for m in os.environ.get(
         "LEDGERSLAB_PILOT_MODELS", "").split(",") if m.strip()]
     store = LocalControlStore(path)
-    if publisher is not None and store.current()[0] == 1:
+    if publisher is not None and not store.adopted():
         def restore():
             return _restore_controls(store, publisher.repository, int(issue), key.encode(), token)
     from .hosting import admin_secret_digest
@@ -1052,9 +1052,10 @@ def _control_centre(state_path):
 
 
 def _restore_controls(store, repository, issue, key, token) -> bool:
-    """A fresh control store (for example after a redeploy without a persistent
-    disk) adopts the newest signed record from the locked control issue, so
-    kill switches and budgets survive a restart. True once that is settled, also
+    """A control store that never held the signed record (fresh after a redeploy
+    without a persistent disk, or changed while the record couldn't be read)
+    adopts the newest one from the locked control issue, so kill switches and
+    budgets survive a restart. True once that is settled, also
     when the issue was read and holds no record to adopt; False to try again."""
     from .control import ControlUnavailable, GitHubControlSource, NoControlRecord
     from .github_app import InstallationClient
@@ -1070,6 +1071,7 @@ def _restore_controls(store, repository, issue, key, token) -> bool:
     try:
         _, state = source.current()
     except NoControlRecord as exc:
+        store.settle()
         log.warning("control restore skipped: %s", exc)
         return True
     except (ControlUnavailable, ValueError) as exc:
