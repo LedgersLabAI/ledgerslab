@@ -134,6 +134,7 @@ def test_what_is_said_while_forgetting_is_saved_does_not_bring_it_back(tmp_path)
     people.learnt("a", [note("Likes tea")])
 
     def change():
+        assert who._turn["a"] == 1                                      # a call already running is ignored from here on
         who.heard("a", "google", "I like tea")                          # another request, before the change is saved
         return people.change("a", {"forget": "likes tea"})
     assert who.without_what_waits("a", change)["learned"] == [] and who._waiting == {}
@@ -263,6 +264,20 @@ def test_over_http_the_notes_go_only_to_approved_companies_and_only_to_their_own
             assert post("/api/jarvis/me", ann, {"learning": False})[1]["learned"]     # kept, and not used
             assert ask(ann, models="all") == ("all", None, None)
         assert post("/api/jarvis/me", ann, {"forget": "everything"})[1]["learned"] == []
+
+        # Something said just before, or while the model is reading, doesn't come back after a forget.
+        post("/api/jarvis/me", ann, {"learning": True})
+        learning = []
+        real = Learner.heard
+        with mock.patch("runtime.jarvis_commands.respond", respond), mock.patch.object(Learner, "heard", lambda self, *a: learning.append(self) or setattr(self, "timer", Timer) or real(self, *a)):
+            post("/api/jarvis/command", ann, {"text": "I like tea"})
+            who, key = learning[0], next(iter(learning[0]._waiting))
+            post("/api/jarvis/me", ann, {"forget": "likes tea"})
+            assert who._waiting == {}
+            post("/api/jarvis/command", ann, {"text": "I like tea"})
+            j.assistant.provider.answers = [lambda: post("/api/jarvis/me", ann, {"forget": "likes tea"}) and found(note("Likes tea", "about"))]
+            who.learn(key)
+        assert len(j.assistant.provider.calls) == 1 and post("/api/jarvis/me", ann, {"name": "Ann"})[1]["learned"] == []
     finally:
         httpd.shutdown()
         httpd.server_close()

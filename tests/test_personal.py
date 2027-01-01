@@ -1,5 +1,6 @@
 """What Quadrahelm remembers about each person (runtime/personal.py): theirs alone, by sign-in, and never a secret."""
 import json
+import re
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -10,11 +11,11 @@ from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import SessionAuth
 from runtime.jarvis import EventLog
 from runtime.jarvis_brain import Brain, _compact_state, changes
-from runtime.jarvis_commands import stuck_tasks
+from runtime.jarvis_commands import respond, stuck_tasks
 from runtime.personal import MAX_FACTS, People, Refused, key_of, set_aside
 from runtime.team import TEAM_COOKIE, Invites, TeamSessions
 from runtime.tower import make_handler
-from tests.test_jarvis import HOST, Writer, _call, make_jarvis
+from tests.test_jarvis import HEAD, HOST, JOURNAL, PROJECT, Writer, _call, make_jarvis, record
 
 
 @pytest.fixture
@@ -183,6 +184,36 @@ def test_an_ignored_task_is_not_brought_up_but_can_still_be_asked_about():
     assert [(t["number"], t["project"]) for t in _compact_state(seen)["tasks"]] == [(354, "Two"), (7, "One")]
     asked = json.loads(Brain().tool(None, seen, "task", {"number": 354}))
     assert [(t["project"], t["title"]) for t in asked] == [("One", "Title 354"), ("Two", "Title 354")]
+
+
+ASKED = ("brief me", "what happened overnight?", "what completed today?", "what's going on?", "status", "who is working?", "which agents are busy?",
+         "what is blocked?", "what needs me?", "anything I should know?", "what should I look at?", "tell me about the anthropic agent")
+
+
+@pytest.mark.parametrize("more", [
+    [],                                                                 # rejected, and being built again
+    [record("passed", "ready", "peer-anthropic", "anthropic", 7, result=HEAD, tests_passed=True), record("start", "review:2", "peer-openai", "openai", 8),
+     record("passed", "review:2", "peer-openai", "openai", 9, result=HEAD, tests_passed=True)],                     # finished
+    [record("rejected", "review:1", "peer-google", "google", 7, findings="No tests"), record("rejected", "review:1", "peer-google", "google", 8, findings="No tests")]])
+def test_no_built_in_answer_names_an_ignored_task_unless_asked_by_number(tmp_path, more):
+    j, reader = make_jarvis(tmp_path)
+    reader.journal = JOURNAL + more
+    j.poll()
+    ignored = {"ignored": [{"number": 34, "project": PROJECT}]}
+    named = [q for q in ASKED if re.search(r"#3[46]\b|Explain tasks", respond(j, q)["reply"])]
+    assert {"brief me", "what happened overnight?"} <= set(named)       # without the request, they do
+    for q in ASKED:
+        assert not re.search(r"#3[46]\b|Explain tasks", respond(j, q, ignored)["reply"]), q
+    assert "#34" in respond(j, "why is #34 blocked?", ignored)["reply"]
+
+
+def test_what_is_ignored_makes_room_and_a_signal_without_a_project_is_kept_if_it_may_be_another(tmp_path):
+    tasks = [{"id": f"{p}#{n}", "number": n, "project": p, "status": "ready", "attention": {"level": "critical", "reason": "x"}, "prs": []}
+             for p, n in [("One", n) for n in range(1, 22)] + [("Two", 1)]]
+    state = {"tasks": tasks, "attention": tasks[:20], "signals": [{"text": "#1 is odd", "task": None, "project": None}]}
+    seen = set_aside(state, [{"number": 1, "project": "One"}])
+    assert [t["number"] for t in seen["attention"]] == list(range(2, 22)) and seen["signals"]
+    assert set_aside(state, [{"number": 1, "project": ""}])["signals"] == []
 
 
 def test_ignoring_too_many_drops_none_of_them(people):

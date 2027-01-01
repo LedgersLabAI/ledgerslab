@@ -137,6 +137,8 @@
   const isOpen = (t) => !DONE.includes(t.status);
   // A task you told me to ignore: I don't bring it up. It stays in the lists of work.
   const isAside = (t) => !!me && (me.ignored || []).some((x) => x.number === t.number && (!x.project || x.project === t.project));
+  // A signal about one. If it doesn't say which project, it stays when it could be about a task you still want to hear of.
+  const aboutAside = (x) => state.tasks.some((t) => t.id === x.task && isAside(t)) || [...String(x.text || "").matchAll(/#(\d+)/g)].some(([, n]) => { const same = state.tasks.filter((t) => t.number === Number(n) && (!x.project || x.project === t.project)); return same.length ? same.every(isAside) : isAside({number: Number(n), project: x.project}); });
   const mentioned = () => tasks().filter((t) => !isAside(t));
   const needsYou = (t) => !isAside(t) && !!t.attention && t.attention.level !== "info";
   const decision = (t) => !isAside(t) && !!t.attention && (t.attention.level === "critical" || t.status === "awaiting approval");
@@ -1037,7 +1039,7 @@
           if (!needState(body)) return;
           const ts = tasks();
           const decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
-          const signals = (state.signals || []).filter((x) => (!project || !x.project || x.project === project) && !tasks().some((t) => isAside(t) && (t.id === x.task || (!x.project || x.project === t.project) && new RegExp(`#${t.number}\\b`).test(x.text || "")))), aside = ts.filter((t) => isAside(t) && isOpen(t));
+          const signals = (state.signals || []).filter((x) => (!project || !x.project || x.project === project) && !aboutAside(x)), aside = ts.filter((t) => isAside(t) && isOpen(t));
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
           const tabs = {decisions: ["Decisions", decisions.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};

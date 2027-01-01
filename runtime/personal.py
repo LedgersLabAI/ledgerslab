@@ -25,7 +25,7 @@ import json
 import re
 import uuid
 
-from .jarvis import _safe
+from .jarvis import _safe, wanting_attention
 from .jarvis_brain import a_name
 
 MAX_FACTS, MAX_FACT = 60, 140
@@ -87,15 +87,25 @@ def set_aside(state: dict, ignored: list[dict]) -> dict:
 
     def match(number, project) -> bool:
         return any(number == x["number"] and x["project"] in ("", project) for x in ignored)
-    tasks = [{**t, "attention": None, "set_aside": True} if match(t.get("number"), t.get("project")) else t
-             for t in state.get("tasks", [])]
+
+    def marked(t) -> dict:
+        if match(t.get("number"), t.get("project")):
+            return {**t, "attention": None, "set_aside": True}
+        prs = t.get("prs") or []                # a pull request can be ignored by its own number
+        if any(match(p.get("number"), t.get("project")) for p in prs):
+            return {**t, "prs": [{**p, "set_aside": True} if match(p.get("number"), t.get("project")) else p for p in prs]}
+        return t
+    tasks = [marked(t) for t in state.get("tasks", [])]
     gone = {t.get("id") for t in tasks if t.get("set_aside")}
 
     def names_one(signal) -> bool:
-        where = signal.get("project")
-        return signal.get("task") in gone or any(
-            match(int(n), where) if where else any(int(n) == x["number"] for x in ignored)
-            for n in re.findall(r"#(\d+)", str(signal.get("text"))))
+        def one(n) -> bool:
+            if signal.get("project"):
+                return match(n, signal["project"])
+            # It doesn't say which project: left out unless it could be about a task they still want to hear of.
+            same = [t for t in tasks if t.get("number") == n]
+            return all(t.get("set_aside") for t in same) if same else any(n == x["number"] for x in ignored)
+        return signal.get("task") in gone or any(one(int(n)) for n in re.findall(r"#(\d+)", str(signal.get("text"))))
     # The counts it speaks from leave them out as well.
     left_out = [t for t in state.get("tasks", []) if t.get("id") in gone and t.get("status") not in ("merged", "closed")]
     counts = dict(state.get("summary") or {})
@@ -105,7 +115,10 @@ def set_aside(state: dict, ignored: list[dict]) -> dict:
         if name in counts:
             counts[name] = max(0, counts[name] - n)
     return {**state, "tasks": tasks, "summary": counts,
-            "attention": [t for t in state.get("attention", []) if not match(t.get("number"), t.get("project"))],
+            "attention": wanting_attention(tasks),      # again from the tasks, so the next one moves up
+            "agents": [{**a, "current": {**a["current"], "set_aside": True}}
+                       if a.get("current") and match(a["current"].get("number"), a["current"].get("project")) else a
+                       for a in state.get("agents", [])],
             "signals": [s for s in state.get("signals", []) if not names_one(s)]}
 
 

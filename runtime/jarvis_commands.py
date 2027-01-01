@@ -197,7 +197,9 @@ def describe_agent(agent, now):
              else "an unreported model")
     parts = [f"{agent['name']} ({agent['peer']}) runs {model}."]
     cur = agent["current"]
-    if cur:
+    if cur and cur.get("set_aside"):
+        parts.append("It is working on something you asked me to ignore.")
+    elif cur:
         parts.append(f"It is currently {FUNCTION_TEXT.get(cur['function'], cur['function'])} #{cur['number']}, "
                      f"“{cur['title']}”, since {_ago(cur['since'], now)}.")
     else:
@@ -209,7 +211,7 @@ def describe_agent(agent, now):
 def overview(state, project=None):
     now = state["now"]
     tasks = [t for t in state["tasks"] if project is None or t["project"] == project]
-    working = [t for t in tasks if t["phase"]["state"] == "working"]
+    working = [t for t in tasks if t["phase"]["state"] == "working" and not t.get("set_aside")]
     attention = [t for t in tasks if t.get("attention") and t["attention"]["level"] != "info"]
     attention.sort(key=lambda t: t["attention"]["level"] != "critical")
     open_tasks = [t for t in tasks if t["status"] not in ("merged", "closed")]
@@ -224,7 +226,7 @@ def overview(state, project=None):
     if working:
         lines.append("Right now " + "; ".join(
             f"{t['phase']['peer']} is {FUNCTION_TEXT.get(t['phase']['function'])} #{t['number']}" for t in working[:4]) + ".")
-    else:
+    elif not any(t["phase"]["state"] == "working" for t in tasks):
         lines.append(f"No agent is mid-stage on {scope} at the moment.")
     lines.append(f"There are {_plural(len(open_tasks), 'open task')}.")
     if attention:
@@ -283,7 +285,7 @@ def _activity_report(jarvis, state, project, periods):
         lines.append("The feed is stale, so recent changes may be missing.")
     else:
         held = [t for t in state["tasks"] if t["project"] in visible and "needs-human" in t["labels"]
-                and t["status"] not in ("merged", "closed")]
+                and t["status"] not in ("merged", "closed") and not t.get("set_aside")]
         if held:
             lines.append("Waiting for a person now: " + ", ".join(
                 f"{t['project']} #{t['number']}" for t in held[:3]) + ".")
@@ -294,15 +296,16 @@ def completed(state, hours=16):
     now = state["now"]
     since = now - hours * 3600
     done = []
-    for t in state["tasks"]:
+    tasks = [t for t in state["tasks"] if not t.get("set_aside")]
+    for t in tasks:
         for r in t["journal"]:
             if r["action"] == "passed" and r["stage"] == "review:2" and (r["ts"] or 0) >= since:
                 done.append((r["ts"], f"#{t['number']} “{t['title']}” passed verification by {r['peer']}"))
         for pr in t["prs"]:
             merged_at = datetime_ts(pr.get("merged"))
-            if pr["state"] == "merged" and (merged_at or 0) >= since:
+            if pr["state"] == "merged" and not pr.get("set_aside") and (merged_at or 0) >= since:
                 done.append((merged_at, f"pull request #{pr['number']} merged for #{t['number']}"))
-    rejected = [(r["ts"], t) for t in state["tasks"] for r in t["journal"]
+    rejected = [(r["ts"], t) for t in tasks for r in t["journal"]
                 if r["action"] == "rejected" and (r["ts"] or 0) >= since]
     if not done and not rejected:
         return f"I observed no completed or rejected work in the last {hours} hours."
@@ -1159,8 +1162,10 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return out
     if re.search(r"\b(who|which agents?)\b.*\b(working|active|busy)\b|\bagents?\b.*\b(doing|working)\b", low):
         busy = [a for a in state["agents"] if a["availability"] == "working"]
-        out["reply"] = (UNREAD if never_read(state) else "No agent is mid-stage right now." if not busy else "; ".join(
-            f"{a['name']} is {FUNCTION_TEXT.get(a['function'], a['function'])} #{a['current']['number']}" for a in busy) + ".")
+        told = [a for a in busy if not (a["current"] or {}).get("set_aside")]
+        out["reply"] = (UNREAD if never_read(state) else "No agent is mid-stage right now." if not busy else
+                        "No agent is working on anything else right now." if not told else "; ".join(
+            f"{a['name']} is {FUNCTION_TEXT.get(a['function'], a['function'])} #{a['current']['number']}" for a in told) + ".")
         return out
     if re.search(r"\b(what'?s|what is|how'?s|status|happening|going on|update)\b", low):
         project = _project(text, context, state)
@@ -1313,7 +1318,8 @@ class Assistant:
             "projects": [{k: p.get(k) for k in ("name", "status", "counts")} for p in state["projects"]],
             "tasks": [{"number": t["number"], "project": t["project"], "title": t["title"],
                        "status": t["status"], "phase": t["phase"], "blockers": t["blockers"][:3]}
-                      for t in state["tasks"][:40]],
+                      for t in [t for t in state["tasks"] if not t.get("set_aside")
+                                or re.search(rf"\b{t['number']}\b", str(question))][:40]],
             "agents": [{k: a.get(k) for k in ("name", "peer", "vendor", "models", "availability",
                                                 "completed", "rejected")} for a in state["agents"]],
             "selected": context.get("selected"),
