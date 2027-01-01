@@ -79,7 +79,7 @@ def test_fewer_than_three_models_on_sale_stops_the_agents():
                                                          ("openai", "gpt-6.2-sol"): (2.0, 10.0)}))
 
 
-def test_the_layers_week_and_the_backups_share_never_pass_the_weekly_budget():
+def test_the_layers_week_and_openrouters_share_never_pass_the_weekly_budget():
     assert agent_layer.agent_providers(ENV, budget(), Week(ON_SALE, limit=250.0))
     with pytest.raises(ValueError, match="weekly limit"):
         agent_layer.agent_providers(ENV, budget(), Week(ON_SALE, limit=250.01))
@@ -105,32 +105,16 @@ def test_a_week_that_cannot_be_verified_starts_no_work(change):
         p.verify_cap()
 
 
-def test_openrouter_is_the_backup_only_while_the_layer_is_down(openrouter, capsys):
-    team = agent_layer.agent_team(ENV, budget(), Week(down=True), workforce=True)
-    assert team.providers == ["openrouter models"] and "OpenRouter directly" in team.notice
-    assert "::warning" in capsys.readouterr().err
-    with pytest.raises(ValueError):
-        agent_layer.agent_team(ENV, budget(), Week(limit=None))
-    assert openrouter == [True]
+def test_while_the_layer_is_down_the_agents_wait_and_ask_nothing_else(openrouter):
+    with pytest.raises(ProviderError, match="not answering.*nothing was spent"):
+        agent_layer.agent_providers(ENV, budget(), Week(down=True), workforce=True)
+    assert openrouter == []
 
 
-def test_the_task_says_once_a_day_that_the_backup_was_used():
-    class GH:
-        base, said = "https://api.github.com/repos/o/r", []
-
-        def get(self, url):
-            return [{"user": {"login": "app[bot]"}, "body": b} for b in self.said]
-
-        def write(self, method, path, body):
-            assert path == "/issues/7/comments"
-            self.said.append(body["body"])
-    gh = GH()
-    assert agent_layer.tell(gh, 7, "Down.", "app[bot]", now=0)
-    assert not agent_layer.tell(gh, 7, "Down.", "app[bot]", now=60)
-    assert agent_layer.tell(gh, 7, "Down.", "app[bot]", now=90_000)
-    assert len(gh.said) == 2 and "Backup used" in gh.said[0]
-    gh.get = lambda url: 1 / 0
-    assert not agent_layer.tell(gh, 7, "Down.", "app[bot]")      # telling never fails the run
+def test_with_nothing_set_aside_for_openrouter_the_layer_may_hold_the_whole_week():
+    assert agent_layer.agent_providers(ENV, budget(agents=0.0), Week(ON_SALE, limit=300.0))
+    with pytest.raises(ValueError, match="weekly limit"):
+        agent_layer.agent_providers(ENV, budget(agents=0.0), Week(ON_SALE, limit=300.01))
 
 
 def test_big_teams_plan_and_claim_against_the_layers_week(monkeypatch):
@@ -160,7 +144,7 @@ def test_preflight_checks_the_agents_route_for_free(monkeypatch):
     assert out == [] and "openai/gpt-6.2-sol" in warnings[0] and not layer.paid
     layer.down = True
     preflight._agents(ENV, out, policy, warnings)
-    assert "looks down" in out[0]
+    assert "not answering" in out[0]
     assert "ajllm/z-ai/glm-5.4" in preflight._configured_models(ENV, [])
 
 
