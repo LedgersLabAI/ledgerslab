@@ -770,7 +770,8 @@ SIGNOFF = ("\n\nThis is the FINAL SIGN-OFF. Earlier rounds were reviewed and fix
            "you would merge it yourself.")
 
 
-NO_CHECK = "NO AUTOMATIC TESTS RUN ON THIS REPOSITORY: nothing has tested this head, so judge it without that evidence."
+NO_CHECK = ("NO TEST CHECK IS SET FOR THIS REPOSITORY: QA has seen no automatic test result for this head, and doesn't "
+            "know whether any tests ran. Judge it without that evidence.")
 
 
 def prompt(m: dict, ci: str, lessons: str, author_known: bool, previous: list) -> str:
@@ -1084,7 +1085,7 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
                    check: str = REQUIRED_CHECK) -> str:
     model = r.model.split("/")[-1]
     verdict = "pass" if r.verdict == "pass" else "changes"
-    tested = "no automatic tests" if ci == "none" else f"CI `{safe(check)}`: {ci}"
+    tested = "no test check set, so QA saw no test result" if ci == "none" else f"CI `{safe(check)}`: {ci}"
     kind = "Final sign-off by a third vendor" if signoff else "Independent QA review"
     lines = [f"## {kind} (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`, not the author) of {head}", "",
              (f"**Verdict: `qa:{verdict}`** · round {rnd} · {tested} · "

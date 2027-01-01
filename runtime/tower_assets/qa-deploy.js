@@ -99,7 +99,7 @@
         wait.value = String(checks.findIndex((c) => c.name === r.check && c.app === r.app));
         const ready = a.pulls.filter((p) => p.base === r.base).length;
         return h("div", {class: "qd-detail"}, h("label", {}, h("span", {text: "Pull requests into"}), into), h("label", {}, h("span", {text: "Wait for these tests"}), wait),
-          h("p", {class: "muted", text: `${ready || "No"}${a.more ? "+" : ""} open pull request${ready === 1 ? "" : "s"} to check.` + (a.skipped ? ` Drafts and pull requests from forks are left out (${a.skipped}).` : "") + (r.check ? "" : " No automatic tests: QA reads the change, but nothing will have run it.")}));
+          h("p", {class: "muted", text: `${ready || "No"}${a.more ? "+" : ""} open pull request${ready === 1 ? "" : "s"} to check.` + (a.skipped ? ` Drafts and pull requests from forks are left out (${a.skipped}).` : "") + (r.check ? "" : " No test check chosen: QA reads the change, but won’t know whether any tests passed.")}));
       }
       function draw() {
         if (!all) return;
@@ -111,7 +111,7 @@
           const [input, label] = cgBox(!!mine, "Check " + r.repository);
           input.disabled = !!r.own;
           input.addEventListener("change", () => { if (input.checked) { const made = {...r}; draft.repos.set(id, made); look(made); } else { draft.repos.delete(id); draw(); } });
-          const tag = r.own ? badge("Already reviewed", "good") : mine && mine.about && !mine.error ? (blocked(mine) ? badge("Needs access", "warn") : mine.check ? badge("Ready", "good") : badge("No tests", "warn")) : was ? badge(was.state === "on" ? "Deployed" : "Paused", was.state === "on" ? "good" : "warn") : null;
+          const tag = r.own ? badge("Already reviewed", "good") : mine && mine.about && !mine.error ? (blocked(mine) ? badge("Needs access", "warn") : mine.check ? badge("Ready", "good") : badge("No test check", "warn")) : was ? badge(was.state === "on" ? "Deployed" : "Paused", was.state === "on" ? "good" : "warn") : null;
           return h("div", {class: "qd-repo"}, label, h("div", {}, h("b", {text: r.repository}), h("small", {class: "muted", text: r.own ? "QA already reviews Quadrahelm itself" : [r.private == null ? null : r.private ? "Private" : "Public", r.language].filter(Boolean).join(" · ") || "Connected on GitHub"})), tag, mine ? details(mine) : null);
         }), ...(shown.length ? [] : [h("p", {class: "muted", text: all.length ? "No repository matches." : "GitHub shares no repository with QA yet."})]));
         if (held) { const again = [...box.querySelectorAll("[aria-label]")].find((x) => x.getAttribute("aria-label") === held); if (again) again.focus(); }
@@ -205,7 +205,7 @@
         panel("Check and deploy", {}, row("Repositories", list(names), change(2)), row("It will", draft.mode === "fix" ? "Review and fix" : "Review only", change(3)), row("Starts with", items[0].only ? `Only #${items[0].only}` : "Every pull request", change(3)),
           row("Limit", `${money(draft.perPr)} a pull request, ${money(draft.weekly)} a week${items.length > 1 ? " for each repository" : ""}`, change(3)), row("Merging", "Always you")),
         h("div", {class: "qd-stack"}, panel("Before it starts", {}, h("ul", {class: "qd-may"}, linked, check(s.ready, s.ready ? "Quadrahelm can send QA its orders" : "Quadrahelm can’t send QA its orders yet"),
-            check(!untested.length, untested.length ? `Nothing tests ${list(untested)}: QA only reads the change` : "It waits for your tests to finish"))),
+            check(!untested.length, untested.length ? `No test check for ${list(untested)}: QA only reads the change` : "It waits for your tests to finish"))),
           s.ready ? panel(`Deploy QA to ${plural(items.length, "repository", "repositories")}?`, {cls: "qd-gold"}, h("p", {text: (waiting ? `It starts on ${plural(waiting, "open pull request")}, and can spend up to ${money(now)} on ${waiting === 1 ? "it" : "them"}. ` : "It waits for the next pull request. ") + `At most ${money(total)} a week.` + (kept.length ? ` With ${kept.length === 1 ? "the repository" : `the ${kept.length} repositories`} already deployed, at most ${money(total + before)} a week in all` + (paused ? `, counting ${paused} that ${paused === 1 ? "is" : "are"} paused now.` : ".") : "")}),
             h("div", {class: "btn-row"}, press, h("a", {class: "btn", href: at(3), text: "Not yet"})), say) : notReady(s))));
     }

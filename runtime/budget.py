@@ -111,9 +111,9 @@ class BudgetPolicy:
             raise ValueError("deployments_weekly_usd must be a finite amount in USD of 0 or more")
         if deployed is not None and share is None:
             raise ValueError("deployments_weekly_usd needs agents_weekly_usd")
-        if share is not None and self.weekly_usd is not None and not shares_fit(self.weekly_usd, share, missions, deployed):
+        if share is not None and self.weekly_usd is not None and not shares_fit(self.weekly_cap, share, missions, deployed):
             raise ValueError("agents_weekly_usd, missions_weekly_usd and deployments_weekly_usd together cannot be "
-                             "above weekly_usd")
+                             "above weekly_usd, or above total_usd where that is lower")
 
     @property
     def layer_shares(self) -> float:
@@ -147,6 +147,8 @@ class BudgetPolicy:
             data = json.loads(raw)
 
             def num(k, conv=float):
+                if isinstance(data.get(k), bool):
+                    raise ValueError(f"{k} must be a number")
                 return None if data.get(k) is None else conv(data[k])
             return cls(num("total_usd"),
                        {k: float(v) for k, v in data.get("per_provider_daily_usd", {}).items()},

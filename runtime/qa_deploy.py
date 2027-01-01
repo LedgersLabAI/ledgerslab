@@ -28,6 +28,7 @@ from .mission_records import (BRANCH, MAX_PAGES, REPO, RecordError, _canonical, 
 from .qa_repos import LEDGERSLAB_REPOS, QA_REQUIRED
 
 MARKER = re.compile(r"<!-- ledgerslab-qa-deploy (\{.*?\}) -->", re.S)
+CHANGED = "qa.deployment_changed"                 # in the host's event log
 WAKE = "<!-- ledgerslab-qa-deploy-wake "
 STATES, MODES = ("on", "paused", "removed"), ("review", "fix")
 SIGNATURE = re.compile(r"[0-9a-f]{64}")
@@ -36,6 +37,7 @@ MAX_REPOS, MAX_PR_USD, MAX_WEEK_USD = 20, 10.0, 1000.0
 PR_USD, WEEK_USD = 3.0, 20.0
 TESTS = "python -m pytest -q"
 CACHE_S, READER_S, WATCH_S = 20.0, 600.0, 300.0
+READ_BACK_S = (1.0, 3.0)          # GitHub can take a moment to list a new comment
 LEVEL = {"none": 0, "read": 1, "write": 2}
 SETTINGS = {"LEDGERSLAB_MISSIONS_ISSUE": "the locked issue that carries your orders to the agents",
             "LEDGERSLAB_CONTROL_KEY": "the key that signs them",
@@ -68,8 +70,8 @@ def _command(value) -> str:
 def whole_cents(value) -> int | None:
     """An amount in USD as cents, or None when it isn't a whole number of them. Adding
     amounts up leaves a trace far below a cent, which is not a different amount."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= MAX_REPOS * MAX_WEEK_USD:
+        return None                          # NaN, infinity and amounts too large to multiply too
     cents = round(value * 100)
     return cents if abs(value * 100 - cents) < 1e-6 else None
 
@@ -258,7 +260,7 @@ class QADeployments:
         self._lock, self._seen = threading.RLock(), set()
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board = None
-        self._halt = threading.Event()
+        self._halt, self.sleep = threading.Event(), time.sleep
 
     # -- reading ---------------------------------------------------------------
     def _need(self) -> Channel:
@@ -333,7 +335,9 @@ class QADeployments:
         base = reader.repo_path(repo)
         about = reader.get(base) or {}
         branch = about.get("default_branch") or "main"
-        pulls = reader.get(f"{base}/pulls?state=open&sort=updated&direction=desc&per_page=100") or []
+        pulls = reader.get(f"{base}/pulls?state=open&sort=updated&direction=desc&per_page=100")
+        if not isinstance(pulls, list):
+            raise DeployError("GitHub didn't list this repository's pull requests. Try again.", 502)
         mine = [p for p in pulls if reviewable(p, repo)]
         bases = [(p.get("base") or {}).get("ref") for p in mine]
         # Where the work goes: the branch most open pull requests are for, else GitHub's default.
@@ -434,8 +438,10 @@ class QADeployments:
 
     def cut_off(self) -> str | None:
         """Why this host can't stop QA that may be running, or None: it can, or it was never
-        set up for QA at all, so nothing was deployed from it."""
-        if self.channel is not None or len(self.missing) == len(SETTINGS):
+        set up for QA, so nothing was deployed from it. One that lost every setting is told
+        from one that never had any by its own event log, which keeps each deployment."""
+        never = len(self.missing) == len(SETTINGS) and not (self.events is not None and self.events.ever(CHANGED))
+        if self.channel is not None or never:
             return None
         return ("this host can't send QA its orders. Settings missing: "
                 + (", ".join(self.missing) or "the control repository") + ".")
@@ -463,17 +469,34 @@ class QADeployments:
                 sent.append(rec["repository"])
             except Exception as exc:  # noqa: BLE001  said per repository; the screen re-reads what GitHub holds
                 failed.append({"repository": rec["repository"], "error": said(exc)})
-        with self._lock:
-            self._records = None
-            for rec in planned:                       # a changed deployment is looked at afresh
-                self._seen = {k for k in self._seen if k[0] != rec["repository"]}
+        for repo in self._not_in_force([r for r in planned if r["repository"] in sent]):
+            sent.remove(repo)
+            failed.append({"repository": repo, "error": "GitHub took it, but it isn't in force yet. If this stays so, the "
+                           "account that posts it isn't in LEDGERSLAB_CONTROL_TRUSTED_IDS"})
         if self.events is not None and sent:
-            self.events.add(f"qa-deploy:{time.time_ns()}", self.clock(), "qa.deployment_changed",
+            self.events.add(f"qa-deploy:{time.time_ns()}", self.clock(), CHANGED,
                             {"repositories": len(sent)})          # counts only in the shared stream
         if failed and not sent:
             raise DeployError(f"The change wasn't confirmed, so it may not have been made: {failed[0]['error']}. Check the "
                               "list, then try again.", 502)
         return {"sent": sent, "failed": failed}
+
+    def _not_in_force(self, posted: list[dict]) -> list[str]:
+        """Which of these orders QA would not follow. A posted comment is only an order once it
+        is read back as one: GitHub also takes it from an account that QA doesn't trust."""
+        left = {r["repository"]: r for r in posted}
+        for wait in (*READ_BACK_S, None):
+            try:
+                found = self.records(fresh=True)
+                left = {n: r for n, r in left.items() if n not in found or _rank(found[n]) < _rank(r)}
+            except DeployError:
+                pass                                  # unread is unconfirmed
+            if not left or wait is None:
+                break
+            self.sleep(wait)
+        with self._lock:
+            self._records = None
+        return list(left)
 
     def run_now(self) -> dict:
         channel = self._need()
@@ -500,7 +523,8 @@ class QADeployments:
                 pulls = ([gh.get(f"{gh.base}/pulls/{rec['only']}")] if rec["only"] else
                          gh.get(f"{gh.base}/pulls?state=open&sort=updated&direction=desc&per_page=100"))
                 for pr in pulls or []:
-                    key = (repo, pr["number"], (pr.get("head") or {}).get("sha"))
+                    # With the order's own time: a changed deployment is looked at afresh.
+                    key = (repo, pr["number"], (pr.get("head") or {}).get("sha"), rec["issued_at"])
                     if (key in self._seen or pr.get("state") != "open" or not reviewable(pr, repo)
                             or (pr.get("base") or {}).get("ref") != rec["base"]):
                         continue

@@ -427,6 +427,10 @@ class EventLog:
                 self.changed.notify_all()
         return added
 
+    def ever(self, kind) -> bool:
+        with self._lock:
+            return self.db.execute("SELECT 1 FROM jarvis_events WHERE kind=? LIMIT 1", (kind,)).fetchone() is not None
+
     def after(self, seq=0, limit=500):
         with self._lock:
             rows = self.db.execute("SELECT * FROM jarvis_events WHERE seq>? ORDER BY seq LIMIT ?",

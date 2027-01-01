@@ -1,11 +1,11 @@
 # Deploy QA to your repositories
 
-Quadrahelm → Agents → QA connects GitHub, chooses repositories, sets limits and starts [Quadrahelm QA](quadrahelm-qa.md) on them. Nobody edits a GitHub variable. Only the signed-in administrator can use it.
+Quadrahelm → Agents → QA connects GitHub, chooses repositories, sets limits and starts [Quadrahelm QA](quadrahelm-qa.md) on them. Once the weekly amount for deployed QA is set (see below), deploying needs no change on GitHub's settings pages. Only the signed-in administrator can use it.
 
 ## The four steps
 
 1. **Connect GitHub.** GitHub opens in a new tab, where you install the Quadrahelm app and pick the repositories it may see. The page notices when you come back.
-2. **Choose repositories.** For each one, choose the branch whose pull requests QA reviews and the test check it waits for. A repository with no check can still be reviewed: QA then says that nothing has run the change. Quadrahelm's own repository can't be chosen, because QA already reviews it.
+2. **Choose repositories.** For each one, choose the branch whose pull requests QA reviews and the test check it waits for. A repository with no check can still be reviewed: QA then says that it saw no test result. Quadrahelm's own repository can't be chosen, because QA already reviews it.
 3. **Set limits.** Review only, or review and fix; every pull request, or one to try first; the most to spend on each pull request (at most $10) and on each repository in a week (at most $1,000). Fixing needs a test command and, for now, a Python project.
 4. **Deploy.** The screen shows the weekly total. The server refuses a request whose total isn't the one shown.
 
@@ -13,7 +13,7 @@ Afterwards the same page shows what is running, each result with its cost, and a
 
 ## How it works
 
-- Deploy posts one signed, encrypted record for each repository to the locked missions issue. The newest signed record for a repository is the truth; the host keeps no copy.
+- Deploy posts one signed, encrypted record for each repository to the locked missions issue. The newest signed record for a repository is the truth; the host keeps no copy. A change counts as made only once the host has read it back from GitHub as an order QA would follow.
 - That comment starts [`qa-deployments.yml`](../.github/workflows/qa-deployments.yml) on `main`. Any other comment on that issue starts it too, and it then finds nothing new to do. The workflow never uses a comment's text. The runtime checks the signature and the author of each record before it acts.
 - While QA is on, the host looks every five minutes and wakes QA once for each pull request version whose tests have finished, by editing one comment. An hourly run is the fallback.
 - Before every paid step, QA reads the records again. Paused, removed, changed or unreadable (after one more try) all stop it.

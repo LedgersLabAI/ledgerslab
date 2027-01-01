@@ -95,7 +95,10 @@ def trusted_authors(gh, repo: str, base: str, only: int | None = None) -> set[in
 
 def spent_this_week(app, records, login: str, secret: bytes, now: float) -> tuple[dict, dict]:
     """(each repository's signed spend this week, a client for each that is on). One that
-    can't be read counts as all of its weekly limit, so it never makes room for more."""
+    can't be read counts as all of its weekly limit, so it never makes room for more. A run
+    lost between a charge and its result can't hide the charge: ``qa._reserve`` posts a signed
+    reservation before every paid step, or the step isn't made, and ``qa.weekly_spent`` counts
+    it in full until a signed result replaces it."""
     spent, clients = {}, {}
     for rec in records:
         repo = rec["repository"]

@@ -122,7 +122,7 @@ class World:
         self.missions.sync("op")
         self.channel = qd.Channel(github, LAB, 5, KEY, "tok-secret", {ADMIN})
         self.host = qd.QADeployments(self.missions, self.channel, [], SECRET, self.events, clock=lambda: self.at)
-        self.missions.on_disabled = self.host.project_off
+        self.missions.on_disabled, self.host.sleep = self.host.project_off, lambda s: None
         self.models = []
 
     def item(self, **kw):
@@ -219,7 +219,7 @@ def test_the_one_to_try_is_found_however_many_are_open(world):
     world.gh.answer = lambda method, path, query, data: (
         [pull(3)] if path == f"/repos/{REPO}/pulls" else plain(method, path, query, data))
     world.deploy(only=4)
-    assert world.host.due() == {(REPO, 4, "c" * 40)}
+    assert world.host.due() == {(REPO, 4, "c" * 40, world.at)}
     [row] = world.work()[REPO]
     assert row["pr"] == 4 and row["status"].startswith("reviewed: qa:pass")
     world.gh.pulls[4]["state"] = "closed"
@@ -243,9 +243,9 @@ def test_without_automatic_tests_it_reviews_and_says_nothing_was_tested(world):
     world.deploy(check="")
     world.work()
     sent = world.models[0]["messages"][0]["content"]
-    assert "NO AUTOMATIC TESTS RUN" in sent and "REQUIRED CI CHECK" not in sent
+    assert "NO TEST CHECK IS SET" in sent and "REQUIRED CI CHECK" not in sent
     verdict = next(c["body"] for c in world.gh.comments[3] if "Verdict" in c["body"])
-    assert "no automatic tests" in verdict and "passed" not in verdict.split("\n")[2]
+    assert "QA saw no test result" in verdict and "passed" not in verdict.split("\n")[2]
 
 
 def test_a_change_that_names_no_ai_is_reviewed_and_left_to_a_person(world):
@@ -268,7 +268,7 @@ def test_only_branches_of_the_repository_by_its_own_people(world):
 # ---------------------------------------------------------------- the money ---
 
 def test_deploy_needs_a_yes_to_the_exact_weekly_total(world):
-    for said in (None, True, 19, 200, "20", 20.004, 19.996, float("nan"), float("inf")):
+    for said in (None, True, 19, 200, "20", 20.004, 19.996, float("nan"), float("inf"), 1e308, 10 ** 400, -20):
         with pytest.raises(qd.DeployError, match="20.00"):
             world.host.deploy([world.item()], said, "op")
     assert world.gh.orders == []
@@ -406,6 +406,60 @@ def test_a_host_that_lost_its_settings_never_says_qa_stopped(world):
         lost.project_off(REPO, "op")
     never = qd.QADeployments(world.missions, None, qd.missing_settings({}))
     assert never.project_off(REPO, "op") is None and never.cut_off() is None
+    # One that deployed, and then lost every setting, still knows that it did.
+    gone = qd.QADeployments(world.missions, None, qd.missing_settings({}), events=world.events)
+    assert gone.cut_off() is None
+    world.deploy()
+    with pytest.raises(MissionsError, match="may still be running"):
+        gone.project_off(REPO, "op")
+
+
+def test_a_pause_that_qa_would_not_follow_is_never_shown_as_made(world):
+    """The publish token now belongs to an account QA doesn't trust: GitHub still takes its comments."""
+    world.deploy()
+    plain = world.gh.answer
+
+    def answer(method, path, query, data):
+        found = plain(method, path, query, data)
+        if method == "POST" and path == f"/repos/{LAB}/issues/5/comments":
+            world.gh.orders[-1]["user"] = {"id": 666}
+        return found
+    world.gh.answer, world.at = answer, world.at + 1
+    with pytest.raises(qd.DeployError, match="isn't in force.*TRUSTED_IDS"):
+        world.host.set_state(REPO, "paused", "op")
+    with pytest.raises(MissionsError, match="may still be running"):
+        world.host.project_off(REPO, "op")
+    assert world.host.status()["deployments"][0]["state"] == "on"
+
+
+def test_a_change_that_github_lists_late_is_still_confirmed(world):
+    late, plain = [], world.channel.records
+    world.host.sleep = lambda s: late.append(s)
+    world.channel.records = lambda: plain() if late or not world.gh.orders else {}
+    assert world.deploy()["sent"] == [REPO] and late == [qd.READ_BACK_S[0]]
+
+
+def test_a_look_that_overlaps_a_change_never_hides_the_new_deployment(world):
+    world.deploy()
+    plain = world.host.due
+
+    def due():
+        found = plain()
+        world.at += 1
+        world.deploy(per_pr_usd=2)                        # changed after the look, before it is noted
+        return found
+    world.host.due = due
+    assert world.host.tick() is True
+    world.host.due = plain
+    assert world.host.tick() is True
+
+
+def test_pull_requests_that_were_not_listed_are_never_shown_as_none(world):
+    plain = world.gh.answer
+    world.gh.answer = lambda method, path, query, data: (
+        {} if path == f"/repos/{REPO}/pulls" else plain(method, path, query, data))
+    with pytest.raises(qd.DeployError, match="didn't list"):
+        world.host.inspect(7, REPO)
 
 
 def test_resume_everything_is_never_one_press(world):
@@ -930,6 +984,11 @@ def test_shares_that_fill_the_week_exactly_fit_and_a_cent_more_does_not():
             autonomous.settings(env)
         with pytest.raises(ValueError):
             BudgetPolicy(**shares)
+    for value in (True, False):
+        with pytest.raises(ValueError):
+            BudgetPolicy.from_env({"LEDGERSLAB_BUDGET": json.dumps({"weekly_usd": 10, "agents_weekly_usd": 1, "deployments_weekly_usd": value})})
+    with pytest.raises(ValueError, match="total_usd"):
+        BudgetPolicy(total_usd=5, weekly_usd=10, agents_weekly_usd=4, deployments_weekly_usd=4)
     with pytest.raises(autonomous.SettingsError):
         autonomous.settings({"LEDGERSLAB": '{"weekly_usd": 10, "agents_weekly_usd": 1, "deployments_weekly_usd": NaN}'})
 
