@@ -213,6 +213,9 @@ class Invites:
                 as_role = {"admin": "an administrator", "member": "a member"}[waiting["role"]]
                 raise TeamError(f"{waiting['login']} is already invited as {as_role}:"
                                 " remove that invitation first, then invite again")
+            # A removed person's row keeps their account id, whoever is invited by that name next.
+            db.execute("UPDATE invites SET login_key=login_key || '#' || invite_id WHERE login_key=? AND active=0"
+                       " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)", (key,))
             db.execute(
                 "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id,invited_as)"
                 " VALUES (?,?,NULL,?,1,?,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
@@ -224,16 +227,24 @@ class Invites:
                        (now, "invite", login, role, actor[:80], invite_id))
         return {"login": login, "role": role}
 
-    def remove(self, invite_id, actor: str) -> bool:
+    def remove(self, invite_id, actor: str, also=None) -> bool:
         """End exactly one invitation, by its id. A name won't do: after a
-        rename, one person's name can be the one another was invited by."""
+        rename, one person's name can be the one another was invited by.
+
+        ``also(provider, account id)`` ends what else the person had, before
+        the removal is saved: if it fails, they aren't removed either, so
+        removing them again finishes both."""
         if not isinstance(invite_id, str) or not invite_id:
             raise TeamError("say which invitation to remove, by its id")
         now = self.clock()
         with self._write() as db:
-            row = db.execute("SELECT login FROM invites WHERE active=1 AND invite_id=?", (invite_id,)).fetchone()
+            row = db.execute("SELECT login, github_id, google_sub FROM invites WHERE active=1 AND invite_id=?",
+                             (invite_id,)).fetchone()
             if row is None:
                 return False
+            for provider, column in ID_COLUMN.items():
+                if also and row[column] is not None:
+                    also(provider, row[column])
             db.execute("UPDATE invites SET active=0, removed_at=? WHERE invite_id=?", (now, invite_id))
             db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,?,?,NULL,?,?)",
                        (now, "remove", row["login"], actor[:80], invite_id))
@@ -257,12 +268,6 @@ class Invites:
                    " VALUES (?,?,?,'member',1,'sign-up',?,?,?)", (key, login, account_id, now, invite_id, login))
         db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,'sign-up',?,'member',?,?)",
                    (now, login, login[:80], invite_id))
-
-    def account(self, invite_id) -> tuple[str, object] | None:
-        """(provider, account id) of whoever signed in with an invitation."""
-        with self._db() as db:
-            row = db.execute("SELECT github_id, google_sub FROM invites WHERE invite_id=?", (str(invite_id),)).fetchone()
-        return next(((p, row[c]) for p, c in ID_COLUMN.items() if row and row[c] is not None), None)
 
     def admit(self, account_id, login: str, provider: str = "github", signup: bool = False) -> tuple[str, str] | None:
         """(role, invitation id) of an invited person signing in, or None.
@@ -402,9 +407,12 @@ class TeamSessions:
         with self._lock:
             return next((sid for sid, s in self._links.items() if s == state), None) if state else None
 
-    def link(self, sid: str, token: str | None, login: str | None) -> bool:
-        """Keep (or, with None, drop) the GitHub token of a session."""
+    def link(self, sid: str, token: str | None, login: str | None, state: str | None = None) -> bool:
+        """Keep (or, with None, drop) the GitHub token of a session. With
+        ``state``, only if that is still the newest "Connect GitHub" it started."""
         with self._lock:
+            if state is not None and self._links.get(sid) != state:
+                return False
             self._links.pop(sid, None)
             entry = self._tokens.get(sid)
             if entry is None or entry[1] <= self.clock():

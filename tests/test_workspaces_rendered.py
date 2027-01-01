@@ -62,7 +62,8 @@ def test_a_repository_in_another_workspace_is_not_called_connected(site, browser
         page.wait_for_selector("#repositories li")
     assert "Already in another workspace" in page.inner_text("#repositories")
     assert "Another workspace" in page.inner_text("#repositories-note")
-    assert "done" not in (page.get_attribute("#step-repositories", "class") or "")
+    for step in ("#step-choose", "#step-repositories"):
+        assert "done" not in (page.get_attribute(step, "class") or "")
 
 
 def test_an_administrator_turns_a_customers_agents_on(hosted, browser, tmp_path):  # noqa: F811
@@ -94,3 +95,15 @@ def test_a_refused_sign_up_says_what_to_do(site, browser, query, says):  # noqa:
     page = browser.new_page(reduced_motion="reduce")
     page.goto(site.base + "/login?" + query)
     page.wait_for_selector(f"#team-error:has-text('{says}')")
+
+
+def test_the_page_says_whether_agents_are_on_and_what_is_missing(site, browser):  # noqa: F811
+    sam = _sign_up(site)
+    page = _open(site, browser, sam)
+    page.wait_for_selector("#repositories-note:has-text('turned off for your workspace')")
+    spaces = site.team["workspaces"]
+    spaces.set_agents(spaces.of({"via": "github", "id": 101}), True, "aj")
+    site.missions.install_url = None
+    page.reload()
+    page.wait_for_selector("#repositories-note:has-text('until you start an agent below')")
+    assert "available here yet" in page.inner_text("#choose-note") and not page.is_visible("#choose")

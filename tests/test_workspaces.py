@@ -170,6 +170,18 @@ def test_someone_removed_cannot_sign_up_again_until_invited(site):
     assert invites.admit(101, "sam-renamed", signup=True)[0] == "member"
 
 
+def test_a_removed_account_stays_out_when_its_old_name_is_invited_again(site):
+    """R2-F1: the new invitation is for whoever holds the name now."""
+    invites = site.team["invites"]
+    _sign_up(site)
+    invites.remove(invites.people()[0]["id"], "aj")
+    invites.invite("sam-ledgerslab", "member", "aj")
+    assert invites.admit(101, "sam-renamed", signup=True) is None        # removed, now under another name
+    assert invites.admit(777, "sam-ledgerslab", signup=True)             # the name's new holder takes the invitation
+    assert invites.admit(101, "sam-renamed", signup=True) is None
+    assert sorted(p["status"] for p in invites.people()) == ["active", "removed"]
+
+
 def test_a_withdrawn_invitation_is_not_a_way_in_and_a_flood_stops(site, monkeypatch):
     invites = site.team["invites"]
     invites.invite("lee", "admin", "aj")
@@ -373,6 +385,76 @@ def test_removing_a_person_forgets_their_proof_and_tells_whoever_asked(site):
         {"action": "remove", "id": row["id"]}).encode(), {**admin, **POST})[2]) == {"removed": True}
     assert told == [(workspace, "removed")]
     assert not site.team["workspaces"].reach(person, site.registry).repositories
+
+
+def _admin(site):
+    site.team["invites"].invite("alex-dev", "admin", "aj")
+    return {**_sign_up(site, "code-alex"), **POST}
+
+
+def _people(site, admin, **change):
+    return _call(site.base, "/api/team/people", "POST", json.dumps(change).encode(), admin)[0]
+
+
+def test_a_removal_that_is_cut_short_can_be_finished(site, monkeypatch):
+    """R2-F2: never removed with the workspace left as it was."""
+    spaces, invites, sam, admin = site.team["workspaces"], site.team["invites"], _sign_up(site), _admin(site)
+    workspace = _view(site, sam, refresh=True)[1]["workspace"]
+    spaces.set_agents(workspace, True, "aj")
+    person, one = _person(site, sam), next(p["id"] for p in invites.people() if p["login"] == "sam-ledgerslab")
+
+    def cut_short(*who):
+        raise WorkspaceError("no disk")
+    with monkeypatch.context() as broken:
+        broken.setattr(spaces, "forget", cut_short)
+        assert _people(site, admin, action="remove", id=one) == 400
+    assert invites.access(101)[0] == "member" and spaces.may_run(workspace)   # nothing happened, so it can be done again
+    assert _people(site, admin, action="remove", id=one) == 200
+    assert invites.access(101) is None and not spaces.may_run(workspace)
+    assert not spaces.reach(person, site.registry).repositories
+
+
+def test_agents_cannot_come_back_on_while_someone_is_removed(site, monkeypatch):
+    """R2-F6: the switch is held up after its check, and the removal waits for it."""
+    spaces, invites, sam, admin = site.team["workspaces"], site.team["invites"], _sign_up(site), _admin(site)
+    workspace = _view(site, sam)[1]["workspace"]
+    one = next(p["id"] for p in invites.people() if p["login"] == "sam-ledgerslab")
+    checked, go, switch = threading.Event(), threading.Event(), spaces.set_agents
+
+    def slowly(*args, **kw):
+        checked.set()
+        assert go.wait(10)
+        return switch(*args, **kw)
+    monkeypatch.setattr(spaces, "set_agents", slowly)
+    turning_on = threading.Thread(target=_people, args=(site, admin), kwargs={"action": "agents", "id": one, "on": True})
+    removing = threading.Thread(target=_people, args=(site, admin), kwargs={"action": "remove", "id": one})
+    turning_on.start()
+    assert checked.wait(10)
+    removing.start()
+    removing.join(0.3)
+    assert removing.is_alive()
+    go.set()
+    turning_on.join(10), removing.join(10)
+    assert invites.access(101) is None and not spaces.may_run(workspace)
+
+
+def test_a_late_answer_does_not_replace_a_newer_connection(site):
+    """R2-F3."""
+    sessions = site.team["sessions"]
+    sid = _person(site, _sign_up(site, "55~lee@example.com"))["sid"]
+    sessions.expect_link(sid, "first")
+    sessions.expect_link(sid, "second")
+    assert sessions.link(sid, "old-token", "someone-else", "first") is False and sessions.github(sid) is None
+    assert sessions.linking("second") == sid
+    assert sessions.link(sid, "token", "sam-ledgerslab", "second") and sessions.github(sid) == "sam-ledgerslab"
+
+
+def test_a_member_reaches_nothing_else_over_http(site):
+    """R2-F10."""
+    sam = _sign_up(site)
+    for path in ("/api/workspace/other", "/api/workspaces", "/api/jarvis/state", "/api/control", "/api/team/people", "/admin.js"):
+        assert _call(site.base, path, headers=sam)[0] in (303, 403, 404), path
+        assert _call(site.base, path, "POST", b"{}", {**sam, **POST})[0] in (403, 404), path
 
 
 def test_agents_are_off_until_the_operator_switches_them_on(site):
