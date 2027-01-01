@@ -148,6 +148,13 @@ CSS = "/* never\n   hidden on small screens */\n.a { background: url(//x.y/z); c
     ("a.js", JS, "half = (a + b) / 2;", True),
     ("a.js", JS, "rows.map((r) => { return", True),
     ("a.js", "let total = 1; /* never closed", "let total = 1; /*", False),
+    *(("a.js", f"{code} // rows is never null here, checked\n", "rows is never null here, checked", False)
+      for code in ("value++ / size;", "value-- / size;", "const o = {a: 1} / 2;", "row.in / size;", "(a + b) / size;",
+                   "x = /[/]'/;", "if (/[(]/.test(a)) /'/.test(b);", "a /* note */ / size;", "`${a}` / size;",
+                   "x = `${/`/.test(a)}`;", "a = b\n/ size;", "<!-- a", "#!/usr/bin/env node")),
+    ("a.js", "total_value++ / size; // note", "total_value++ / size;", True),
+    ("a.js", "if (ready) /'/.test(name_of_row); // note", ".test(name_of_row);", True),
+    ("a.js", "const re = /abcdef123456/;", "/abcdef123456/", False),                      # its text, not code
     ("a.css", CSS, "hidden on small screens", False),
     ("a.css", CSS, ".a { background: url(//x.y/z);", True),
     ("a.yml", "run: python3 -m pytest -q", "run: python3 -m pytest -q", False)])

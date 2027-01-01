@@ -119,7 +119,7 @@ class GitHubApp:
             headers["Content-Type"] = "application/json"
         status, raw = self.transport(method, API + path, headers, data, 30.0)
         if status >= 400:
-            raise AppAuthError(f"GitHub {method} {path.split('/')[1]} returned HTTP {status}")
+            raise AppAuthError(f"GitHub {method} {path.split('/')[1]} returned HTTP {status}", status)
         return json.loads(raw) if raw else {}
 
     def _jwt(self):
@@ -153,6 +153,9 @@ class GitHubApp:
                 r.get("full_name", "").lower() for r in repos] != [repository.lower()]):
             raise AppAuthError("token not restricted to the target repository")
         return InstallationClient(resp["token"], perms, self.transport)
+
+    def installation(self, installation_id: int) -> dict:
+        return self._call("GET", f"/app/installations/{int(installation_id)}", self._jwt())
 
     def all_installations(self) -> list[dict]:
         out, page = [], 1
