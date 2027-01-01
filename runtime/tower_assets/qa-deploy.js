@@ -126,6 +126,7 @@
           // Asked for by name in the conversation: it arrives already ticked.
           const named = wanted && !draft.repos.has(key(wanted)) ? all.find((x) => key(x.repository) === key(wanted) && !x.own) : null;
           if (named) draft.repos.set(key(named.repository), {...named});
+          wanted = null;                                  // once: unticked, it stays unticked when the list is read again
           for (const r of draft.repos.values()) { const found = all.find((x) => key(x.repository) === key(r.repository)); if (found) { r.manage = found.manage; if (!r.about) look(r); } else draft.repos.delete(key(r.repository)); }
           draw();
         } catch (err) { if (alive()) box.replaceChildren(trouble(err, load)); }
