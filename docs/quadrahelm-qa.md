@@ -65,10 +65,10 @@ One model reading a whole large change is slow, and its reply is often cut off o
 - **One result, by fixed rules.** It passes only if every part and the check across them pass. One blocking finding is enough for `qa:changes`. An acceptance criterion needs one reviewer who confirms it and none who denies it; so does closing an earlier finding.
 - **Independence.** No author or fixer reviews any part. At most three vendors take part, so one stays free to fix; only if a part could not be read otherwise does another join. Every vendor of the team is on the signed record (`qa_vendors`), and none of them may fix the change.
 - **Failures.** Only the failed part goes to another vendor. Until a vendor has answered once it gets one part at a time, so one that is down costs one request. One outage puts it behind the others, a second ends its part in this review.
-- **An incomplete review gives no verdict.** The parts that were read are signed (`part` records) for that exact head and content, and a later pass goes on from them. If no vendor can read a part, a person decides.
+- **An incomplete review gives no verdict.** The parts that were read are signed (`part` records) for that exact head and content, and a later pass goes on from them. Each one's comment lists what its reviewer reported, so a person can act on it even if QA stops there. If no vendor can read a part, a person decides.
 - **Limits.** All parts share the pull request's one limit. What each request in flight could cost is held before it is sent, so together they can't pass it, and an unknown charge still counts at its worst case.
 
-What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. Tested with fake models only; it has not yet reviewed a real pull request.
+What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. The tests use fake models. Its first review of a real large change, on 1 January 2027, was complete.
 
 ## What a run reports while it works
 

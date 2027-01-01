@@ -234,6 +234,48 @@ def test_an_unread_part_means_no_verdict_and_the_rest_is_not_paid_for_twice():
     assert qa._counted(recs(gh)) == pytest.approx(paid) == pytest.approx(qa._measured(recs(gh)))
 
 
+def part_notes(gh):
+    """Each ``part`` comment without its signed record: what a person can read."""
+    return {m.group(1): b.split("<!--")[0] for b in gh.bodies() if (m := re.match(r"\*\*Quadrahelm QA: part (\w+) read", b))}
+
+
+def test_without_a_verdict_each_part_still_shows_a_person_what_it_found():
+    bug = {"severity": "major", "file": "runtime/m0.py", "line": 7, "problem": "drops | the <b>last</b> row @someone",
+           "fix": "keep it"}
+
+    def reply(text):
+        part = part_of(text)
+        return "" if part == "2" else answer("changes", findings=[bug]) if part == "1" else answer()
+    gh, ctx = setup(three(reply=reply))
+    qa.step(ctx, pr())
+    notes = part_notes(gh)
+    assert "| major | `runtime/m0.py`:7 |" in notes["1"] and "keep it" in notes["1"]
+    assert "<b>" not in notes["1"] and "drops \\| the" in notes["1"]     # as inert as in a verdict
+    assert "It reported no problems" in notes["3"] and "| major |" not in notes["3"]
+    assert not recs(gh, "review") and {r["part"] for r in recs(gh, "part")} == set(notes)
+
+
+def test_a_part_comment_with_many_long_findings_stays_under_githubs_limit_and_keeps_its_record():
+    review = qa.Review(verdict="changes", summary="", vendor="openai", model="openai/m1", cost_usd=0.1, criteria=[],
+                       previous=[], asked_for_changes=True,
+                       findings=[{"severity": "major", "file": "a.py", "line": i, "problem": "p" * 2000, "fix": "f" * 2000}
+                                 for i in range(3 * qa.MAX_FINDINGS)])
+    body = qa.fit(qa_team._part_lines("1", review), ["", qa.seal(SECRET, {"kind": "part", "part": "1"})])
+    assert len(body) <= qa.MAX_COMMENT and "left out to fit" in body and "qh-qa-v1" in body
+
+
+def test_a_part_says_which_criterion_it_found_unmet_and_when_it_gave_no_reason():
+    base = dict(verdict="changes", summary="", vendor="openai", model="openai/m1", cost_usd=0.1, findings=[],
+                asked_for_changes=True)
+    unmet = qa.Review(**base, previous=[{"id": "R1-F1", "severity": "major", "status": "unresolved", "note": "still there",
+                                         "problem": "x"}],
+                      criteria=[{"id": "C1", "criterion": "Logs are kept", "status": "not met", "evidence": "deleted in a.py"}])
+    text = "\n".join(qa_team._part_lines("1", unmet))
+    assert "- Logs are kept: not met. deleted in a.py" in text and "- `R1-F1` still open: still there" in text
+    bare = "\n".join(qa_team._part_lines("1", qa.Review(**base, previous=[], criteria=[])))
+    assert "gave no specific reason" in bare
+
+
 def test_a_later_pass_goes_on_from_the_parts_already_read():
     stopped = []
     vendors = three()
