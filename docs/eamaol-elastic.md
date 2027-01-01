@@ -89,11 +89,10 @@ The worker pool above shares one SQLite file, so its workers run on one machine.
 ## What AJ decides and provisions
 
 1. **Where to run beyond 20 at once.** Either stay on GitHub Actions (about 20 concurrent jobs on the current plan) or provision a worker pool, for example Render background workers (a paid plan; AJ's confirmation). Nothing here creates a service.
-2. **Settings** (GitHub environment `ledgerslab-paid-dispatch`):
-   - `LEDGERSLAB_ELASTIC=on`: switches real elastic runs on. Off by default.
-   - `LEDGERSLAB_WORKFORCE_MODELS`: at least four models from different vendors (today's `LEDGERSLAB_PILOT_MODELS` has three). On the AJ LLM Layer, `LEDGERSLAB_AGENTS_LAYER_MODELS` instead ([how](autonomous.md)).
+2. **Settings.** `LEDGERSLAB_ELASTIC` and `LEDGERSLAB_GHA_MAX_JOBS` must be repository variables (Settings, Secrets and variables, Actions, Variables), not environment variables, because GitHub evaluates a job's `if:` and `strategy.max-parallel` before the job enters its environment, so a variable set only on `ledgerslab-paid-dispatch` is empty there.
+   - `LEDGERSLAB_ELASTIC=on`: switches real elastic runs on. Off by default. If it is set in the wrong place, the administrator sees the workflow's jobs skipped.
    - `LEDGERSLAB_GHA_MAX_JOBS`: GitHub's concurrent-job limit for this account (default 20).
-   - For a pool: `LEDGERSLAB_WORKER_POOL` (e.g. `render`) and `LEDGERSLAB_WORKER_POOL_MAX`; the pool's workers need the same secrets the agents use today, entered by AJ.
+   - The other settings here may stay on the `ledgerslab-paid-dispatch` environment: `LEDGERSLAB_WORKFORCE_MODELS` (at least four models from different vendors; today's `LEDGERSLAB_PILOT_MODELS` has three, and on the AJ LLM Layer `LEDGERSLAB_AGENTS_LAYER_MODELS` instead ([how](autonomous.md))), and for a pool `LEDGERSLAB_WORKER_POOL` (e.g. `render`) and `LEDGERSLAB_WORKER_POOL_MAX`; the pool's workers need the same secrets the agents use today, entered by AJ.
 3. **The first demo** (only after the workflow wiring in #251 is merged and switched on, and with AJ's approval): one issue listing about 25 independent items (for example 25 small docs or test files), run with 20–25 agents at once on GitHub Actions.
    - Roles: 25 sub-tasks × 4 roles = 100 agent runs, plus the combined PR's review pipeline.
    - Estimated cost: about $0.20–$0.40 per role run from live references (a small docs task's full cycle cost about $0.30) gives roughly **$20–$40 for the sub-tasks plus about $4 for the combined PR**. Set the issue's `Budget: $40` line; the task stops there whatever happens, and the weekly cap ($300) still applies.
