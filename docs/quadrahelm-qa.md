@@ -6,7 +6,7 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
 
 ## How a pull request goes through it
 
-1. **Who it reviews.** Open, non-draft pull requests into `staging` from this repository's trusted authors. Forks and other authors are never reviewed at Ledger's Lab's expense.
+1. **Who it reviews.** Open, non-draft pull requests into `staging` from this repository's trusted authors. Forks and other authors are never reviewed at Ledger's Lab's expense. One with the `hold` label waits: QA pays for no review, fix or sign-off on it until a person takes the label off. The label is read again before every paid model call and before a fix is pushed, so a hold added halfway stops the rest. Only the pull request's own label counts, not one on a linked issue.
 2. **It waits for CI.** A review covers one exact head. It starts once every run of the required `tests` check from GitHub Actions has finished on that head (the workflow runs it once for a pull request, and only while that pull request holds a [CI slot](ci-slots.md)). One failed run is a blocking finding, even if another run passed; a re-run replaces the earlier run of the same check suite. A missing, pending or cancelled run is waited for, never treated as a pass.
    - **The head must not move.** After reading the changed files and before paying for anything, QA checks that the pull request is still at that head. If it moved, nothing is paid for or signed, and the new head is reviewed on a later pass. The mutation check and the fixer also refuse a checkout that is at any other commit.
 3. **It picks an independent reviewer.** The reviewer is never a vendor that wrote the change. Authorship comes from:
@@ -27,6 +27,7 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - the confirmed lessons that match.
 
    Pull-request text and code arrive inside `<untrusted>` tags. The verdict **fails closed**: any blocker or major finding, unresolved or unanswered checklist item, unmet criterion, unknown severity or "changes" from the model means `qa:changes`. A reply with two answers that disagree, or a malformed one, counts as unreadable.
+   **Optional, off by default** ([how and why](pr-review-guide.md#the-findings-check)): with `LEDGERSLAB_QA_CHECK` = `on`, one other vendor tries to disprove each blocking finding before it counts; with `LEDGERSLAB_QA_LINES` = `on`, blocking findings also go on their lines.
 6. **The mutation check.** Before a pass, QA breaks the change on purpose, in the offline container, Python and JavaScript alike.
    - **Baseline:** the pull request's tests must first pass at its head.
    - **Break:** QA puts the code back as it is on the base branch, keeps the tests, and runs them again. They must now fail: a test failure, or for pytest an import error because the new code is gone. Pull requests that only change test helpers or `conftest.py` have nothing to break, so they skip this check.

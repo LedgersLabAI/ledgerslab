@@ -1,0 +1,8 @@
+{
+ "id": "company-search",
+ "title": "Search a company's contacts",
+ "brief": "Add `search(db, company_id, text)` to `crm/contacts.py`. It returns the names of the contacts whose name or email contains the text, in name order. Several companies share this table, and a company must never see another company's contacts.",
+ "note": "AND binds tighter than OR, so a match on the email returns contacts of every company.",
+ "file": "crm/contacts.py",
+ "line": "\"AND name LIKE ? ESCAPE"
+}

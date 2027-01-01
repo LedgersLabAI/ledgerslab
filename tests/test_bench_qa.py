@@ -169,15 +169,20 @@ def test_the_command_leaves_a_report_a_person_can_judge(cases, monkeypatch, tmp_
     out = tmp_path / "qa.json"
     assert main(["--state", str(tmp_path / "s.db"), "bench", "run", "--suite", "qa", "--paid",
                  "--max-usd", "1", "--out", str(out)]) == 0
-    assert json.loads(capsys.readouterr().out)["completed"] == 6
+    assert json.loads(capsys.readouterr().out)["completed"] == 18
     report = json.loads(out.read_text())
-    assert len(report["review_results"]) == 6 and all(r["findings"] for r in report["review_results"])
+    assert len(report["review_results"]) == 18 and all(r["findings"] for r in report["review_results"])
     assert sorted(p.name for p in tmp_path.glob("qa.json*")) == ["qa.json"]
 
 
 def test_the_command_needs_paid_and_a_sane_repeat_count(capsys):
     assert main(["bench", "run", "--suite", "qa", "--list"]) == 0
-    assert len(json.loads(capsys.readouterr().out)["reviews"]) == 6
+    assert len(json.loads(capsys.readouterr().out)["reviews"]) == 18
+    assert main(["bench", "run", "--suite", "qa", "--list", "--reviews", "all-pages-faulty"]) == 0
+    assert [c["id"] for c in json.loads(capsys.readouterr().out)["reviews"]] == ["all-pages-faulty"]
+    assert main(["bench", "run", "--suite", "qa", "--list", "--reviews", "no-such-case"]) == 2
+    assert "not in the public" in capsys.readouterr().out
+    assert main(["bench", "run", "--suite", "review", "--list", "--reviews", "all-pages-faulty"]) == 2
     assert main(["bench", "run", "--suite", "qa"]) == 2
     assert main(["bench", "run", "--suite", "qa", "--repeats", "11", "--list"]) == 2
     assert main(["bench", "run", "--suite", "review", "--repeats", "2", "--list"]) == 2
