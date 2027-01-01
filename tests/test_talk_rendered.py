@@ -541,24 +541,84 @@ def test_signing_out_where_there_is_no_session_goes_to_the_sign_in_page(page):
     page.wait_for_url("**/login", timeout=15000)
 
 
-def test_it_does_not_sign_out_while_you_are_still_talking(page):
-    """You say "sign out", then start again before the limit: nothing happens until those words are known."""
+LEAVING = [("sign out", "Signing you out", "**/logout"), ("open the control centre", "Opening the Control Centre", "**/admin"), ("show me the classic tables", "Opening the classic tables", "**/tower")]
+
+
+def leaves_after(page, words, where, gate):
+    """Says `words`; the voice never finishes, so only the limit (cut to 900 ms) ends the wait. Later clips stay unread."""
     out, clips = [], []
-    page.route("**/logout", lambda r: out.append(1) or r.fulfill(json={"ok": True}))
-    page.route("**/api/jarvis/voice/speak", lambda r: None)                # the voice never finishes, so only the limit ends the wait
-    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if clips or page.said else (setattr(page, "said", True), r.fulfill(json={"text": "sign out"})))
     page.said = False
-    page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
-      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
-      if (n === 5 || n === 30) { this.speech = true; return 'start'; } if (n === 15 || n === 65) { this.speech = false; return 'end'; } return ''; }; }""")
+    page.route(where, lambda r: out.append(1) or r.fulfill(json={"ok": True}))
+    page.route("**/api/jarvis/voice/speak", lambda r: None)
+    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if page.said else (setattr(page, "said", True), r.fulfill(json={"text": words})))
+    page.evaluate("""(gate) => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
+      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1; if (gate.loud && n >= gate.loud && n < gate.start) this.loud = 50;
+      if (n === 5 || n === gate.start) { this.speech = true; return 'start'; } if (n === 15 || n === gate.end) { this.speech = false; this.loud = 0; return 'end'; } return ''; }; }""", gate)
     page.click("#mic")
-    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Signing you out')")
+    return out, clips
+
+
+@pytest.mark.parametrize("words, answer, where", LEAVING)
+def test_it_does_not_leave_while_you_are_still_talking(page, words, answer, where):
+    """You say "sign out", then start again before the limit: nothing happens until those words are known."""
+    out, clips = leaves_after(page, words, where, {"start": 30, "end": 65})
+    page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
     page.wait_for_timeout(3500)                                            # past the limit: first talking, then being read
     assert out == [] and len(clips) == 1
     clips[0].fulfill(json={"text": "open settings"})
     page.wait_for_function("() => location.hash.includes('settings')")
     page.wait_for_timeout(300)
-    assert out == [] and "/login" not in page.url
+    assert out == [] and page.evaluate("() => location.pathname") not in ("/login", "/admin", "/tower")
+
+
+@pytest.mark.parametrize("words, answer, where", LEAVING)
+def test_it_does_not_leave_just_as_you_start_to_talk(page, words, answer, where):
+    """The first moments of a word are only a louder level, not yet speech: the limit passes during them."""
+    out, clips = leaves_after(page, words, where, {"loud": 18, "start": 70, "end": 80})
+    page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
+    page.wait_for_timeout(1800)                                            # past the limit, and not yet speech
+    assert out == [] and clips == []
+    page.wait_for_timeout(2200)
+    assert out == [] and len(clips) == 1
+    clips[0].fulfill(json={"text": "open settings"})
+    page.wait_for_function("() => location.hash.includes('settings')")
+    assert out == []
+
+
+@pytest.mark.parametrize("answer", ["Yes", "No", "No, don't sign out"])
+def test_sign_out_heard_as_it_says_the_same_words_is_asked_about(page, answer):
+    """It may be you or its own voice, so it neither signs out nor drops what you said."""
+    out, heard = [], ["what now", "sign out", "yes", answer]
+    answers(page, {"what now": {"reply": "You don't need to sign out.", "ui": []}})
+    page.route("**/logout", lambda r: out.append(1) or r.continue_())
+    page.route("**/api/jarvis/voice/transcribe", lambda r: r.fulfill(json={"text": heard.pop(0)}))
+    page.route("**/api/jarvis/voice/speak", lambda r: r.fulfill(status=503, json={"error": "no voice here"}))
+    page.evaluate("""() => { window.say = 0; let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () {
+      if (!n && !window.say) return ''; n += 1; if (n === 1) { window.say = 0; this.speech = true; return 'start'; }
+      if (n === 4) { n = 0; this.speech = false; this.length = 1e6; return 'end'; } return ''; }; }""")       # a long clip: always just after the answer
+    said = "(t) => document.getElementById('it').textContent.startsWith(t)"
+    page.click("#mic")
+    for reply in ("You don't need to sign out", "Shall I sign you out?"):
+        page.evaluate("() => { window.say = 1; }")
+        page.wait_for_function(said, arg=reply)
+        page.wait_for_timeout(300)
+        assert out == []
+    page.evaluate("() => { window.say = 1; }")                               # a yes before the question has been heard whole: asked again
+    for _ in range(100):
+        if len(heard) == 1:
+            break
+        page.wait_for_timeout(50)
+    page.wait_for_timeout(300)
+    page.wait_for_function("() => !document.body.classList.contains('qh-speaking')")
+    assert out == []
+    page.evaluate("() => { window.say = 1; }")
+    if answer == "Yes":
+        page.wait_for_url("**/login", timeout=15000)
+        assert out == [1]
+    else:
+        page.wait_for_function(said, arg="OK. You're still signed in")
+        page.wait_for_timeout(300)
+        assert out == [] and "/login" not in page.url
 
 
 def test_the_wake_word_waits_until_the_microphone_is_free(page):

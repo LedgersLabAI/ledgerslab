@@ -324,8 +324,8 @@
   async function afterwards(spoken, act) {
     const turn = askTurn;
     await Promise.race([spoken, new Promise((r) => setTimeout(r, 8000))]);
-    // You are talking, or what you said is still being read: it may be "no, wait".
-    while (turn === askTurn && (holding || (live && (live.gate.speech || live.reading)))) await new Promise((r) => setTimeout(r, 50));
+    // You are starting to talk, talking, or what you said is still being read: it may be "no, wait".
+    while (turn === askTurn && (holding || (live && (live.gate.loud || live.gate.speech || live.reading)))) await new Promise((r) => setTimeout(r, 50));
     if (turn === askTurn) act();
   }
   // ------------------------------------------------------------------ chrome
@@ -3302,6 +3302,12 @@
     const asked = messages[messages.length - 2], next = asked && asked.next;
     if (next && !pending && Talk.reply(bare) === "yes") { go(next); return say("jarvis", "Here it is."); }
     if (next && !pending && Talk.reply(bare) === "no") return say("jarvis", "OK. I'm here when you need me.");
+    // "Shall I sign you out?": only a plain yes does it.
+    if (asked && asked.leave && !pending) {
+      const answer = Talk.reply(bare) || (/^no\b.*\b(?:sign|log|stay)/i.test(bare) ? "no" : "");
+      if (answer === "yes") { askTurn++; return doAtOnce(atOnce("sign out"), bare, opts); }
+      if (answer === "no") { askTurn++; const stay = "OK. You're still signed in."; say("jarvis", stay); return speak(stay, voiceTurn); }
+    }
     if (pending && Talk.agrees(bare)) return confirmPending();
     if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
@@ -3626,6 +3632,12 @@
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
     stopSpeaking();
+    const last = messages[messages.length - 1], leaving = !pending && last && last.leave;
+    if ((clip.over || clip.late) && Talk.unsure(text, lastSpoken) || leaving && mid && Talk.reply(text) === "yes") {
+      askTurn++; if (pending) { pending = null; if (current && current.update) current.update(); }
+      const question = "Shall I sign you out?";
+      say("you", text); say("jarvis", question, {leave: true}); remember("it", question); speak(question, true); return;
+    }
     // A yes counts only once the whole question has been heard.
     if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
     ask(text, {voice: true});

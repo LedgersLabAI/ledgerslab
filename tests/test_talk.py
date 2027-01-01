@@ -278,8 +278,9 @@ def test_signing_out_is_an_order_however_it_is_put():
     assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
     # Said over an answer that has just used the same words, it is still you.
     assert node('console.log(JSON.stringify(T.echo("Can you sign out for me?", "I can sign you out for now. Can you tell me if you want to sign out?")))') is False
-    # Its own voice saying exactly that is not.
-    assert node('console.log(JSON.stringify(T.echo("sign out", "Say sign out, and I will do it.")))') is True
+    # Just as it said those very words, nobody can tell whose they were: never dropped, and never done without asking.
+    heard = [["sign out", "You don't need to sign out."], ["Can you sign out for me?", "Your week is quiet."], ["Shall I sign you out?", "Shall I sign you out?"], ["how do I sign out?", "You asked how do I sign out."]]
+    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => [T.echo(a, b), T.unsure(a, b)])))") == [[False, True], [False, False], [True, False], [True, False]]
 
 
 def test_every_switch_in_settings_has_its_words():
