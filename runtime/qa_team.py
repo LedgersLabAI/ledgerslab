@@ -240,12 +240,32 @@ def _save(ctx, n: int, head: str, parts: list, answers: dict, spends: dict) -> N
             for name in ("problem", "fix", "note"):
                 if name in item:
                     item[name] = item[name][:qa.ITEM_TEXT]
-        ctx.say(n, qa.note_comment(
-            f"part {key} read", f"`{qa.safe(r.vendor)}` finished this part, but not every part could be read, so "
-            "there is no verdict. A later pass on this head goes on from here.", ctx.secret,
-            spends[key].note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "part",
-                              "digest": p["digest"], "qa_vendor": r.vendor, "qa_model": r.model,
-                              "cost_usd": r.cost_usd, "result": result, "at": ctx.clock()})))
+        record = spends[key].note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "part",
+                                   "digest": p["digest"], "qa_vendor": r.vendor, "qa_model": r.model,
+                                   "cost_usd": r.cost_usd, "result": result, "at": ctx.clock()})
+        ctx.say(n, qa.fit(_part_lines(key, r), ["", qa.seal(ctx.secret, record)]))
+
+
+def _part_lines(key: str, r: qa.Review) -> list:
+    """What one part's reviewer said, for a person: without a verdict nothing else shows it."""
+    safe = qa.safe
+    lines = [f"**Quadrahelm QA: part {key} read.** `{safe(r.vendor)}` finished this part, but not every part could be "
+             "read, so there is no verdict. A later pass on this head goes on from here."]
+    if r.findings:
+        lines += ["", "What this reviewer reported, not yet joined with the other parts:", "",
+                  "| Severity | Where | Problem | Fix |", "|---|---|---|---|"]
+        lines += [f"| {f['severity']} | " + (f"`{safe(f['file'])}`" + (f":{f['line']}" if f.get("line") else "")
+                                             if f["file"] else "—")
+                  + f" | {safe(f['problem'])} | {safe(f['fix'])} |" for f in r.findings]
+    still = [f"- {safe(c['criterion'])}: {c['status']}. {safe(c['evidence'])}" for c in r.criteria if c["status"] == "not met"]
+    still += [f"- `{i['id']}` still open: {safe(i['note'])}" for i in r.previous
+              if i["status"] != "resolved" and i.get("note")]
+    if still:
+        lines += ["", "Not met or still open, as this reviewer sees it:", "", *still]
+    if not r.findings and not still:
+        lines += ["", "It asked for changes but gave no specific reason." if r.asked_for_changes
+                  else "It reported no problems in this part."]
+    return lines
 
 
 def _reasoned(r: qa.Review) -> bool:
