@@ -68,6 +68,7 @@ class Exposure:
     category: str
     direct: bool | None = None
     usd: Decimal | None = None
+    direction: str | None = None  # whether money was sent or received, in the provider's words
 
     @property
     def sanctions(self) -> bool:
