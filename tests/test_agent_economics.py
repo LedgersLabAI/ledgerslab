@@ -117,6 +117,34 @@ def test_two_cut_off_replies_in_a_row_stop_the_run():
     assert model.calls == policy.MAX_CUT_OFF_IN_A_ROW == 2
 
 
+def test_two_unclosed_replies_stop_the_run_when_the_provider_marks_neither():
+    """The LLM Layer never says a reply was cut off; the unclosed JSON is the only sign."""
+    model = Raw(['{"action": "write", "content": "' + "x" * 9000])
+    out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    assert out.failure == UNREADABLE_FAILURE and model.calls == policy.MAX_CUT_OFF_IN_A_ROW
+
+
+def test_a_whole_action_in_a_reply_marked_cut_off_is_carried_out():
+    look = json.dumps({"action": "list", "path": "."})
+    model = CutOff([look + " and then"] * 4 + [json.dumps({"action": "finish", "summary": "x"})])
+    out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    assert out.failure != UNREADABLE_FAILURE and model.calls > policy.MAX_CUT_OFF_IN_A_ROW
+
+
+def test_a_build_stopped_for_unreadable_replies_says_so_in_its_signed_reason():
+    """So the build goes to another vendor after one attempt, as it does for empty replies."""
+    from runtime.caliber import SAFE_FAILURES
+    from runtime.live_pilot import failure_summary
+    assert set(policy.BROKEN_MODEL) <= SAFE_FAILURES
+    for failure in policy.BROKEN_MODEL:
+        reason = failure_summary([{"vendor": "xai", "stage": "ready", "status": "failed", "failure": failure,
+                                   "invalid_reasons": {"unclosed": 2}}], "xai")
+        assert reason == failure + "; 2 unreadable replies" and policy.broken_model(reason)
+    event = {"vendor": "xai", "stage": "review:1", "status": "failed", "failure": UNREADABLE_FAILURE,
+             "invalid_reasons": {"unclosed": 2}}      # a reviewer keeps its other attempts
+    assert not policy.broken_model(failure_summary([event], "xai", "review:1"))
+
+
 def test_a_cut_off_reply_is_shown_again_only_by_its_start():
     model = CutOff(['{"action": "write", "content": "' + "x" * 9000, json.dumps({"action": "finish", "summary": "x"})])
     Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
