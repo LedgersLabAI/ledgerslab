@@ -245,3 +245,20 @@ def test_only_a_plain_yes_or_no_answers_the_briefings_question():
     for answer, lines in said.items():
         got = node(f"console.log(JSON.stringify({json.dumps(lines)}.map(T.reply)))")
         assert dict(zip(lines, got)) == dict.fromkeys(lines, answer)
+
+
+def test_closing_what_is_open_needs_no_model():
+    """AJ said "Okay, close the screen" over an open task on 1 January; the model failed and nothing closed."""
+    screens = {"needs-you": "Needs you", "tasks": "Tasks", "prs": "Pull requests", "agents": "Agents", "ledger": "Spend", "settings": "Settings", "guide": "Guide", "log": "What I did", "controls": "Controls", "more": "All screens"}
+
+    def closes(*said):
+        out = node(f"console.log(JSON.stringify({json.dumps(said)}.map((t) => T.place(t, {json.dumps(screens)}))))")
+        return {t: bool(p) and p["do"] == "home" for t, p in zip(said, out)}
+    yes = closes("Okay, close the screen", "Okay, close the screen.", "close this screen please", "Quadrahelm, can you close that window for me, please?", "close the panel now",
+                 "close the task screen", "close the task 354 panel", "close the tasks page", "close the pull request tab", "hide the screen", "shut the screen", "dismiss that popup",
+                 "exit this page", "get out of this screen", "close out of the window", "close all the screens", "close everything", "close settings", "close the ledger", "close it", "close")
+    assert all(yes.values()), yes
+    no = closes("close the task", "close task 354", "close 34", "close the pull request", "close the issue", "close the agents", "close the project", "close the tasks", "close the login page",
+                "shut everything down", "shut it all down", "shut down everything", "close everything down", "close down the agents", "shut down the screen", "leave everything", "get rid of everything",
+                "leave settings", "close the screen and pause 34", "why did you close the screen", "don't close the screen", "close the controls")
+    assert not any(no.values()), no
