@@ -145,6 +145,17 @@ def test_someone_nobody_invited_signs_up_as_a_member_only(site, code):
     assert len(site.team["invites"].people()) == 1
 
 
+def test_an_invited_member_is_an_ordinary_customer_while_sign_up_is_closed(site):
+    site.team["signup"] = False
+    site.team["invites"].invite("sam-ledgerslab", "member", "aj")
+    who = _sign_up(site)                                                 # signed in while sign-up is closed
+    workspace = _view(site, who)[1]["workspace"]
+    assert workspace.startswith("ws_") and not site.team["workspaces"].may_run(workspace)
+    site.team["signup"] = True                                           # opening it changes nothing for them
+    assert _view(site, _sign_up(site))[1]["workspace"] == workspace
+    assert _call(site.base, "/api/jarvis/state", headers=who)[0] == 403
+
+
 def test_someone_removed_cannot_sign_up_again_until_invited(site):
     invites = site.team["invites"]
     who = _sign_up(site)
