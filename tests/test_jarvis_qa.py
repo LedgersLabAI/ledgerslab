@@ -44,6 +44,8 @@ def confirm(j, res):
     ("run the QA agent on acme/app, every pull request, at most $2 each", "start", "acme/app"),
     ("run QA on pull request 12 of acme/app", "start", "acme/app"),
     ("run QA on every pull request of acme/app", "start", "acme/app"),
+    ("run QA on acme/add-on, please", "start", "acme/add-on"),
+    ("run QA on acme/app not on every one", "start", "acme/app"),
     ("start QA", "start", ""),
     ("pause QA on Caliber", "paused", "Caliber"),
     ("resume the QA agent on acme/app.", "on", "acme/app"),
@@ -56,7 +58,8 @@ def test_what_is_asked_for(text, do, name):
 @pytest.mark.parametrize("text", [
     "don't connect to Caliber", "why can't you connect to the Caliber repository?", "did you connect the repository?",
     "is the repository connected?", "what did QA find on 422?", "pause #12", "show the repositories", "what needs me?",
-    "who connected the GitHub repository?",
+    "who connected the GitHub repository?", "I'd rather not run QA on acme/app", "no need to run QA on acme/app",
+    "should I run QA on acme/app", "what happens if I run QA on acme/app", "add the app to my favourites", "link the app in the notes",
 ])
 def test_what_is_not_an_order_is_left_alone(text):
     assert jq.understood(text, {}) is None
@@ -68,6 +71,9 @@ def test_a_name_finds_its_repository_and_never_guesses_between_two():
     assert names("TB assistant") == ["acme/TB-Travel-Assistant"] and names("caliber app") == ["acme/caliber-app"]
     assert names("Calibre") == ["acme/caliber-app", "acme/caliber-app-old"]
     assert names("site") == ["acme/site", "other/site"] and names("other/site") == ["other/site"]
+    repos = [{"repository": r} for r in ("acme/caliber", "other/calibre-docs")]
+    assert names("Calibre") == ["acme/caliber", "other/calibre-docs"]        # one has the word, the other sounds like it
+    assert names("caliber") == ["acme/caliber"] and names("calibre docs") == ["other/calibre-docs"]
     assert names("payroll") == [] and names("") == []
 
 
@@ -102,6 +108,9 @@ def test_asking_connects_proposes_one_pull_request_and_deploys_only_on_yes(jarvi
 def test_somebody_who_is_not_signed_in_gets_nothing(jarvis, world):  # noqa: F811
     res = respond(jarvis, "run QA on acme/app", {}, can_write=False)
     assert "signed in as the administrator" in res["reply"] and not res["proposal"] and "acme" not in res["reply"]
+    for text in ("pause QA on acme/app", "run QA on payroll", "connect to the app repository"):
+        res = respond(jarvis, text, {}, can_write=False)
+        assert "signed in as the administrator" in res["reply"] and "acme" not in res["reply"] and not res["ui"]
 
 
 def test_the_question_which_one_takes_a_name_as_its_answer(jarvis):
@@ -110,6 +119,8 @@ def test_the_question_which_one_takes_a_name_as_its_answer(jarvis):
     recent = [{"who": "you", "text": "connect"}, {"who": "it", "text": first["reply"]}]
     assert ask(jarvis, "the app one", recent=recent)["proposal"]["kind"] == "qa_deploy"
     assert ask(jarvis, "the app one")["proposal"] is None              # the same words alone are no order
+    recent.append({"who": "it", "text": "Nothing needs you."})
+    assert ask(jarvis, "the app one", recent=recent)["proposal"] is None     # nor after another answer
 
 
 def test_what_only_a_person_can_do_opens_the_page_there(jarvis, world):  # noqa: F811
@@ -162,3 +173,28 @@ def test_the_model_proposes_the_same_order_and_never_sees_the_repositories(jarvi
     res = ask(jarvis, "I'd love a second pair of eyes over that app of mine")
     assert res["proposal"]["kind"] == "qa_deploy" and len(Model.sent) == 1 and REPO not in Model.sent[0]
     assert ask(jarvis, "run QA on app")["proposal"] and len(Model.sent) == 1          # plain words cost nothing
+
+
+def test_an_order_says_what_was_asked_for_or_asks_again(jarvis, world, monkeypatch):  # noqa: F811
+    for text in ("run QA on acme/app but not on pull request 3", "run QA on acme/app, skip pull request 3",
+                 "run QA on every pull request of acme/app except #3"):
+        res = ask(jarvis, text)
+        assert "can't leave out" in res["reply"] and not res["proposal"]
+    spends = lambda text: ask(jarvis, text)["reply"]  # noqa: E731
+    assert "at most $3." in spends("run QA on acme/app, it cost $7 last time")
+    for text in ("at most $2", "with a limit of $2", "up to 2 dollars", "$2 max", "for $2 each"):
+        assert "at most $2." in spends("run QA on acme/app " + text)
+    for text, why in (("at most $2.005", "whole cents"), ("at most $1,000", "at most $10")):
+        res = ask(jarvis, "run QA on acme/app " + text)
+        assert why in res["reply"] and not res["proposal"]
+    assert not ask(jarvis, "new task run QA on acme/app")["reply"].startswith("acme/app is connected")
+
+    assert confirm(jarvis, ask(jarvis, "run QA on acme/app, at most $1"))["ok"]
+    world.at += 1
+    res = ask(jarvis, "run QA on acme/app at most $5")
+    assert "its limit is still $1" in res["reply"] and "press Change" in res["reply"] and not res["proposal"]
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
+    res = ask(jarvis, "resume QA on acme/app")
+    assert "kill switch is on" in res["reply"] and not res["proposal"]
