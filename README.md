@@ -25,6 +25,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Self-improvement (RSI), phase 0](docs/rsi.md): the versioned [agent definition](agents/README.md), the evaluator and its rules, from the [RSI Bible](docs/quadrahelm-rsi-bible.md)
 - [Quadrahelm command centre](docs/jarvis.md)
 - [Quadrahelm QA](docs/quadrahelm-qa.md): independent review, fix and re-review of every pull request
+- [Deploy QA to your repositories](docs/qa-deploy.md): connect GitHub in Quadrahelm, choose repositories, set limits and start QA
 - [How the best reviewers work](docs/pr-review-guide.md): what QA takes from Claude, Bugbot and Codex, and what to build next
 - [CI slots](docs/ci-slots.md): at most two pull requests tested at a time
 - [Specialist agents for gambling operators](docs/specialists.md): casinos, sportsbooks and prediction markets
