@@ -107,7 +107,7 @@ def test_the_model_choice_is_kept_when_the_buttons_have_not_loaded(dashboard, sa
 
     def answer(route):
         sent.append(route.request.post_data_json)
-        route.fulfill(status=200, content_type="application/json", body='{"reply": "ok", "ui": []}')
+        route.fulfill(status=200, content_type="application/json", body='{"reply": "ok", "ui": [], "open": true}' if len(sent) == 1 else '{"reply": "two", "ui": []}')
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
         context = browser.new_context(viewport={"width": 1440, "height": 950})
@@ -119,8 +119,13 @@ def test_the_model_choice_is_kept_when_the_buttons_have_not_loaded(dashboard, sa
         page.route("**/api/jarvis/command", answer)
         page.goto(base + "/")
         page.click("#kbd")                                                 # typing is one press away: talking comes first
-        page.fill("#ask-text", "how are things")
-        page.press("#ask-text", "Enter")
-        page.wait_for_timeout(500)
+        for question in ("how are things", "and the second matter", "and the third matter"):
+            page.fill("#ask-text", question)
+            page.press("#ask-text", "Enter")
+            page.wait_for_timeout(500)
         browser.close()
-    assert [body.get("models") for body in sent] == [saved]      # not stated: the server takes it as Private
+    assert [body.get("models") for body in sent] == [saved] * 3      # not stated: the server takes it as Private
+    # What may be shown to any AI company later: your words unless you were on Private, and an answer only when
+    # the server said so.
+    said = [(turn["who"], turn["open"]) for turn in sent[2]["context"]["recent"]]
+    assert said == [("you", saved == "open"), ("it", True), ("you", saved == "open"), ("it", False)]

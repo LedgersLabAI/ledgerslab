@@ -135,14 +135,15 @@ class PublicReader:
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers or {}), exc.read()
 
-    def get(self, path):
+    def get(self, path, auth=None):
+        """``auth``: the headers that authorise this one read, instead of the reader's own."""
         with self._lock:
             cached = self._cache.get(path)
             if (self.remaining is not None and self.remaining <= self.reserve
                     and (self.reset_at or 0) > self.clock() and cached is None):
                 raise LookupError("anonymous GitHub rate limit reserve reached")
             headers = {"Accept": "application/vnd.github+json", "User-Agent": "ledgerslab-jarvis",
-                       "X-GitHub-Api-Version": "2022-11-28", **self._headers()}
+                       "X-GitHub-Api-Version": "2022-11-28", **(self._headers() if auth is None else auth)}
             if cached:
                 headers["If-None-Match"] = cached[0]
             url = self._moved.get(path, API + path)

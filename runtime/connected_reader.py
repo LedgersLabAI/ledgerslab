@@ -34,9 +34,6 @@ class _Connection(PublicReader):
     def __repr__(self):
         return f"_Connection({self.repository})"
 
-    def _headers(self) -> dict:
-        return {"Authorization": f"token {self._minted[2]}"}
-
     def where(self) -> tuple[int, str]:
         """The one active installation that connected it, and the name it is connected under."""
         from .tenancy import TenantError
@@ -69,13 +66,16 @@ class _Connection(PublicReader):
                     if held and held[:2] != (iid, name):
                         self._cache.clear()
                         self._moved.clear()
-                    self._minted, self._refused = (iid, name, client._token, now), None
+                    held = self._minted = (iid, name, client._token, now)
+                    self._refused = None
         try:
-            return super().get(f"/repos/{name}" + path[len("/repos/" + self.repository):])
+            return super().get(f"/repos/{name}" + path[len("/repos/" + self.repository):],
+                               {"Authorization": f"token {held[2]}"})
         except LookupError as exc:
             if "HTTP 401" in str(exc):     # GitHub ended the token early: the next read asks for another
                 with self._minting:
-                    self._minted = None
+                    if self._minted is held:
+                        self._minted = None
             raise
 
 

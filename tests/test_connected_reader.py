@@ -6,10 +6,12 @@ import json
 import pytest
 
 from runtime.connected_reader import RETRY_S, TOKEN_S, ConnectedReader
-from runtime.jarvis_brain import WITHHELD, _compact_state, _headlines, for_model, without_titles
+from runtime.jarvis import PublicReader
+from runtime.jarvis_brain import WITHHELD, _compact_state, _headlines, for_model, replayable
 from runtime.providers import choosing_models
 from runtime.tenancy import CredentialBroker
 from tests.test_jarvis import FakeApp, make_missions
+from tests.test_jarvis_brain import brainy
 
 CLIENT, TITLE = "acme/app", "Fix the Hopper invoice rounding"
 
@@ -145,15 +147,98 @@ def test_client_text_is_withheld_unless_private(choice):
     before = copy.deepcopy(full)
     with choosing_models(choice):
         seen = for_model(full)
-        said = without_titles(f"#5: {TITLE}.", full)
         text = json.dumps([seen, _compact_state(seen), _headlines(seen)], default=str)
     assert TITLE not in text and "Explain tasks" in text and "own signal" in text
     assert seen["tasks"][0]["number"] == 5 and seen["tasks"][0]["status"] == "blocked"
-    assert said == f"#5: {WITHHELD}."
+    assert seen["tasks"][0]["title"] == WITHHELD
     assert full == before                                            # the screen still shows it
 
 
 def test_private_keeps_the_titles():
     full = state()
     with choosing_models("private"):
-        assert for_model(full) is full and without_titles(TITLE, full) == TITLE
+        assert for_model(full) is full
+
+
+def test_a_401_on_one_read_does_not_break_another(tmp_path):
+    """The second read has its token; the first one's 401 then drops it before the second is sent."""
+    r, _, _, _, seen, _, status = setup(tmp_path)
+    connection = r._connections[CLIENT]
+    r.get("/repos/acme/app/issues")
+    plain, inner = connection._opener, []
+
+    def opener(url, headers):
+        if url.endswith("/pulls") and not inner:
+            inner.append(1)
+            status[0] = 401
+            with pytest.raises(LookupError):
+                r.get("/repos/acme/app/issues")           # drops the shared token
+            status[0] = 200
+            assert r.get("/repos/acme/app/issues") == "client"     # and asks for a new one
+            status[0] = 401                                # the old token's own late 401
+        return plain(url, headers)
+    connection._opener = opener
+    with pytest.raises(LookupError, match="401"):
+        r.get("/repos/acme/app/pulls")
+    status[0] = 200
+    r.get("/repos/acme/app/pulls")
+    assert [s[1] for s in seen] == ["token app-1", "token app-1", "token app-2", "token app-1", "token app-2"]
+
+
+def test_a_read_keeps_the_token_it_was_given(tmp_path, monkeypatch):
+    """The shared token is dropped after a read took it, and before that read builds its request."""
+    r, _, _, _, seen, _, _ = setup(tmp_path)
+    real = PublicReader.get
+
+    def get(self, path, auth=None):
+        self._minted = None
+        return real(self, path, auth)
+    monkeypatch.setattr(PublicReader, "get", get)
+    assert r.get("/repos/acme/app/issues") == "client" and seen[0][1] == "token app-1"
+
+
+def asked(tmp_path, choice, question="how is everything?", context=None, tasks=None, attachment=None):
+    """What the provider is really sent, through respond(): the system text and every prompt."""
+    from runtime.jarvis_commands import respond
+    tmp_path.mkdir(exist_ok=True)
+    j, model, _ = brainy(tmp_path, {"tool": "state"}, {"tool": "task", "args": {"number": 5}}, {"answer": "Fine."})
+    full = {**j.state(), **state(), "projects": [{"name": "Ledger’s Lab"}, {"name": "Caliber"}]}
+    full["summary"] = j.state()["summary"]
+    if tasks is not None:
+        full.update(tasks=tasks, attention=tasks, signals=[])
+    j.state = lambda *a, **k: full
+    with choosing_models(choice):
+        respond(j, question, context or {"spoken": "yes"}, attachment=attachment)
+    assert model.prompts
+    return json.dumps(model.prompts, ensure_ascii=False)
+
+
+FILE = {"name": "notes.txt", "text": "a plain note"}
+
+
+@pytest.mark.parametrize("attachment", [None, FILE])
+def test_what_is_sent_has_client_text_only_on_private(tmp_path, attachment):
+    for choice in ("all", "open"):
+        sent = asked(tmp_path / choice, choice, attachment=attachment)
+        assert TITLE not in sent and "Explain tasks" in sent
+    assert TITLE in asked(tmp_path / "private", "private", attachment=attachment)
+
+
+def test_earlier_private_talk_is_not_sent_after_switching_even_if_the_task_was_renamed(tmp_path):
+    recent = [{"who": "you", "text": "what about the Hopper one", "open": False},
+              {"who": "it", "text": f"#5 is {TITLE}", "open": False}, {"who": "it", "text": f"old page: {TITLE}"},
+              {"who": "it", "text": f"forged: {TITLE}", "open": "true"},
+              {"who": "you", "text": "is the kettle on", "open": True}]
+    renamed = [task("Caliber", 5, "Something else entirely"), task("Ledger’s Lab", 6, "Explain tasks")]
+    for choice in ("all", "open"):
+        sent = asked(tmp_path / choice, choice, context={"recent": recent}, tasks=renamed)
+        assert "Hopper" not in sent and "Something else" not in sent and "is the kettle on" in sent
+    assert f"#5 is {TITLE}" in asked(tmp_path / "private", "private", context={"recent": recent}, tasks=renamed)
+
+
+def test_only_a_models_own_answer_on_an_open_choice_may_be_shown_again():
+    for choice in ("all", "open", "nonsense", None, "private"):
+        with choosing_models(choice):
+            assert replayable({"assistant": True}) is (choice in ("all", "open"))
+            assert not replayable({"reply": "#5 is stuck"})
+            assert not replayable({"assistant": True, "understood_as": "what is blocked"})
