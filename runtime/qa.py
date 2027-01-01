@@ -1525,9 +1525,10 @@ def _release(ctx: Context, n: int, head: str, spend: Spend, exc: Deferred) -> No
     ended between two vendors, so a one-off round may finish this head's review. A refusal
     for lack of credit is no vendor's miss; it only sets when this head is tried again."""
     unfinished, broke = isinstance(exc, OutOfTime), isinstance(exc, NoCredit)
+    where = "on the AJ LLM Layer" if str(exc) == LAYER_WEEK else "in OpenRouter"
     said = (("stopped: spending limit used up", f"{safe(exc)}. No other vendor was asked, and this says nothing about the "
              f"model. {money(spend.counted)} counts against this pull request's limit, because the refused call's "
-             "charge is not proven to be nothing. A person raises that limit in OpenRouter, or it resets; "
+             f"charge is not proven to be nothing. A person raises that limit {where}, or it resets; "
              "a later pass tries again.") if broke else
             ("paid step released", "deferred with nothing more spent; the reservation is resolved."))
     _return_slot(ctx, n, spend)

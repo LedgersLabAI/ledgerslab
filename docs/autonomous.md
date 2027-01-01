@@ -349,6 +349,14 @@ task's journal on the issue:
   (step limit, abandonment, failing tests, a runtime error), a `failed` record
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
+- **Tests first.** Before a builder is paid, the runtime runs the project's own
+  tests on the unchanged checkout, in the container the agents use. A build must
+  end with them passing, so if they fail or run out of time the task pauses as
+  `tests-fail-first`, naming up to three failing files. No model is asked and no
+  attempt is used. Label a task `tests:failing` when its work is to repair them.
+  A project with no tests yet goes ahead. A revision of a build, and an
+  attempt that resumes saved work, skip this check; a build that starts again
+  from `staging` doesn't, in any round. Agent teams (`elastic.py`) don't have it.
 - **Builder failover.** When the builder uses all 3 build attempts without a
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task
@@ -574,9 +582,12 @@ removing it undoes that. No lesson is withdrawn or promoted by itself.
 does, then gives each held-out task they match to the same builder and reviewer
 twice, with the lessons and without. Only the builder's brief differs. It reports
 accepted work, defects the reviewer missed, retries and cost including the
-review. A task no lesson matches is not run. It says memory `helps` or `harms`
+review. A task no lesson matches is left out of the comparison. It says memory `helps` or `harms`
 only when at least 10 pairs are known and luck alone would split the pairs that
-differ this unevenly at most 5% of the time, so at least five must differ, all the
-same way. With three held-out tasks, runs of one task are not fully independent:
-read a narrow result with care. No command or workflow calls it yet, so it cannot
+differ this unevenly at most 5% of the time. Pairs that end the same way say
+nothing, so at least five must differ: five of five is enough, four of four is not. If a
+stop or the weekly limit ends it part of the way, it reports the finished pairs and
+says `stopped_early`, with the cost of a half-finished pair in `unfinished_pair_usd`. Any other
+error ends it without a report; what it spent stays in the ledger. With three
+held-out tasks, runs of one task are not fully independent: read a narrow result with care. No command or workflow calls it yet, so it cannot
 spend anything.
