@@ -381,6 +381,12 @@ def test_what_was_said_about_money_is_used_or_asked_about(jarvis, two):
     two(REPO, "other/app")
     for text, limits in (("run QA on every pull request of acme/app, at most $2 each and $5 a week", "$2 on each, and $5 a week"),
                          ("run QA on every pull request of acme/app, $1.50 weekly", "$1.50 on each, and $1.50 a week"),
+                         ("run QA on every pull request of acme/app, at most $10 per week and $0.50 per pull request", "$0.50 on each, and $10 a week"),
+                         ("run QA on every pull request of acme/app, at most $0.50 per pull request and $10 per week", "$0.50 on each, and $10 a week"),
+                         ("run QA on every pull request of acme/app, $1 per pull request and $5/week", "$1 on each, and $5 a week"),
+                         ("run QA on every pull request of acme/app, 1 dollar/pr and 5 dollars/week", "$1 on each, and $5 a week"),
+                         ("run QA on every pull request of acme/app, weekly limit of $10, $2 each", "$2 on each, and $10 a week"),
+                         ("run QA on every pull request of acme/app, at most $.50 per pull request, and $10 per week", "$0.50 on each, and $10 a week"),
                          ("run QA on acme/app for $1", "at most $1."), ("run QA on acme/app, keep it to $1", "at most $1."),
                          ("run QA on acme/app, it wasn't under $7 last time, at most $1", "at most $1.")):
         assert limits in ask(jarvis, text)["reply"], text
@@ -398,9 +404,11 @@ def test_what_was_said_about_money_is_used_or_asked_about(jarvis, two):
 def test_which_pull_request_is_never_a_guess(jarvis, world):  # noqa: F811
     world.gh.pulls[4] = pull(4)
     assert "one pull request, number 4" in ask(jarvis, "run QA on acme/app for pull request four")["reply"]
+    assert "one pull request, number 4" in ask(jarvis, "run QA on pull request four of acme/app")["reply"]
+    assert "nothing was started" in ask(jarvis, "run QA on pull request one hundred of acme/app")["reply"]
     for text in ("run QA on acme/app, not every pull request", "run QA on the latest pull request of acme/app"):
         assert "one pull request" in ask(jarvis, text)["reply"], text
-    for text in ("for pull request 0", "for pull requests 3 and 4", "#3 and #4", ", not the latest one", "for pull request thirteen hundred", "for the pull request thirteen",
+    for text in ("for pull request 0", "for pull requests 3 and 4", "#3 and #4", ", not the latest one", "for pull request thirteen hundred", "for the pull request thirteen", "for the pull request zero",
                  "for the pull request twenty-three", "for pull request one hundred", "for pull request one and two", "for the pull request one or 2", "for pull request 3 and four"):
         res = ask(jarvis, "run QA on acme/app " + text)
         assert "nothing was started" in res["reply"] and not res["proposal"], text

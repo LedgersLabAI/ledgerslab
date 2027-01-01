@@ -28,7 +28,8 @@ ASKED = re.compile(re.escape(WHICH) + r"\s*$")
 _JUST_QA = r"(?:q\.?\s?(?:&|and)?\s?a\.?|quality assurance)"
 _QA = _JUST_QA + r"(?:\s+(?:agent|reviews?|checks?))?"
 _NAME = r"[\w.-]+(?:/[\w.-]+)?(?:\s+[\w.-]+(?:/[\w.-]+)?){0,4}"
-_FULL = re.compile(r"(?<![\w./-])[\w-][\w.-]*/[\w.-]*[\w-]")
+# "$5/week" and "5 dollars/week" are amounts, not names.
+_FULL = re.compile(r"(?<![\w./$€£-])(?!(?:dollars?|cents?|bucks?)/)[\w-][\w.-]*/[\w.-]*[\w-]")
 _FILL = r"(?:(?:my|the|a|an|our|your|this|that|another|new|any|one|some|own|git ?hub|called|named|for|from|in|of)\s+)*"
 _REPO = r"(?:git ?hub\s+)?(?:repo(?:sitor(?:y|ies))?s?)\b"
 _LINK = r"\b(?:connect|link|hook up|add)(?:\s+(?:up|me|you|yourself|us|it))?(?:\s+(?:to|with))?\s+"
@@ -49,8 +50,10 @@ UNSURE = re.compile(r"\b" + _QA + r"\s[^.?!,]{0,30}?" + "(?P<name>" + _FULL.patt
 # A question about QA, which the rest of Quadrahelm answers.
 ABOUT = re.compile(r"^\s*(?:what|how|which|where|when|show|list|tell me|open)\b", re.I)
 START_ANY = re.compile(r"\b(?:run|start|begin|deploy|launch|set up)\s+(?:doing\s+|running\s+)?(?:the\s+|your\s+)?" + _QA + r"\s*(?:please)?[.!?]*$", re.I)
+_NUMBERS = {w: str(i) for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+_WORD = (r"(?:zero|" + "|".join(_NUMBERS) + r"|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|dozen)")
 # "… on pull request 12 of acme/app": the repository comes after it.
-_WHICH_PULLS = re.compile(r"^(?:(?:every|all|each|any|the|its|my|open|new|of|latest|newest|last|most recent)\s+)*(?:#[0-9]+|(?:pull requests?|prs?)(?:\s+(?:number\s+)?#?[0-9]+)?)"
+_WHICH_PULLS = re.compile(r"^(?:(?:every|all|each|any|the|its|my|open|new|of|latest|newest|last|most recent)\s+)*(?:#[0-9]+|(?:pull requests?|prs?)(?:\s+(?:number\s+)?(?:#?[0-9]+|" + _WORD + r"(?:[\s-]+" + _WORD + r")*))?)"
                           r"\s+(?:of|in|on|for|from)\s+", re.I)
 STATE = re.compile(r"\b(?P<verb>pause|stop|halt|resume|restart|unpause)\s+(?:the\s+)?" + _QA + r"\s+(?:on|for|in)\s+(?P<name>.+)", re.I)
 # An order begins the sentence, or follows a polite way in: "yesterday we had to run QA on …" isn't one.
@@ -66,8 +69,6 @@ NOT_NOW = re.compile(r"\b(?:don['’]?t|do not|never|disconnect|why|(?:can|could
 CUT = re.compile(r"\s*(?:[,;:!?]|\.(?:\s|$)|\s-+\s|#|\$|(?<![\w./-])(?:and|not|then|but|so|if|because|for|instead|rather|please|now|today|right|with|only|just|review|reviews|"
                  r"pull|prs?|every|all|at most|up to|limit|number|except|excluding|skip|without|using|via|through|on|to|are|can|is)(?![\w/-])).*$", re.I | re.S)
 _LOOSE = re.compile(r"(?<![\w./-])(?:the|my|our|a|an|this|that|git ?hub|repo(?:sitor(?:y|ies))?s?|projects?|called|named|code|it|them|one)(?![\w/-])", re.I)
-_NUMBERS = {w: str(i) for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
-_WORD = (r"(?:" + "|".join(_NUMBERS) + r"|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|dozen)")
 # "Pull request four", but not the start of "one hundred" or of "one and two".
 _SPELT = re.compile(r"(\b(?:pull requests?|prs?)\s+(?:numbers?\s+)?)(" + "|".join(_NUMBERS) + r")\b(?!(?:[\s,&-]|\b(?:and|or|to)\b)+(?:#?[0-9]|" + _WORD + r"\b)(?!\S*\s*(?:dollars?|cents?|¢)))", re.I)
 _MONEY = r"(?!\s*(?:us\s+)?(?:dollars?|cents?|¢)|\.[0-9])"
@@ -80,12 +81,15 @@ EVERY = re.compile(r"\b(?:every|all|each|any)\s+(?:of\s+)?(?:the\s+|its\s+|open\
 NOT_EVERY = re.compile(r"\b(?:not|never|instead of|rather than)\s+(?:on\s+|for\s+|of\s+)?(?:every|all|each|any)\b(?:\s+(?:of|the|its|open|new|one|single))*(?:\s+(?:pull requests?|prs?)\b)?", re.I)
 FIX = re.compile(r"\b(?:and|also|can|may|to|let it)\s+(?:also\s+)?fix\b|\breview and fix\b", re.I)
 # An amount is a limit, unless it is about the past: "it cost $7 last time" isn't one.
-_SUM = re.compile(r"(?:\$\s?[0-9][0-9,]*(?:\.[0-9]+)?|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:(?:us\s+)?dollars?\b|cents?\b|¢))", re.I)
+_SUM = re.compile(r"(?:\$\s?(?:[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+)|(?:[0-9][0-9,]*(?:\.[0-9]+)?|(?<![0-9])\.[0-9]+)\s*(?:(?:us\s+)?dollars?\b|cents?\b|¢))", re.I)
 # An amount that isn't read: "fifty cents", "€5", "20 quid".
 _UNREAD = re.compile(r"\b(?:" + _WORD + r"|half|an?|few|couple(?: of)?)[\s-]+(?:us\s+)?(?:dollars?|cents?|bucks?)\b|[€£]\s?[0-9]|\b[0-9][0-9.,]*\s*(?:bucks?|euros?|pounds?|quid|pence)\b", re.I)
 _PAST = (re.compile(r"\b(?:cost|costs|spent|was|were|wasn['’]?t|weren['’]?t|used|charged|paid)\b[^,.;]{0,30}$", re.I),
          re.compile(r"^[^,.;$]{0,20}\b(?:last (?:time|week|month|night|year)|yesterday|before|previously|already|so far|ago)\b", re.I))
-_WEEKLY = (re.compile(r"\bweekly\b[^,.;$]{0,25}$|\b(?:a|per|each|every) week\b[^,.;$0-9]{0,15}$", re.I), re.compile(r"^\s*(?:(?:a|per|each|every|/)\s*week\b|weekly\b)", re.I))
+# What follows an amount says what it is for; what stands before it counts only within the same part of the sentence.
+_EACH = re.compile(r"^\s*(?:on\s+|for\s+)?(?:each\b(?!\s+week)|apiece\b|(?:/|(?:per|a|an|every|one)\s)\s*(?:open\s+)?(?:pull request|pr)\b)", re.I)
+_SAME = r"(?:(?!\b(?:and|but|or|then|with)\b)[^,.;$])"
+_WEEKLY = (re.compile(r"\bweekly\b" + _SAME + r"{0,25}$|\b(?:a|per|each|every) week\b(?:(?![0-9])" + _SAME + r"){0,15}$", re.I), re.compile(r"^\s*(?:(?:a|per|each|every|/)\s*week\b|weekly\b)", re.I))
 # Words for a limit, whatever amount follows: one that can't be read is asked about, never replaced by the usual one.
 LIMITED = re.compile(r"\b(?:at most|up to(?! date\b| speed\b| now\b)|limit(?:ed)?|max(?:imum)?|(?:no|not) more than|less than|budget|cap(?:ped)?|spend(?:ing)?)\b", re.I)
 # "At most two each": a limit with no "$" to read it by.
@@ -127,11 +131,11 @@ def _limits(text: str) -> tuple[float | None, float | None]:
         before, after = text[:m.start()], text[m.end():]
         if _PAST[0].search(before) or _PAST[1].search(after):
             continue
-        amount = re.search(r"[0-9][0-9,]*(?:\.[0-9]+)?", m[0])[0].replace(",", "")
+        amount = re.search(r"[0-9][0-9,]*(?:\.[0-9]+)?|\.[0-9]+", m[0])[0].replace(",", "")
         cents = bool(re.search(r"cents?|¢", m[0], re.I))
         if len(amount.partition(".")[2]) > (0 if cents else 2):
             raise ValueError("The limit must be in whole cents")
-        found[bool(_WEEKLY[1].search(after) or _WEEKLY[0].search(before))].add(float(amount) / (100 if cents else 1))
+        found[bool(_WEEKLY[1].search(after) or not _EACH.search(after) and _WEEKLY[0].search(before))].add(float(amount) / (100 if cents else 1))
     if max(len(found[False]), len(found[True])) > 1:
         raise ValueError("I heard two different limits")
     past = lambda m: _PAST[0].search(text[:m.start()]) or _PAST[1].search(text[m.end():])  # noqa: E731

@@ -1298,7 +1298,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             again on every request, so access that ends, ends at once."""
             mine = self._reach()
             if mine is None:
-                return jarvis.qa_deploy
+                return jarvis.qa_deploy if self._operator() else None
             if not mine.workspace or jarvis.qa_deploy is None:
                 return None
             from .qa_customers import CustomerQA

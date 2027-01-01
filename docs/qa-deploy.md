@@ -1,6 +1,6 @@
 # Deploy QA to your repositories
 
-Quadrahelm → Agents → QA connects GitHub, chooses repositories, sets limits and starts [Quadrahelm QA](quadrahelm-qa.md) on them. Once the weekly amount for deployed QA is set (see below), deploying needs no change on GitHub's settings pages. Only the signed-in administrator can use it.
+Quadrahelm → Agents → QA connects GitHub, chooses repositories, sets limits and starts [Quadrahelm QA](quadrahelm-qa.md) on them. Once the weekly amount for deployed QA is set (see below), deploying needs no change on GitHub's settings pages. The signed-in administrator uses it for every repository, and a customer for their own (see [Customers](#customers)).
 
 ## The four steps
 
@@ -27,7 +27,7 @@ Say or type it to Quadrahelm instead: "connect to my app repository", "run QA on
 Somebody who signs in with their own account uses the same page and the same words, on their own repositories only. Every read and every change goes through [`runtime/qa_customers.py`](../runtime/qa_customers.py), which is worked out again on each request:
 
 - **Theirs** means a repository that GitHub has proved they administer, or one that their own workspace deployed QA on. Anything else answers as if it weren't there. Once the proof runs out they can still pause or remove what they deployed, but not start, change or read results.
-- **Spending** needs the operator's switch for that account. Without it, everything up to Deploy works. Switching it off pauses what they deployed (`pause_workspace`).
+- **Spending** needs the operator's switch for that account. Without it, a customer can connect, choose and set limits, but Deploy is refused and nothing is spent. Switching it off pauses what they deployed (`pause_workspace`).
 - **Reviews only.** Fixing would run commands that the customer writes, beside keys that aren't theirs, so the server refuses it.
 - **Asking** has its own routes, `/api/jarvis/qa/ask` and `/api/jarvis/qa/confirm`. No model reads the message, and the operator's orders can't be reached from there. Only the person who was offered an order can confirm it.
 - A customer can tell QA to look now once a minute. That only brings the next timed look forward for everybody: it carries no order, and each deployment runs as it was confirmed. Missing host settings are never named to them.
