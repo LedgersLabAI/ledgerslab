@@ -173,18 +173,25 @@ def _parse(text: str) -> tuple[dict | None, str, str]:
     return None, "no JSON object was found", "no_json"
 
 
-def _after_action(text: str, action: dict) -> int:
-    """Where the action that is carried out ends in a reply."""
+def _carried_out(text: str, action: dict) -> tuple[str, bool]:
+    """What to keep of a reply: up to the end of the action that was carried out, and
+    whether what is left out held another one. What is kept always reads back as that
+    action, which ``_stale_reads`` relies on: words before it stay, another action doesn't."""
     for candidate in _objects(text):
         if candidate is not None and _load(candidate)[0] == action:
-            return text.index(candidate) + len(candidate)
-    return len(text)
+            start = text.index(candidate)
+            end = start + len(candidate)
+            kept = text[:end] if parse_action(text[:end]) == action else candidate
+            left_out = text[end:] if kept != candidate else text[:start] + text[end:]
+            return kept, bool(_ACTION_KEY.search(left_out))
+    return text, False
 
 
+_ACTION_KEY = re.compile(r"""["']action["']\s*:""")     # also in text that can't be read as JSON
 # Some models write on after their action: further actions, with results they
 # made up. None of that happened, so the model is not shown it as if it had.
-ONLY_FIRST = ("\n(Only the first action in your reply was carried out. Everything after it was ignored, "
-              "including any results you wrote yourself. Send one action, then wait for its result.)")
+ONLY_ONE = ("\n(Only one action in your reply was carried out: the one shown above. Everything else was ignored, "
+            "including any results you wrote yourself. Send one action, then wait for its result.)")
 
 # Unreadable replies (empty, cut off or malformed) retried per agent run
 # without using a step. After that, each one uses a step as before.
@@ -391,9 +398,8 @@ class Agent:
                 out.log.append("invalid")
                 out.invalid[code] = out.invalid.get(code, 0) + 1
                 continue
-            end = _after_action(reply, action)
-            ignored = ONLY_FIRST if _parse(reply[end:])[0] is not None else ""
-            reply = reply[:end]          # the rest is billed again on every later call
+            reply, others = _carried_out(reply, action)     # the rest is billed again on every later call
+            ignored = ONLY_ONE if others else ""
             kind = str(action.get("action", ""))
             out.log.append(kind)
             add_note(out.notes, action.get("note"), harness["max_notes"], harness["max_note"])
