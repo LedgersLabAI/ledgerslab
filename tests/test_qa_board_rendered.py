@@ -28,7 +28,7 @@ def test_each_chip_filters_the_rows_and_is_kept_in_the_address(dashboard):  # no
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
         context = browser.new_context(viewport={"width": 1440, "height": 950})
         context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
-        context.add_init_script("try { localStorage.setItem('jarvis.tour.done', '1'); } catch (e) {}")
+        context.add_init_script("try { localStorage.setItem('jarvis.tour.done', '1'); localStorage.setItem('jarvis.intro', '1'); } catch (e) {}")
         page = context.new_page()
         page.route("**/api/jarvis/qa*", lambda r: r.fulfill(status=200, content_type="application/json", body=answer))
         page.goto(base + "/#/qa")

@@ -174,6 +174,22 @@ def test_waiting_for_ci_is_pending():
     assert gh.labels() == ["qa:pending"] and gh.statuses[-1][1] == "pending"
 
 
+def test_once_ci_passed_the_comment_never_says_it_waits_for_ci():
+    gh = StatusGH([pr()], ci="pending")
+    c = status_ctx(gh, [Model("anthropic"), Model("openai", error=RuntimeError("down"))])
+    qa.run(c)
+    assert "| State | Waiting for CI before review |" in gh.blocks()[0]
+    gh.ci = "passed"
+    pr_status.publish(c, gh.prs[7], {"status": "pending pass"})
+    assert "| State | CI passed; waiting for review |" in gh.blocks()[0]
+    c.providers[1].error.possibly_billed = True
+    assert qa.run(c)[0]["status"].startswith("deferred")          # asked, and no answer
+    block = gh.blocks()[0]
+    assert "| State | Tried, but no review yet; QA will try again |" in block and "| CI | passed |" in block
+    assert "Waiting for CI" not in block and "once CI has finished" not in block
+    assert gh.labels() == ["qa:pending"] and len([s for s in gh.statuses if s[0] == HEAD1]) == 1
+
+
 def test_a_new_head_clears_the_old_state_even_when_qa_defers():
     gh = StatusGH([pr()])
     c = status_ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])
@@ -564,7 +580,7 @@ def test_r4f2_two_pull_requests_on_one_commit_keep_their_own_status(order):
 def test_r4f4_and_f5_docs_say_publication_is_delayed_and_who_may_fix():
     doc = _file("docs/quadrahelm-qa.md")
     assert "qa-pending" in doc and "before any paid work" in doc
-    assert "it may be the change's own author" in doc
+    assert "it is never an author of the change" in doc
 
 
 def test_qas_own_stop_label_is_cleared_by_a_later_state_on_a_new_head():

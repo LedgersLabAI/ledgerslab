@@ -134,8 +134,8 @@ def test_tests_that_write_beside_the_code_run_in_a_copy(tmp_path, monkeypatch):
     ws.writes_source = True
     ws.run("pytest")
     plain, copied = ran
-    assert plain[-1] == "pytest" and "/tmp:rw,size=512m" in plain and "2g" in plain
-    assert copied[-1] == "cp -R /src /tmp/src && cd /tmp/src && pytest" and "/tmp:rw,size=2g" in copied
+    assert plain[-1] == "pytest" and "/tmp:rw,exec,nosuid,nodev,size=512m" in plain and "2g" in plain
+    assert copied[-1] == "cp -R /src /tmp/src && cd /tmp/src && pytest" and "/tmp:rw,exec,nosuid,nodev,size=2g" in copied
     assert "--network=none" in copied and "--read-only" in copied
 
 
@@ -261,7 +261,7 @@ def _private(gh, **kw):
     def make_agent(provider, ws):
         made["fixer"] = provider.vendor
         return SimpleNamespace(run=lambda *a: SimpleNamespace(status="finished", tests_passed=True, failure=None))
-    c = qa.Context(gh, LOGIN, SECRET, [Model("anthropic"), Model("openai", [CHANGES])], {AJ}, private=True,
+    c = qa.Context(gh, LOGIN, SECRET, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai")], {AJ}, private=True,
                    make_ws=lambda branch: Ws(), make_agent=make_agent, chain=qa.MAX_CHAIN, **kw)
     for p in c.providers:
         p.name, p.pin, p.data_class = "ajllm", p.vendor, "code"
@@ -272,7 +272,7 @@ def test_qa_pushes_its_fix_to_the_pull_requests_own_branch():
     gh = GH([pr(branch="claude/caliber-fix")])
     c, made = _private(gh, private_fixes=True)
     assert qa.run(c)[0]["status"] == "fix pushed"
-    assert made == {"fixer": "openai", "branch": "claude/caliber-fix", "expected": HEAD1, "removed": True}
+    assert made == {"fixer": "x-ai", "branch": "claude/caliber-fix", "expected": HEAD1, "removed": True}
 
 
 def test_without_the_setting_a_private_repository_is_never_pushed_to():

@@ -41,8 +41,29 @@ SOFTWARE.
 - ledgerslab-light.svg: the same in light ink, for dark grounds.
 Inside Quadrahelm the logo is inlined in the HTML and takes the text colour.
 
-## Quadrahelm's logo
+## Quadrahelm's logo Bible
 
-- quadrahelm.svg: approved option C (AJ, 19 Dec 2026). The name in Space Grotesk 700, drawn as paths, then the blue square core (#7B93FF) as its full stop, on the baseline. It takes the text colour.
-- Wherever the name Quadrahelm stands on its own as a name (the menu, the sign-in page, the panel header, links back to Quadrahelm), it is the logo: in HTML, `<span class="qh-name">Quadrahelm<i class="qh-dot" aria-hidden="true"></i></span>`, with the full stop beating. Inside a sentence ("Ask Quadrahelm…") it stays a plain word.
-- Under it, Ledgers Lab appears as its real logo (mark and outlined wordmark), never typed as text.
+The one guide to Quadrahelm's logo (AJ, 31 December 2026). It replaces the Space Grotesk drawing approved on 19 December, `quadrahelm.svg`, which nothing used any more. The Ledgers Lab logo has its own Bible, [docs/ui-bible](../../../docs/ui-bible/README.md), and nothing here changes it.
+
+![The set, on dark and light](quadrahelm/the-set.png)
+
+Row 4 of the picture shows three ways to sit the two logos together. AJ chose A.
+
+| Use | On dark | On light |
+| --- | --- | --- |
+| **The word**: the menu, panel titles and anywhere the name is a title | `quadrahelm/word-on-dark.svg` | `quadrahelm/word-on-light.svg` |
+| **With Ledgers Lab**: the top of a screen and sign-in, when there is room | `quadrahelm/with-ledgers-lab-on-dark.svg` | `quadrahelm/with-ledgers-lab-on-light.svg` |
+| **The short "Q."**: where the word doesn't fit | `quadrahelm/short-on-dark.svg` | `quadrahelm/short-on-light.svg` |
+| **App icon** | `quadrahelm/icon-dark.svg` | `quadrahelm/icon-light.svg` |
+| **Browser tab**: the same "Q.", larger on its tile, so it reads at 16px | `quadrahelm/tab-icon.svg` | the same file |
+
+- **Lettering:** Inter Tight 600, letters set 4% tighter. The files hold outlines, so no font is needed. Don't type the logo in another font.
+- **The square:** always `#7B93FF`, 0.3 of the letter size, on the baseline after the last letter, flat, with no glow.
+- **Ink:** `#F6F6F3` on dark, `#0E1130` on light. The icon tiles are `#08090A` and `#F6F6F3`.
+- **With Ledgers Lab:** Ledgers Lab first, a thin line, then Quadrahelm. Ledgers Lab is always its real logo, never typed. On a phone the top of the screen shows the Quadrahelm word alone.
+- **Never** use the four blocks on their own as Quadrahelm's logo. They belong to Ledgers Lab.
+- **In a sentence** ("Ask Quadrahelm…") the name stays ordinary text.
+- **Around it:** headings are Space Grotesk 600 and body text is Inter.
+- **To change it:** edit and run `quadrahelm/make.py`, which draws every file from the same letters and square.
+
+The app's own screens still use the earlier marks. They move to these files in a separate change.

@@ -152,12 +152,19 @@ class Chainalysis(Client):
         same_wallet(data, address)
         cluster = obj(data.get("cluster"))
         # Every category is listed, most with no value: only real contact counts.
-        found = [Exposure(str(e.get("category") or "unknown"), None, money(e.get("value")))
+        # Contact counts as indirect only when the reply says exactly that.
+        near = {"direct": True, "indirect": False}
+        found = [Exposure(str(e.get("category") or "unknown"),
+                          near.get((text(e.get("exposureType")) or "").lower()),
+                          money(e.get("value")), text(e.get("direction")))
                  for e in rows(data, "exposures") if money(e.get("value")) != 0]
         found += [Exposure(str(i.get("category") or "unknown"), True)
                   for i in rows(data, "addressIdentifications")]
-        return Report(self.name, OK, level(data.get("risk")), text(cluster.get("name")),
-                      text(cluster.get("category")), exposures=tuple(found))
+        # An unfinished assessment can't clear anything, but what it found still counts.
+        done = data.get("status") == "COMPLETE"
+        return Report(self.name, OK if done else PENDING, level(data.get("risk")) if done else None,
+                      text(cluster.get("name")), text(cluster.get("category")), exposures=tuple(found),
+                      detail="" if done else "the assessment is not complete")
 
 
 class Arkham(Client):
@@ -306,11 +313,14 @@ CLIENTS = {"chainalysis": (Chainalysis, "WALLET_SCREENING_CHAINALYSIS_KEY"),
            "trm": (TRM, "WALLET_SCREENING_TRM_KEY")}
 
 
-def live_clients(env: dict, transport: Transport = no_redirect_transport) -> list[Client]:
-    """Real clients, only when a person has switched them on where the bot runs."""
+def live_clients(env: dict, transport: Transport = no_redirect_transport,
+                 providers: tuple[str, ...] = tuple(CLIENTS)) -> list[Client]:
+    """Real clients for the policy's providers, only when a person has switched
+    them on where the bot runs. A key for any other provider is not used."""
     if env.get("WALLET_SCREENING_LIVE") != "on":
         raise RuntimeError("live screening is off")
-    missing = [name for _, name in CLIENTS.values() if not env.get(name)]
+    wanted = [CLIENTS[name] for name in providers]
+    missing = [name for _, name in wanted if not env.get(name)]
     if missing:
         raise RuntimeError("missing " + ", ".join(missing))
-    return [client(env[name], transport) for client, name in CLIENTS.values()]
+    return [client(env[name], transport) for client, name in wanted]

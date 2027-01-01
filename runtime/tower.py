@@ -6,12 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 import time
 from urllib.parse import parse_qs, quote, urlsplit
@@ -512,29 +514,36 @@ def _cookie_value(header, name):
     return None
 
 
-def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, voice=None):
+def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, voice=None, bugs=None):
     """``hosting`` (hosted mode): {"session": SessionAuth, "auth": AdminAuth,
     "importer": LedgerImporter | None, "ingest_secret": bytes, "secure": bool,
     "team": team_from_env(...) | None}.
     Every page then requires a signed-in administrator. With team sign-in on
     (#166), invited people may also sign in with GitHub or Google: an invited
-    administrator counts as one, and a member reaches only ``MEMBER_PATHS``."""
+    administrator counts as one, and a member reaches only ``MEMBER_PATHS``.
+    ``bugs`` (runtime/bugs.py) records what goes wrong here, when it is set."""
+    from .bugs import CODE_FAULTS, misunderstood
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
-    public = {"/login", "/login.js", "/login-intro.js", "/login-sound.js", "/login.css", "/admin.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
+    public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
     assets = {
         "/login": ("text/html; charset=utf-8", "login.html"),
         "/login.js": ("text/javascript; charset=utf-8", "login.js"),
-        "/login-intro.js": ("text/javascript; charset=utf-8", "login-intro.js"),
-        "/login-sound.js": ("text/javascript; charset=utf-8", "login-sound.js"),
         "/login.css": ("text/css; charset=utf-8", "login.css"),
         "/": ("text/html; charset=utf-8", "jarvis.html" if jarvis is not None else "index.html"),
         "/tower": ("text/html; charset=utf-8", "index.html"),
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
+        "/restart.js": ("text/javascript; charset=utf-8", "restart.js"),
+        "/bugs.js": ("text/javascript; charset=utf-8", "bugs.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
+        "/home.css": ("text/css; charset=utf-8", "home.css"),
+        "/home.js": ("text/javascript; charset=utf-8", "home.js"),
+        "/ball.js": ("text/javascript; charset=utf-8", "ball.js"),
+        "/look.js": ("text/javascript; charset=utf-8", "look.js"),
+        "/talk.js": ("text/javascript; charset=utf-8", "talk.js"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
         "/jarvis-mark.svg": ("image/svg+xml", "jarvis-mark.svg"),
@@ -543,7 +552,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower.js": ("text/javascript; charset=utf-8", "tower.js"),
         "/admin": ("text/html; charset=utf-8", "admin.html"),
         "/admin.css": ("text/css; charset=utf-8", "admin.css"),
+        "/room.css": ("text/css; charset=utf-8", "room.css"),
         "/admin.js": ("text/javascript; charset=utf-8", "admin.js"),
+        "/brand.css": ("text/css; charset=utf-8", "brand.css"),
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),
         "/team.js": ("text/javascript; charset=utf-8", "team.js"),
     }
@@ -555,6 +566,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     for _logo in sorted((ASSETS / "logos").glob("*.svg")):
         assets["/logos/" + _logo.name] = ("image/svg+xml", "logos/" + _logo.name)
         public.add("/logos/" + _logo.name)
+
+    people = None
+    if jarvis is not None:
+        from .personal import People
+        people = People(jarvis.events)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ControlTower"
@@ -577,7 +593,55 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.end_headers()
             self.wfile.write(body)
 
+        def send_response(self, *args, **kwargs):
+            self._answered = True
+            super().send_response(*args, **kwargs)
+
+        def _reporter(self):
+            """Who a fault happened to, only ever counted (runtime/bugs.py hashes it)."""
+            if hosting is None or hosting["session"].valid(self.headers.get("Cookie")):
+                return "administrator"
+            person = self._person()
+            return f"{person['via']}:{person['id']}" if person else None
+
+        def _fault(self, exc):
+            if bugs is None or exc is self._noted:
+                return exc is self._noted
+            self._noted = exc   # one failure counts once, however many handlers it passes through
+            try:
+                who = self._reporter()
+            except Exception:   # reading who it was may be what failed
+                who = None
+            return bugs.server_error(exc, who)
+
+        def _no_bug_list(self):
+            # Called outside the except block: a fault in the bug list can't be written to it.
+            return self._json(503, {"error": "the bug list can't be read right now; try again in a moment"})
+
+        def _watched(self, work):
+            """Run one request. An unexpected error is recorded and answered
+            instead of dropping the connection; the host's log still gets it."""
+            self._answered, self._noted = False, None
+            try:
+                return work()
+            except (ConnectionError, TimeoutError):
+                raise   # the reader went away
+            except Exception as exc:
+                kept = self._fault(exc)
+                if not self._answered:
+                    self.close_connection = True
+                    self._json(500, {"error": "something went wrong on this side" + ("; it has been noted" if kept else "")})
+                raise
+
+        def do_GET(self):
+            return self._watched(self._get)
+
+        def do_POST(self):
+            return self._watched(self._post)
+
         def _json(self, status, value):
+            if status >= 500 and isinstance(sys.exc_info()[1], CODE_FAULTS):
+                self._fault(sys.exc_info()[1])   # a handler turned our own mistake into this answer
             self._reply(status, "application/json; charset=utf-8",
                         json.dumps(value, ensure_ascii=False).encode())
 
@@ -724,7 +788,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
             session = team["sessions"].issue(user["id"], user["login"], token, provider, admitted[1])
-            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
+            # The newest sign-in is who you are: it ends an earlier password one in this browser.
+            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags(),
+                                   f"{SESSION_COOKIE}=; Max-Age=0" + self._flags()])
 
         def _team_api(self, method, path):
             if team is None:
@@ -791,7 +857,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return False
             return True
 
-        def do_GET(self):
+        def _get(self):
             parsed = urlsplit(self.path)
             if hosting is not None and parsed.path.startswith("/auth/"):
                 # The provider sends the person back cross-site: checked by host, a
@@ -815,6 +881,16 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/control":
                 if self._admin():
                     self._json(200, centre.view())
+                return None
+            if parsed.path == "/api/control/calls":
+                if self._admin():
+                    query = parse_qs(parsed.query)
+                    try:
+                        found = centre.calls(*((query.get(k) or [d])[0][:200] for k, d in
+                                               (("window", "week"), ("project", ""), ("model", ""))))
+                    except ValueError:
+                        return self._json(400, {"error": "unknown window"})
+                    self._json(200, found)
                 return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
@@ -843,7 +919,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._json(200, task)
             return self._json(404, {"error": "not found"})
 
-        def do_POST(self):
+        def _post(self):
             path = urlsplit(self.path).path
             if hosting is not None and path == "/api/ingest":
                 return self._ingest()
@@ -894,7 +970,6 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def _caller(self):
             """A stable, non-secret identity for this caller's session, so a
             confirmation can only be used by the session that asked for it."""
-            import hashlib
             raw = self.headers.get("X-Admin-Token") or ""
             for part in (self.headers.get("Cookie") or "").split(";"):
                 name, _, value = part.strip().partition("=")
@@ -907,13 +982,36 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     raw = "t:" + str(person["sid"])
             return hashlib.sha256(raw.encode()).hexdigest()[:32] if raw else None
 
+        def _me(self):
+            """(their memory's key, how they signed in, the address to show them) for whoever is asking."""
+            from .personal import key_of
+            if hosting is None:
+                return "local", "local", None
+            person = None if hosting["session"].valid(self.headers.get("Cookie")) else self._person()
+            key, via = key_of(person)
+            return key, via, person["login"] if person else None
+
+        def _mine(self, found):
+            key, via, login = self._me()
+            return {**found, "via": via, "login": login, "tag": hashlib.sha256(b"tag:" + key.encode()).hexdigest()[:16]}
+
         def _jarvis_get(self, parsed):
             if jarvis is None:
                 return self._json(404, {"error": "Quadrahelm not configured"})
+            if parsed.path == "/api/jarvis/me":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                return self._json(200, self._mine(people.get(self._me()[0])))
             query = parse_qs(parsed.query, max_num_fields=4)
             if parsed.path == "/api/jarvis/state":
                 state = jarvis.state()
                 state["operator"] = self._operator()
+                # What QA is doing now. It names repositories, which may be private: operator only, like /api/jarvis/qa.
+                from .qa_progress import recent, recent_steps
+                heard = {"receiving": bool(hosting and hosting.get("importer"))}
+                hidden = {"status": "sign_in"}
+                state["qa_progress"] = {**heard, **(recent(tower.path) if state["operator"] else hidden)}
+                state["qa_events"] = {**heard, **(recent_steps(tower.path) if state["operator"] else hidden)}
                 # Display name only (for the greeting); never a credential.
                 state["operator_name"] = ((os.environ.get("JARVIS_OPERATOR_NAME") or "")[:40] or None) if state["operator"] else None
                 state["voice"] = voice.status() if voice else {"provider": "browser"}
@@ -923,6 +1021,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     "voice": voice.usage() if voice and voice.enabled() else None,
                     "assistant": assistant.usage() if assistant else None}
                 state["model_choices"] = assistant.model_choices() if assistant else None
+                if bugs is not None and state["operator"]:
+                    state["signals"] = [*(state.get("signals") or []), *bugs.signals()]
                 return self._json(200, state)
             if parsed.path in ("/api/jarvis/events", "/api/jarvis/replay"):
                 try:
@@ -943,12 +1043,30 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/jarvis/memory":
                 ids = re.findall(r"\d+", os.environ.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS", ""))
                 return self._json(200, jarvis.memory({int(i) for i in ids}))
+            if parsed.path == "/api/jarvis/bugs":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                if bugs is None:
+                    return self._json(404, {"error": "the bug list isn't available on this host"})
+                try:
+                    found = bugs.list()
+                except sqlite3.Error:
+                    found = None
+                return self._no_bug_list() if found is None else self._json(200, {"bugs": found})
             if parsed.path == "/api/jarvis/projects":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa/run":
+                from .qa_progress import RUN_ID, one_run
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("id") or [""])[0]
+                if not RUN_ID.fullmatch(wanted):
+                    return self._json(400, {"error": "bad run id"})
+                return self._json(200, one_run(tower.path, wanted))
             if parsed.path == "/api/jarvis/qa":
                 # QA's results on open pull requests: GitHub reads only, operator
                 # only, because a reviewed repository may be private. As on every
@@ -1127,6 +1245,25 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     raise ValueError
             except (ValueError, RecursionError):
                 return self._json(400, {"error": "malformed request"})
+            if path == "/api/jarvis/bugs/report":
+                # The same answer whether it was kept or not: a page has nothing to do about it.
+                if bugs is not None:
+                    bugs.page_error(body, self._reporter())
+                return self._json(200, {"ok": True})
+            if path == "/api/jarvis/bugs/mark":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                if bugs is None:
+                    return self._json(404, {"error": "the bug list isn't available on this host"})
+                try:
+                    found = bugs.mark(body.get("id"), body.get("status"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except sqlite3.Error:
+                    found = None
+                if found is None:
+                    return self._no_bug_list()
+                return self._json(200, {"ok": True}) if found else self._json(404, {"error": "no such bug"})
             if path == "/api/jarvis/voice/speak":
                 if voice is None:
                     return self._json(409, {"error": "voice not configured"})
@@ -1141,19 +1278,37 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         "/api/jarvis/projects/remove", "/api/jarvis/projects/connect",
                         "/api/jarvis/projects/start-suggested"):
                 return self._missions_post(path, body)
+            if path == "/api/jarvis/me":
+                from .personal import Refused
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                try:
+                    return self._json(200, self._mine(people.change(self._me()[0], body)))
+                except Refused as exc:
+                    return self._json(422, {"error": str(exc)})
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
                 from .providers import choosing_models
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
                            if k in ("selected", "last_subject", "project", "view",
-                                    "activity_window", "activity_project") and v}
-                with choosing_models(body.get("models")):
+                                    "activity_window", "activity_project", "spoken", "called", "look") and v}
+                sent = body.get("context")
+                if isinstance(sent, dict) and isinstance(sent.get("recent"), list):
+                    context["recent"] = sent["recent"][-10:]        # cleaned where it is used (jarvis_brain.turns)
+                if self._operator():
+                    context["about"] = people.get(self._me()[0])["facts"]   # theirs, from their own sign-in
+                with choosing_models(body.get("models"), body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,
                                      can_write=self._operator(),
                                      name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
                                      owner=self._caller(),
                                      attachment=body.get("attachment"))
+                if bugs is not None:
+                    if answer.get("assistant_failed"):
+                        bugs.assistant("no_answer", self._reporter())
+                    if misunderstood(body.get("text")):
+                        bugs.assistant("misunderstood", self._reporter())
                 return self._json(200, answer)
             if path == "/api/jarvis/confirm":
                 if not self._operator():
@@ -1177,10 +1332,6 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             extra = []
             if path == "/logout":
                 cookie = f"{SESSION_COOKIE}=; Max-Age=0" + flags
-                if team is not None:
-                    who = team["sessions"].read(self.headers.get("Cookie"))
-                    team["sessions"].end((who or {}).get("sid"))
-                    extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             else:
                 try:
                     token = json.loads(self._body(4096)).get("token")
@@ -1191,6 +1342,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     status = {"unconfigured": 503, "locked": 429}.get(verdict, 401)
                     return self._json(status, {"error": "sign-in refused"})
                 cookie = f"{SESSION_COOKIE}={hosting['session'].issue()}; Max-Age=43200" + flags
+            # Signing out, or in with the password, ends a Google or GitHub sign-in in this browser.
+            if team is not None:
+                who = team["sessions"].read(self.headers.get("Cookie"))
+                team["sessions"].end((who or {}).get("sid"))
+                extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             body = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1217,6 +1373,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(401, {"error": "signature"})
             try:
                 data = json.loads(body)
+                if isinstance(data, dict) and data.get("kind") == "qa_progress":
+                    from .qa_progress import MAX_BODY, store
+                    if len(body) > MAX_BODY:
+                        return self._json(413, {"error": "payload size"})
+                    store(tower.path, data)
+                    return self._json(200, {"ok": True})
                 result = importer.import_export(data, str(data.get("source") or "")[:200])
             except (ValueError, TypeError, KeyError, sqlite3.Error):
                 return self._json(400, {"error": "malformed ledger export"})
@@ -1235,14 +1397,14 @@ def public_hosts(value) -> set[str]:
 
 
 def serve_tower(tower, host="127.0.0.1", port=8080, centre=None, hosting=None,
-                public_host=None, jarvis=None, voice=None):
+                public_host=None, jarvis=None, voice=None, bugs=None):
     if host not in {"127.0.0.1", "localhost"} and hosting is None:
         raise ValueError("Control Tower must listen on loopback unless hosted with sign-in")
     # Exact Host allow-list protects against DNS rebinding. Hosted mode adds
     # the public hostname (e.g. Render's RENDER_EXTERNAL_HOSTNAME).
     allowed_hosts = {"localhost", "127.0.0.1", host.lower()} | public_hosts(public_host)
     with ThreadingHTTPServer((host, port), make_handler(tower, allowed_hosts, centre,
-                                                        hosting, jarvis, voice)) as server:
+                                                        hosting, jarvis, voice, bugs)) as server:
         try:
             server.serve_forever()
         except KeyboardInterrupt:

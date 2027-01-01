@@ -1,0 +1,56 @@
+@font-face { font-family: Inter; font-weight: 400; font-display: swap; src: url(/fonts/inter-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 500; font-display: swap; src: url(/fonts/inter-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 600; font-display: swap; src: url(/fonts/inter-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: Inter; font-weight: 700; font-display: swap; src: url(/fonts/inter-latin-700-normal.woff2) format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-weight: 500; font-display: swap; src: url(/fonts/space-grotesk-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-weight: 600; font-display: swap; src: url(/fonts/space-grotesk-latin-600-normal.woff2) format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-weight: 700; font-display: swap; src: url(/fonts/space-grotesk-latin-700-normal.woff2) format("woff2"); }
+/* The Control Centre and the Control Tower inside Quadrahelm's shell: the globe on the left and the page
+   in the same window as every other screen (approved 31 December 2026). Loaded after admin.css or tower.css. */
+html { height: 100%; background: #03060F !important; font-size: 15px !important; }
+body { height: 100vh; height: 100dvh; overflow: hidden; background: radial-gradient(90% 70% at 50% 30%, #08163A 0%, #03060F 70%); }
+#ball2d { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#spot { position: fixed; left: max(14.5%, 140px); top: calc(60px + 30%); width: min(23vw, 38vh); height: min(23vw, 38vh); transform: translate(-50%, -50%); }
+.tb { position: relative; z-index: 3; display: flex; align-items: center; min-height: 60px; padding: 8px 18px; color: #EAF4FF; } .tb-logo { margin-right: auto; color: #EAF4FF; } .tb-logo:hover { text-decoration: none; }
+.tb .brand-pair { color: inherit; font-size: 22px; gap: .62em; } .tb .brand-pair .ll-logo { height: 24px; margin: 0; }
+.tb nav { display: flex; gap: 6px; } .tb nav a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 10px; border-radius: 8px; color: #BFD5F2; font-weight: 600; font-size: 14px; white-space: nowrap; } .tb nav a:hover { background: #1C7DFF2E; color: #fff; text-decoration: none; }
+.room { position: fixed; z-index: 2; left: max(29%, 280px); right: 18px; top: 64px; bottom: 16px; overflow: auto; overscroll-behavior: contain; color: var(--text); background: #070C20F5; border: 1.5px solid #4DB2FF; border-radius: 20px; box-shadow: 0 0 60px #1C7DFF55; }
+:root[data-theme="light"] .room { background: #F4F6FEF7; }
+:root[data-theme="dark"] { --page: #03060F; --surface: #0A1029D9; --raised: #0D1232; --line: #3E9BFF4D; --text: #EAF4FF; --muted: #9DB4D6; --blue: #5CB2FF; --purple: #6FBEFF; --good: #4FE3A8; --warning: #FFCB6B; --serious: #FFB07A; --critical: #FF8FA3; --grad: linear-gradient(135deg, #1C5CFF, #2B7BFF); color: #EAF4FF; }
+:root[data-theme="light"] { --text: #1D1F3A; }
+.room main, .room .login { max-width: none; margin: 0; padding: 18px 22px 60px; }
+.room h1, .room h2, .room h3 { font-family: "Space Grotesk", sans-serif; letter-spacing: 0; } .room h1 { margin: 0; font-size: 28px; font-weight: 700; } .room h2 { font-size: 18px; font-weight: 600; } .room h3 { font-size: 15px; }
+.room :is(p, td, small, .hint, .meta, dd, li, label, summary, input, select) { font-size: 13.5px; } .room .empty { font-style: normal; }
+.room button, .room .close { min-height: 40px; padding: 0 14px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+.room .close { display: inline-flex; align-items: center; background: #0A1029E6; border: 1px solid #3E9BFF99; color: #fff; } .room .close:hover { background: #1C5CFF66; text-decoration: none; }
+.room input, .room select { min-height: 40px; border-radius: 10px; }
+:root[data-theme="dark"] .room :is(input, select), :root[data-theme="dark"] dialog input { background: #050A1C; border-color: #3E9BFF66; color: #EAF4FF; }
+:root[data-theme="dark"] .room button:not(.primary, .kill-button, .danger, .issue) { background: #0A1029E6; border: 1px solid #3E9BFF66; color: #EAF4FF; }
+.room .primary { background: linear-gradient(135deg, #1C5CFF, #2B7BFF); color: #fff; }
+.room :is(.panel, .tile, .stat, .switches article) { border-radius: 16px; border-color: var(--line); backdrop-filter: none; box-shadow: none; }
+:root[data-theme="dark"] .room :is(.panel, .tile, .stat, .switches article) { background: #0A1029D9; border-color: #3E9BFF66; box-shadow: 0 0 24px #1C7DFF24; }
+.room :is(.tile, .stat) strong { font: 700 28px/1.15 "Space Grotesk", sans-serif; letter-spacing: 0; } .room .tile p { text-transform: none; letter-spacing: 0; font-size: 13.5px; }
+.room th { font-size: 12.5px; text-transform: none; letter-spacing: 0; } :root[data-theme="dark"] .room th { background: #0A1029; color: #7FB9F5; }
+/* the Control Centre */
+.room .bar { background: #070C20; padding: 14px 22px; gap: 14px; backdrop-filter: none; border-color: #3E9BFF33; } :root[data-theme="light"] .room .bar { background: #F4F6FE; }
+.room .bar-right { gap: 12px; } .room .kill-button { font: 700 16px Inter, sans-serif; letter-spacing: 0; min-height: 52px; background: #E0435A; } .room .kill.on .kill-button { background: none; }
+:root[data-theme="dark"] .room .kill { background: #0A1029D9 !important; }
+:root[data-theme="dark"] dialog { background: #0D1232; border-color: #3E9BFF99; }
+/* the Control Tower: its sections run along the top, as tabs */
+.room .rail { position: sticky; top: 0; z-index: 2; width: auto; display: flex; flex-direction: row; align-items: center; gap: 12px; padding: 10px 22px; background: #070C20; border: 0; border-bottom: 1px solid #3E9BFF33; } :root[data-theme="light"] .room .rail { background: #F4F6FE; }
+.room .rail nav { display: flex; flex-wrap: wrap; gap: 8px; } .room .rail nav a { padding: 7px 14px; border: 1px solid var(--line); border-radius: 99px; font-size: 13.5px; font-weight: 600; } .room .rail nav a span { display: none; }
+.room .rail nav a.selected { background: #1C5CFF; border-color: #6FBEFF; color: #fff; } :root[data-theme="dark"] .room .rail nav a { color: #BFD5F2; } :root[data-theme="dark"] .room .rail nav a.selected { background: #1C5CFF; color: #fff; } .room .rail-bottom { margin: 0 0 0 auto; font-size: 12.5px; white-space: nowrap; }
+.room main { scroll-margin-top: 60px; } .room .top { min-height: 0; margin-bottom: 12px; } .room .controls { font-size: 13.5px; margin-left: auto; }
+.room .hero { min-height: 0; margin-bottom: 14px; padding: 0; color: inherit; background: none; border-radius: 0; overflow: visible; } .room .hero::after, .room .kicker { display: none; } .room .hero h1 { font-size: 28px; line-height: 1.15; } .room .hero-description, .room .hero-source small { margin-top: 4px; color: var(--muted); }
+.room .hero-sources { grid-auto-flow: row; gap: 8px; background: none; border-color: var(--line); } .room .stat-icon { display: none; } .room .work-section, .room .lower-section { scroll-margin-top: 70px; }
+.room .graph-grid { grid-template-columns: minmax(0, 1fr); } .room :is(.eyebrow, .badge, .stat small, .issue-id, .project-filter) { font-size: 12.5px; } .room .eyebrow { color: var(--muted); letter-spacing: 0; font-family: inherit; }
+:root[data-theme="dark"] .room .detail-head { background: none; } .room .coverage strong { color: inherit; } .room .issue { min-height: 0; padding: 0; } .room .field-filters input { width: 170px; }
+@media (max-width: 1250px) { .room .switches, .room .grid2 { grid-template-columns: 1fr; } .room .tiles, .room .overview { grid-template-columns: 1fr 1fr; } .room .row4 { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 760px) {
+  .tb { min-height: 52px; padding: 4px 12px; } .tb .brand-pair { font-size: 20px; } .tb .brand-pair .ll-logo, .tb .brand-pair .brand-line { display: none; }
+  #spot { left: 54px; top: 102px; width: 88px; height: 88px; }
+  .room { left: 8px; right: 8px; top: 156px; bottom: max(8px, env(safe-area-inset-bottom)); border-radius: 18px; } .room main { padding: 12px 14px 50px; }
+  .room .bar { padding: 10px 14px; } .room h1 { font-size: 22px; } .room .rail { padding: 10px 14px; position: static; } .room .rail-bottom, .room .breadcrumbs { display: none; }
+  .room .bar-right .close { margin-left: auto; } .room .hero-sources { grid-auto-flow: row; } .room table { max-width: 100%; }
+}
+.room .theme-btn { width: 40px; min-height: 40px; padding: 0 !important; } .room .work-section { margin-top: 26px; }

@@ -184,9 +184,10 @@ class Memory:
         return True
 
 
-def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, reviewer_fixes=False):
+def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, qa_fixes=False):
     # The tests above pin the earlier flow (a different vendor fixes, a third signs
-    # off); tests/test_qa_reviewer_fixes.py pins AJ's 25 Dec flow, the default.
+    # off); tests/test_qa_reviewer_fixes.py pins the default: a
+    # vendor that neither wrote nor judged the change fixes it (AJ, 31 Dec 2026).
     made = {"ws": []}
 
     def make_ws(branch):
@@ -198,7 +199,7 @@ def ctx(gh, providers, memory=None, fixer_kw=None, ws_kw=None, reviewer_fixes=Fa
         made["fixer_vendor"] = provider.vendor
         return made["agent"]
     c = qa.Context(gh, LOGIN, SECRET, providers, {AJ}, make_ws=make_ws, make_agent=make_agent,
-                   memory=memory, clock=lambda: 1000.0, reviewer_fixes=reviewer_fixes)
+                   memory=memory, clock=lambda: 1000.0, qa_fixes=qa_fixes)
     c.made = made
     return c
 
@@ -273,6 +274,23 @@ def test_no_progress_parks_when_the_comparison_cannot_be_read():
     c, openai = _two_identical_changes_reviews(gh)
     assert qa.run(c)[0]["status"] == "a person decides (no progress)"
     assert len(openai.calls) == 2
+
+
+def test_a_lesson_withdrawn_between_two_requests_is_not_sent_again():
+    from runtime.memory import Lesson
+    memory = Memory([Lesson("Keep unknown counts unknown", "review", "validated", 0.9, ref="L-0123456789ab")])
+    gh = GH([pr()], files=[CODE, TEST])
+    openai, xai = Model("openai", ["not a review"]), Model("x-ai", [CHANGES])
+    reply = openai.chat
+
+    def withdrawn_meanwhile(*args, **kw):
+        out = reply(*args, **kw)
+        memory.lessons = []
+        return out
+    openai.chat = withdrawn_meanwhile
+    qa.run(ctx(gh, [Model("anthropic"), openai, xai], memory))
+    assert "Keep unknown counts unknown" in openai.calls[0][1]
+    assert xai.calls and "Keep unknown counts unknown" not in xai.calls[0][1]
 
 
 def test_full_loop_checklist_signoff_and_learning():

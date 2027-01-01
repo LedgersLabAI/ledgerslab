@@ -23,6 +23,8 @@ kept = {{"--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
 bind = re.fullmatch(r"type=bind,source=([^,]+),target=/src,readonly", *given("--mount"))
 if not kept <= set(options) or not bind or given("--user") != ["65534:65534"]:
     sys.exit("the real container would not be isolated")
+if not {{"exec", "nosuid", "nodev"}} <= set(given("--tmpfs")[0].partition(":")[2].split(",")):
+    sys.exit("tests could not run the commands they write in /tmp")
 source = bind.group(1)
 env = {{"PATH": {str(Path(sys.executable).parent)!r} + ":/usr/bin:/bin",
         **dict(e.split("=", 1) for e in given("-e"))}}
