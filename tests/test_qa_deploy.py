@@ -264,9 +264,22 @@ def test_a_repository_without_a_commit_has_no_checks_and_is_no_failure(world, mo
     world.gh.pulls.clear()
     seen = world.host.inspect(7, REPO)
     assert seen["checks"] == [] and seen["pulls"] == []
-    monkeypatch.setattr(InstallationClient, "get", lambda self, path: get(self, path, 403))
-    with pytest.raises(AppAuthError):                  # refused is never shown as empty
-        world.host.inspect(7, REPO)
+    for status in (403, 404, 422):                     # refused or missing is never shown as empty
+        monkeypatch.setattr(InstallationClient, "get", lambda self, path, status=status: [] if "/commits?" in path else get(self, path, status))
+        with pytest.raises(AppAuthError):
+            world.host.inspect(7, REPO)
+
+    def no_commits(self, path):                        # a branch that isn't there, in a repository without a commit
+        if "/commits?" in path:
+            raise AppAuthError("GitHub GET returned HTTP 409", 409)
+        return get(self, path, 422)
+    monkeypatch.setattr(InstallationClient, "get", no_commits)
+    assert world.host.inspect(7, REPO)["checks"] == []
+
+
+def test_a_change_to_what_was_shown_names_one_repository(world):
+    with pytest.raises(qd.DeployError, match="Name the repository"):
+        world.host.set_state(None, "on", "me", 1.0)
 
 
 def test_a_later_page_of_authors_is_read_too():

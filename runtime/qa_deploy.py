@@ -329,6 +329,18 @@ class QADeployments:
                 out["deployments"].append({**rec, "problem": self.problem(rec) if rec["state"] == "on" else None})
         return out
 
+    @staticmethod
+    def _empty(reader, base: str, exc: AppAuthError) -> bool:
+        """Whether a refused read means a repository without a commit. GitHub says so with 409. For a
+        branch that isn't there it can answer 404 or 422, as it does for much else, so the commits are asked."""
+        if exc.status not in (404, 422):
+            return exc.status == 409
+        try:
+            reader.get(f"{base}/commits?per_page=1")
+        except AppAuthError as why:
+            return why.status == 409
+        return False
+
     def inspect(self, installation, repository: str) -> dict:
         """What the set-up needs to know about one repository. GitHub reads only."""
         iid, repo = int(installation), str(repository or "").lower()
@@ -355,7 +367,7 @@ class QADeployments:
                 try:
                     runs = (reader.get(f"{base}/commits/{head}/check-runs?per_page=100") or {}).get("check_runs") or []
                 except AppAuthError as exc:
-                    if mine or exc.status not in (404, 409, 422):
+                    if mine or not self._empty(reader, base, exc):
                         raise
                     runs = []                        # no pull request and no commit yet: there is nothing to have checks
                 for key in {(r.get("name"), (r.get("app") or {}).get("slug")) for r in runs}:
@@ -441,6 +453,8 @@ class QADeployments:
         names = [str(repository).lower()] if repository else list(current)
         if repository and current.get(names[0], {"state": "removed"})["state"] == "removed":
             raise DeployError("QA isn't deployed on that repository.", 404)
+        if seen is not None and not repository:
+            raise DeployError("Name the repository.", 400)
         if seen is not None and current[names[0]]["issued_at"] != seen:
             raise DeployError("QA on that repository was changed since you were asked, so its limits may differ. Ask again.", 409)
         now = self.clock()
