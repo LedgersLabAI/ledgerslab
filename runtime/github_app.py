@@ -154,6 +154,9 @@ class GitHubApp:
             raise AppAuthError("token not restricted to the target repository")
         return InstallationClient(resp["token"], perms, self.transport)
 
+    def installation(self, installation_id: int) -> dict:
+        return self._call("GET", f"/app/installations/{int(installation_id)}", self._jwt())
+
     def all_installations(self) -> list[dict]:
         out, page = [], 1
         while True:

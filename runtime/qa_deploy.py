@@ -296,11 +296,13 @@ class QADeployments:
         self.missions.registry.authorise(iid, repo)
         with self._lock:
             hit = self._readers.get((iid, repo))
-            if hit and self.clock() - hit[0] < READER_S:
+            if hit and self.clock() - hit[0] < READER_S and hit[2] == self._granted(iid):
                 return hit[1]
+        # A token keeps the permissions it was made with, so it lasts only while those are still the ones granted.
+        granted = dict(self._granted(iid))
         reader = self.missions._broker.reader(iid, repo)
         with self._lock:
-            self._readers[(iid, repo)] = (self.clock(), reader)
+            self._readers[(iid, repo)] = (self.clock(), reader, granted)
         return reader
 
     def _granted(self, iid: int) -> dict:

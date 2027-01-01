@@ -528,7 +528,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     ``bugs`` (runtime/bugs.py) records what goes wrong here, when it is set."""
     from .bugs import CODE_FAULTS, misunderstood
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
+    from .workspaces import Reach, WorkspaceError
     team = (hosting or {}).get("team")
+    if team and team.get("workspaces") and jarvis is not None:
+        from .qa_customers import follow
+        follow(team["workspaces"], lambda: getattr(jarvis, "qa_deploy", None))
     public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
     assets = {
@@ -563,6 +567,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/brand.css": ("text/css; charset=utf-8", "brand.css"),
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),
         "/team.js": ("text/javascript; charset=utf-8", "team.js"),
+        "/team.css": ("text/css; charset=utf-8", "team.css"),
+        "/team-qa.js": ("text/javascript; charset=utf-8", "team-qa.js"),
+        "/team-qa.css": ("text/css; charset=utf-8", "team-qa.css"),
     }
     if jarvis is not None:
         # Quadrahelm on display glasses: read only, behind the same sign-in as everything else.
@@ -770,7 +777,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if host not in allowed_hosts:
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/auth/status":
-                return self._json(200, {name: bool(team and team.get(name)) for name in ID_COLUMN})
+                return self._json(200, {**{name: bool(team and team.get(name)) for name in ID_COLUMN},
+                                        "signup": bool(team and team.get("signup"))})
+            if parsed.path == "/auth/github/link":
+                return self._link_github()
             _, _, provider, *rest = parsed.path.split("/")
             if provider not in ID_COLUMN or rest not in ([], ["callback"]):
                 return self._json(404, {"error": "not found"})
@@ -786,6 +796,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except ValueError:
                 query = {}
             clear_state = f"{STATE_COOKIE}=; Max-Age=0" + cookie_flags
+            linking = team["sessions"].linking((query.get("state") or [""])[0]) if provider == "github" else None
             try:
                 user, token = flow.finish(
                     (query.get("code") or [""])[0], (query.get("state") or [""])[0],
@@ -793,8 +804,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except UnprovenEmail as exc:
                 return self._hop("/login?team=unproven&amp;as=" + quote(exc.email, safe=""), [clear_state])
             except TeamError:
-                return self._hop(f"/login?team=failed&amp;via={provider}", [clear_state])
-            admitted = team["invites"].admit(user["id"], user["login"], provider)
+                return self._hop("/?github=failed" if linking else f"/login?team=failed&amp;via={provider}", [clear_state])
+            if linking:   # someone already signed in connected GitHub: who they are here stays the same
+                done = team["sessions"].link(linking, token, user["login"])
+                return self._hop("/?github=connected" if done else "/login", [clear_state])
+            admitted = team["invites"].admit(user["id"], user["login"], provider, bool(team.get("signup")))
             if admitted is None:
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
@@ -802,6 +816,64 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             # The newest sign-in is who you are: it ends an earlier password one in this browser.
             return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags(),
                                    f"{SESSION_COOKIE}=; Max-Age=0" + self._flags()])
+
+        def _link_github(self):
+            """A signed-in customer goes to GitHub to connect it."""
+            person = self._member() if self._trusted() else None
+            if person is None:
+                return self._redirect("/login")
+            if not team.get("github"):
+                return self._redirect("/?github=off")
+            url, binding = team["github"].start(self._callback_uri("github"))
+            team["sessions"].expect_link(person["sid"], parse_qs(urlsplit(url).query)["state"][0])
+            return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600" + self._flags("Lax", "/auth/github")])
+
+        def _reach(self):
+            """None for the operator. For a customer, their workspace and the
+            repositories GitHub says they administer (workspaces.Reach)."""
+            person = self._member()
+            if person is None or not team.get("workspaces"):
+                return None if self._operator() else Reach("", frozenset())
+            missions = getattr(jarvis, "missions", None)
+            return team["workspaces"].reach(person, getattr(missions, "registry", None))
+
+        def _workspace_api(self, method, path):
+            """A customer's own workspace (#447): nothing here takes an id from the browser."""
+            person = self._member()
+            if person is None or not team.get("workspaces"):
+                return self._json(404, {"error": "not found"})
+            if method != ("POST" if path == "/api/workspace/refresh" else "GET"):
+                return self._json(405, {"error": "method not allowed"})
+            missions, workspaces = getattr(jarvis, "missions", None), team["workspaces"]
+            registry, app = getattr(missions, "registry", None), getattr(missions, "app", None)
+            if method == "POST":
+                if not self._trusted() or self.headers.get("X-Requested-With") != "ledgerslab-admin":
+                    return self._json(403, {"error": "untrusted request origin"})
+                token = team["sessions"].token(person["sid"])
+                if not team.get("github") or app is None or registry is None:
+                    return self._json(503, {"error": "Connecting GitHub isn't available here yet."})
+                if not token:
+                    return self._json(409, {"error": "Connect GitHub first."})
+
+                def ask(where):
+                    try:
+                        status, answer = team["github"].ask(token, where)
+                    except TeamError:
+                        status, answer = 502, None
+                    if status == 401:
+                        team["sessions"].link(person["sid"], None, None)
+                        raise WorkspaceError("Your GitHub connection has expired. Connect GitHub again.", 409)
+                    if status != 200:
+                        raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502)
+                    return answer
+                try:
+                    workspaces.refresh(person, ask, registry, app)
+                except WorkspaceError as exc:
+                    return self._json(exc.status, {"error": str(exc)})
+            return self._json(200, {**workspaces.view(person, registry),
+                                    "github": {"available": bool(team.get("github") and app is not None),
+                                               "login": team["sessions"].github(person["sid"])},
+                                    "install_url": getattr(missions, "install_url", None)})
 
         def _team_api(self, method, path):
             if team is None:
@@ -818,7 +890,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if path != "/api/team/people" or not self._signed_in():
                 return self._json(403, {"error": "administrators only"})
             if method == "GET":
-                return self._json(200, {"people": team["invites"].people(),
+                people, customers = team["invites"].people(), team["invites"].customers()
+                running = team["workspaces"].running() if team.get("workspaces") else set()
+                for one in people:   # None: not a customer who has signed in, so there is nothing to switch
+                    who = customers.get(one["id"]) if team.get("workspaces") else None
+                    one["agents"] = None if who is None else who in running
+                return self._json(200, {"people": people, "signup": bool(team.get("signup")),
                                         "signin": {name: bool(team.get(name)) for name in ID_COLUMN}})
             if not self._trusted() or self.headers.get("X-Requested-With") != "ledgerslab-admin":
                 return self._json(403, {"error": "untrusted request origin"})
@@ -837,9 +914,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     result = team["invites"].invite(body.get("login"), str(body.get("role") or "member"), actor)
                 elif body.get("action") == "remove":
                     result = {"removed": team["invites"].remove(body.get("id"), actor)}
+                    account = team["invites"].account(body.get("id"))
+                    if result["removed"] and account and team.get("workspaces"):
+                        team["workspaces"].removed(*account)
+                elif body.get("action") == "agents":
+                    who = team["invites"].customers().get(body.get("id")) if team.get("workspaces") else None
+                    if who is None:
+                        raise TeamError("only a member who has signed in can have agents switched on or off")
+                    team["workspaces"].set_agents(team["workspaces"].of({"via": who[0], "id": who[1]}), body.get("on"), actor)
+                    result = {"agents": body["on"]}
                 else:
-                    raise TeamError("action must be invite or remove")
-            except TeamError as exc:
+                    raise TeamError("action must be invite, remove or agents")
+            except (TeamError, WorkspaceError) as exc:
                 return self._json(400, {"error": str(exc)})
             except (ValueError, TypeError, RecursionError):
                 return self._json(400, {"error": "malformed request"})
@@ -889,6 +975,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._reply(200, kind, administrators if administrator else members)
             if parsed.path.startswith("/api/team/"):
                 return self._team_api("GET", parsed.path)
+            if hosting is not None and parsed.path.startswith("/api/workspace"):
+                return self._workspace_api("GET", parsed.path)
             if parsed.path == "/api/control":
                 if self._admin():
                     self._json(200, centre.view())
@@ -938,6 +1026,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._login(path)
             if hosting is not None and path.startswith("/api/team/"):
                 return self._team_api("POST", path)
+            if hosting is not None and path in ("/api/workspace", "/api/workspace/refresh"):
+                return self._workspace_api("POST", path)
             if hosting is not None and path not in CUSTOMER_QA_POSTS and not self._signed_in() and self._member():
                 return self._json(403, {"error": "administrators only"})
             if path.startswith("/api/jarvis/"):
@@ -1198,14 +1288,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             """QA as this person may use it: all of it for the operator, only their own repositories'
             for a signed-in member (runtime/qa_customers.py), nothing for anybody else. Worked out
             again on every request, so access that ends, ends at once."""
-            if self._operator():
+            mine = self._reach()
+            if mine is None:
                 return jarvis.qa_deploy
-            person = self._member()
-            mine = jarvis.customer(person) if person and jarvis.customer is not None else None
-            if mine is None or jarvis.qa_deploy is None:
+            if not mine.workspace or jarvis.qa_deploy is None:
                 return None
             from .qa_customers import CustomerQA
-            return CustomerQA(jarvis.qa_deploy, *mine)
+            return CustomerQA(jarvis.qa_deploy, mine.workspace, mine.repositories, team["workspaces"].may_run(mine.workspace))
 
         def _qa_deploy(self, act):
             """What it reads names repositories, and what it sends spends money: see ``_my_qa``."""

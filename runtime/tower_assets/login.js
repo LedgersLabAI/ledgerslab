@@ -11,15 +11,26 @@ try { localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ 
   box.hidden = false;
   document.getElementById("with-google").hidden = !status.google;
   document.getElementById("with-github").hidden = !status.github;
+  if (status.signup) document.getElementById("team-note").textContent =
+    "New here? Continue, and you get a workspace of your own. This only tells Quadrahelm who you are.";
+  if (status.signup) {   // customers don't have the administrator password: it waits behind a button
+    const form = document.getElementById("login-form"), open = document.getElementById("as-admin");
+    form.hidden = true; open.hidden = false;
+    open.addEventListener("click", () => { form.hidden = false; open.hidden = true; document.getElementById("token").focus(); });
+  }
   const problem = params.get("team");
   if (problem) {
     const who = (params.get("as") || "").replace(/[^A-Za-z0-9@._%+'-]/g, "").slice(0, 254);
     const provider = params.get("via") === "google" ? "Google" : "GitHub";
     const error = document.getElementById("team-error");
-    error.textContent = problem === "not-invited"
-      ? `${who || "That account"} hasn't been invited yet. Ask AJ to invite it, then try again, or use another account.`
+    error.textContent = problem === "not-invited" && status.signup
+      ? `${who || "That account"} can't sign up at the moment. Try again tomorrow, or use another account.`
+      : problem === "not-invited"
+      ? `${who || "That account"} hasn't been invited yet. Ask an administrator to invite it, then try again, or use another account.`
       : problem === "unproven"
-      ? `Google can't confirm that ${who || "that address"} is still yours, because it isn't a Gmail or Google Workspace address. Ask AJ to invite a Gmail address${status.github ? " or your GitHub username" : ""} instead.`
+      ? `Google can't confirm that ${who || "that address"} is still yours, because it isn't a Gmail or Google Workspace address. ${status.signup
+        ? `Use a Gmail address${status.github ? " or GitHub" : ""} instead.`
+        : `Ask an administrator to invite a Gmail address${status.github ? " or your GitHub username" : ""} instead.`}`
       : `${provider} sign-in didn't finish. Please try again.`;
     error.hidden = false;
   }

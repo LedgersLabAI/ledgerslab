@@ -2,7 +2,7 @@
 // change or remove (docs/qa-deploy.md). The server checks everything again: this page only asks.
 (() => {
   "use strict";
-  window.QuadrahelmQaDeploy = ({h, api, panel, badge, link, go, plural, ago, cgBox, stateBox, refresh, qaState, state}) => {
+  window.QuadrahelmQaDeploy = ({h, api, panel, badge, link, go, plural, ago, cgBox, stateBox, refresh, qaState, state, sync: mine}) => {
     const STEPS = ["Connect GitHub", "Choose repositories", "Set limits", "Deploy"];
     const at = (step) => "#/agents/qa" + (step ? "?step=" + step : "");
     const money = (v) => "$" + Number(v).toFixed(2);
@@ -11,11 +11,11 @@
     const key = (repo) => repo.toLowerCase();
     // What has been chosen so far. Kept while the page is open, so Back loses nothing.
     let draft = null, told = "";
-    // A customer sees only their own: what is running comes from their own list, and GitHub was asked when they connected.
+    // A customer sees only their own: what is running comes from their own list, and GitHub is asked as them (``sync``, from team-qa.js).
     let customer = false, own = null;
     const live = () => customer ? own : state();
     const latest = () => customer ? read("/live").then((v) => { own = v; }, () => { own = {qa_progress: {status: "unavailable"}}; }) : Promise.resolve(refresh());
-    const sync = () => customer ? Promise.resolve() : api("/api/jarvis/missions/sync", {});
+    const sync = mine || (() => api("/api/jarvis/missions/sync", {}));
     const fresh = () => ({repos: new Map(), mode: "review", perPr: null, weekly: null, test: null, setup: "", only: ""});
 
     async function read(path) { return api("/api/jarvis/qa/deployments" + path, undefined, {soft: true}); }
@@ -47,13 +47,14 @@
         if (busy) return;
         busy = true; say.textContent = "Asking GitHub…";
         let d = null, err = null;
-        try { try { await sync(); } catch (_) { /* the read below says what is wrong */ } d = await api("/api/jarvis/github/repositories", undefined, {soft: true}); }
+        try { try { await sync(); } catch (e) { if (customer && e.status === 409) throw e; /* otherwise the read below says what is wrong */ } d = await api("/api/jarvis/github/repositories", undefined, {soft: true}); }
         catch (e) { err = e; }
         busy = false;
         if (!alive()) return;
         say.textContent = "";
         const on = d ? d.installations || [] : [];
         next.disabled = !on.some((i) => i.repositories.length); next.className = "btn" + (next.disabled ? "" : " primary");
+        if (err && customer && err.status === 409) { box.replaceChildren(panel("Connect GitHub", {cls: "qd-gold"}, h("p", {text: err.message}), h("a", {class: "btn primary", href: "/auth/github/link", text: "Connect GitHub"}))); return; }
         if (err) { box.replaceChildren(trouble(err, load)); return; }
         const open = d.install_url ? h("a", {class: "btn " + (on.length ? "" : "primary"), href: d.install_url, target: "_blank", rel: "noopener", text: on.length ? "Connect another account ↗" : "Connect GitHub ↗"}) : null;
         if (on.length) box.replaceChildren(panel("GitHub is connected ✓", {cls: "qd-good"}, on.map((i) => h("div", {},

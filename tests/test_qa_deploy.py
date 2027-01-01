@@ -226,6 +226,22 @@ def test_the_one_to_try_is_found_however_many_are_open(world):
     assert world.host.due() == set()
 
 
+def test_a_permission_just_allowed_works_at_the_next_look(world, monkeypatch):
+    """GitHub keeps a token at the permissions it was made with: an older one is never used again."""
+    real = InstallationClient.get
+
+    def get(self, path):
+        if "/check-runs" in path and "checks" not in self.permissions:
+            raise AppAuthError("GitHub GET returned HTTP 403", 403)
+        return real(self, path)
+    monkeypatch.setattr(InstallationClient, "get", get)
+    world.gh.perms.pop("checks")
+    assert world.host.inspect(7, REPO)["lacks"]["review"] == ["checks"]
+    world.gh.perms["checks"] = "read"
+    seen = world.host.inspect(7, REPO)
+    assert seen["lacks"]["review"] == [] and seen["checks"] == [{"name": "tests", "app": "github-actions"}]
+
+
 def test_a_later_page_of_authors_is_read_too():
     class Many:
         base = "/repos/" + REPO

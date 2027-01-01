@@ -527,7 +527,6 @@ class Jarvis:
         self.reader_kind = reader_kind
         self.bot = bot_login
         self.missions = None  # jarvis_missions.Missions, set by the host when available
-        self.customer = None  # a signed-in member -> (workspace, {(installation, repository)}, may spend), or None
         self.qa_deploy = None  # qa_deploy.QADeployments, set by the host with missions
         from .qa_board import QABoard     # here: it uses this module's helpers
         self.qa_board = QABoard(tower.projects, self._repo_get, handover_key, clock)

@@ -169,3 +169,20 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
             done["sent"] += one["sent"]
             done["failed"] += one["failed"]
     return done
+
+
+def follow(workspaces, qa) -> None:
+    """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
+    for the host's deployments each time, because they are set up after the sign-in is."""
+    from .workspaces import WorkspaceError
+
+    def changed(workspace: str, what: str) -> None:
+        if qa() is None or what not in ("removed", "agents") or (what == "agents" and workspaces.may_run(workspace)):
+            return
+        try:
+            failed = pause_workspace(qa(), workspace, "administrator")["failed"]
+        except DeployError as exc:
+            failed = [{"error": str(exc)}]
+        if failed:
+            raise WorkspaceError("Saved, but this customer's QA may still be running: " + failed[0]["error"])
+    workspaces.changed.append(changed)

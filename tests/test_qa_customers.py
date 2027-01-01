@@ -10,12 +10,14 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from runtime import qa_deploy as qd
 from runtime.jarvis_qa import customer_asks
-from runtime.qa_customers import CustomerQA, pause_workspace
+from runtime.qa_customers import CustomerQA, follow, pause_workspace
+from runtime.workspaces import Reach, WorkspaceError, Workspaces
 from tests.test_jarvis import make_jarvis
 from tests.test_qa_deploy import REPO, pem, world  # noqa: F401  fixtures
 
@@ -134,19 +136,20 @@ def site(tmp_path, world):  # noqa: F811
     from runtime.tower import make_handler
     j, _ = make_jarvis(tmp_path)
     j.missions, j.qa_deploy = world.missions, world.host
-    j.customer = lambda p: {"ann": (ANN, OWNS, True), "bob": (BOB, set(), True)}.get(p["id"])
+    reach = {"ann": Reach(ANN, frozenset(OWNS)), "bob": Reach(BOB, frozenset())}
+    team = {"workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[])}
 
     class Asked(make_handler(j.tower, {"127.0.0.1"}, None, {"session": None, "auth": None, "secure": False, "importer": None,
-                                                         "ingest_secret": b""}, j, None)):
+                                                         "ingest_secret": b"", "team": team}, j, None)):
+        def _reach(self):
+            return reach.get(self.headers.get("X-Who"), Reach("", frozenset()))
+
         def _member(self):
             who = self.headers.get("X-Who")
             return {"id": who, "sid": who, "role": "member"} if who else None
 
         def _signed_in(self):
             return False
-
-        def _gate(self, path):
-            return True
 
         def _caller(self):
             return self.headers.get("X-Who")
@@ -162,6 +165,7 @@ def site(tmp_path, world):  # noqa: F811
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read() or b"{}")
+    ask.base = f"http://127.0.0.1:{httpd.server_address[1]}"
     yield ask
     httpd.shutdown()
     httpd.server_close()
@@ -222,3 +226,23 @@ def test_a_used_up_limit_is_said_plainly_and_raising_it_lets_qa_go_on(world, ann
     put(world, ann, per_pr_usd=3)                                                                # Change, with more
     assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
     assert ann.board()["projects"][0]["pulls"][0]["state"] == "passed"
+
+
+def test_switching_a_customer_off_or_removing_them_stops_their_qa(world, tmp_path):  # noqa: F811
+    spaces = Workspaces(str(tmp_path / "w.db"))
+    mine = {"via": "google", "id": "55"}
+    workspace = spaces.of(mine)
+    follow(spaces, lambda: world.host)
+    for stop in (lambda: spaces.set_agents(workspace, False, "op"), lambda: spaces.removed("google", "55")):
+        spaces.set_agents(workspace, True, "op")
+        put(world, CustomerQA(world.host, workspace, OWNS, spaces.may_run(workspace)))
+        world.at += 1
+        stop()
+        assert world.host.records(fresh=True)[REPO]["state"] == "paused"
+    spaces.set_agents(workspace, True, "op")
+    assert world.host.records(fresh=True)[REPO]["state"] == "paused"            # on again is theirs to press
+    put(world, CustomerQA(world.host, workspace, OWNS, True))
+    world.gh.down = True
+    with pytest.raises(WorkspaceError, match="may still be running"):
+        spaces.set_agents(workspace, False, "op")
+    assert not spaces.may_run(workspace)

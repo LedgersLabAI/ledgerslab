@@ -183,7 +183,7 @@ def test_team_sign_in_is_off_unless_switched_on_and_configured(tmp_path):
         team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a"})
     team = team_from_env(state, None, {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
                                        "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"})
-    assert set(team) == {"invites", "sessions", "github", "google"} and team["google"] is None
+    assert set(team) == {"invites", "sessions", "signup", "workspaces", "github", "google"} and team["google"] is None
     google = {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GOOGLE_CLIENT_ID": "a"}
     with pytest.raises(TeamError):  # half set, even beside a complete GitHub
         team_from_env(state, None, {**google, "LEDGERSLAB_GITHUB_CLIENT_ID": "a",
@@ -249,9 +249,9 @@ def _member_cookie(hosted, login="sam-ledgerslab", code="code-sam", role="member
 
 
 def test_sign_in_button_shows_only_when_on(hosted):
-    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": True}
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": True, "signup": False}
     hosted["team"]["google"] = None
-    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": False}
+    assert json.loads(_call(hosted["base"], "/auth/status")[2]) == {"github": True, "google": False, "signup": False}
     assert _call(hosted["base"], "/auth/google")[0] == 404
 
 
@@ -296,8 +296,12 @@ def test_every_route_is_closed_to_members_unless_listed():
     paths = set(re.findall(r'"(/api/[a-z0-9_/-]+)"', source))
     assert paths, "no routes found"
     opened = {p for p in paths if p in MEMBER_PATHS}
-    assert opened == {"/api/team/me"}
-    assert MEMBER_PATHS == {"/", "/team.js", "/api/team/me", "/logout"}
+    # A customer's QA answers only about their own repositories (tests/test_qa_customers.py).
+    qa = {"/api/jarvis/github/repositories", "/api/jarvis/qa/deployments", "/api/jarvis/qa/deployments/results",
+          "/api/jarvis/qa/deployments/repository", "/api/jarvis/qa/deployments/live"}
+    assert opened == {"/api/team/me", "/api/workspace", "/api/workspace/refresh"} | qa
+    assert MEMBER_PATHS == {"/", "/team.js", "/team.css", "/api/team/me", "/api/workspace", "/api/workspace/refresh",
+                            "/auth/github/link", "/logout", "/team-qa.js", "/team-qa.css", "/qa-deploy.js", "/qa-deploy.css"} | qa
 
 
 def test_removing_the_invite_ends_the_session_at_the_next_request(hosted):
