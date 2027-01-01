@@ -611,8 +611,8 @@ def cli(args) -> int:
     except ElasticRefused as exc:
         _out({"refused": str(exc), "model_calls": 0})
         return 2
-    except ProviderError as exc:          # no model could be asked: the Layer or a key can't be used now
-        _out({"error": str(exc)})
+    except ProviderError as exc:          # the Layer or a key can't be used now. The workflow hides stdout
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
 
 
