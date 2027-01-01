@@ -122,3 +122,22 @@ def test_bad_private_keys_fail_without_leaking(raw, msg):
     with pytest.raises(AppAuthError, match=msg) as exc:
         GitHubApp(APP_ID, raw)
     assert raw not in str(exc.value) or not raw
+
+
+def test_our_installation_is_found_after_the_first_hundred_accounts():
+    from urllib.parse import parse_qs, urlsplit
+    from runtime.github_app import select_installation
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"contents": "read", "metadata": "read"}} for n in range(1, 151)])
+    everyone = gh.installs
+
+    def paged(method, url, headers, body, timeout):
+        query = parse_qs(urlsplit(url).query)
+        size, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+        gh.installs = everyone[(page - 1) * size:page * size]
+        return gh(method, url, headers, body, timeout)
+    app = GitHubApp(APP_ID, PEM, transport=paged)
+    assert select_installation(app, "142")["id"] == 142
+    report, client = verify_readonly(app, "142")
+    assert report.installations_visible == 150 and report.read_only_verified and client is not None
+    with pytest.raises(AppAuthError, match="exactly one"):
+        select_installation(app, None)

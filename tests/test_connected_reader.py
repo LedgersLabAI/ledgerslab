@@ -144,11 +144,12 @@ def test_an_answer_that_arrives_after_disconnecting_is_dropped(tmp_path, cached)
 def test_another_installation_never_reuses_the_old_ones_answers(tmp_path, monkeypatch):
     """Also after a 401, which drops the old token first."""
     r, _, _, _, _, _, _ = setup(tmp_path)
-    connection, sent, status = r._connections[CLIENT], [], [200]
+    connection, sent, status, urls = r._connections[CLIENT], [], [200], []
 
     def opener(url, headers):
         sent.append(headers.get("If-None-Match"))
-        return status[0], {"ETag": "v1"}, b'"client"'
+        urls.append(url)
+        return status[0], {"ETag": "v1", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"client"'
     connection._opener = opener
     r.get("/repos/acme/app/issues")
     status[0] = 401
@@ -158,6 +159,28 @@ def test_another_installation_never_reuses_the_old_ones_answers(tmp_path, monkey
     monkeypatch.setattr(connection, "where", lambda: (8, CLIENT))
     monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client("other"))
     assert r.get("/repos/acme/app/issues") == "client" and sent == [None, "v1", None]
+    first = "https://api.github.com/repos/acme/app/issues"
+    assert urls[0] == urls[2] == first != urls[1]                   # nor the address the old one was sent on to
+
+
+def test_a_late_answer_leaves_nothing_for_the_next_installation(tmp_path, monkeypatch):
+    r, _, _, _, _, _, _ = setup(tmp_path)
+    connection, sent, now = r._connections[CLIENT], [], [7]
+    monkeypatch.setattr(connection, "where", lambda: (now[0], CLIENT))
+    monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client(f"app-{iid}"))
+
+    def opener(url, headers):
+        sent.append((url, headers["Authorization"], headers.get("If-None-Match")))
+        if len(sent) == 1:                                          # while it is on its way, the next one connects and reads
+            now[0] = 8
+            assert r.get("/repos/acme/app/issues") == "client"
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
+    assert r.get("/repos/acme/app/issues") == "client"
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", None)
 
 
 def test_without_a_connection_or_the_app_the_hosts_token_is_used(tmp_path):
@@ -339,3 +362,22 @@ def test_every_setting_the_page_can_have_is_still_told():
     for who in ("automatic", *COMPANIES.values()):
         said = [f"colour {'blue' if who == 'GPT' else '#ff2d2d'}", "theme light", f"answering: {who}", *(f"{k} off" for k in SWITCHES)]
         assert page_look("; ".join(said[:3]) + "; " + ", ".join(said[3:])) == "; ".join(said)
+
+
+@pytest.mark.parametrize("asked_for, name, kept", [
+    ("do it", "Jay", True), ("do it", TITLE.split(" ", 1)[1][:30], False), ("do it", TITLE.split()[1].upper(), False),
+    (f"call me {TITLE.split()[1]}", TITLE.split()[1], True), ("do it", "Explain", True)])
+def test_a_clients_words_dont_become_your_name_unless_you_said_them(tmp_path, asked_for, name, kept):
+    from runtime.jarvis_commands import respond
+    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": [{"act": "name", "to": name}, {"act": "theme", "to": "dark"}]})
+    full = {**j.state(), **{k: v for k, v in state().items() if k != "summary"}}
+    j.state = lambda *a, **k: full
+    with choosing_models("private"):
+        did = respond(j, asked_for)["ui"]
+    assert did == ([{"do": "name", "to": name}] if kept else []) + [{"do": "theme", "to": "dark"}]
+
+
+def test_a_short_colour_is_one_of_the_pages_settings_too():
+    from runtime.jarvis_brain import page_look
+    assert page_look("colour #0af; theme dark") == "colour #0af; theme dark"
+    assert page_look("colour #0af1; theme dark") == page_look("colour #0a; theme dark") == "theme dark"

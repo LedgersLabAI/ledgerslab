@@ -81,8 +81,14 @@ class _Connection(PublicReader):
                     if self._minted is held:
                         self._minted = None
             raise
-        if self.where() != (iid, name):        # GitHub can take a while to answer, too
-            raise LookupError("the connection changed during this read")
+        try:
+            if self.where() != (iid, name):    # GitHub can take a while to answer, too
+                raise LookupError("the connection changed during this read")
+        except LookupError:
+            with self._lock:                   # this late answer was kept as well: the next read starts afresh
+                self._cache.clear()
+                self._moved.clear()
+            raise
         return found
 
 

@@ -224,7 +224,7 @@ def known_id(ref, state):
     return ref if ref in {x.get("id") for key in ("tasks", "agents", "projects") for x in state.get(key, [])} else None
 
 
-LOOK = re.compile(r"\b(?:colour (?:blue|#[0-9a-fA-F]{6})|theme (?:dark|light)|answering: (?:automatic|%s)|(?:%s) (?:on|off))\b"
+LOOK = re.compile(r"\b(?:colour (?:blue|#(?:[0-9a-fA-F]{3}){1,2})|theme (?:dark|light)|answering: (?:automatic|%s)|(?:%s) (?:on|off))\b"
                   % ("|".join(map(re.escape, COMPANIES.values())), "|".join(SWITCHES)))
 
 
@@ -428,7 +428,7 @@ class Brain:
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
-                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                ui = [c for c in changes(move.get("do")) if c["do"] != "name" or not a_clients(c["to"], state, text)] + opened(move.get("open"), state)
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -519,9 +519,19 @@ def a_name(text: str) -> bool:
         c in "'. -" or unicodedata.category(c)[0] in "LM" for c in text)
 
 
+def a_clients(name: str, state, said: str) -> bool:
+    """Whether ``name`` is words out of a client's task that the person didn't say. What you are called goes
+    to every model later, so an answer on "Private" can't carry a client's words there."""
+    plain = lambda x: " " + " ".join(re.findall(r"\w+", str(x or "").lower())) + " "  # noqa: E731
+    want = plain(name)
+    written = (x for key in ("tasks", "attention", "signals") for t in state.get(key, []) if t.get("project") not in (None, OWN)
+               for x in (t.get("title"), t.get("text"), (t.get("attention") or {}).get("reason"), *(t.get("blockers") or [])))
+    return want not in plain(said) and any(want in plain(x) for x in written)
+
+
 def changes(asked) -> list[dict]:
     """The changes to the page an answer asks for, each checked against a fixed
-    list. They only touch the administrator's own page and are never sent anywhere."""
+    list. They only touch the administrator's own page; the settings among them are told to a model later."""
     out = []
     for c in (asked if isinstance(asked, list) else [asked])[:MAX_CHANGES]:
         if not isinstance(c, dict):

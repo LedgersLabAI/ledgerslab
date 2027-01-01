@@ -129,7 +129,8 @@ class GitHubApp:
         return self._call("GET", "/app", self._jwt())
 
     def installations(self) -> list[dict]:
-        return self._call("GET", "/app/installations?per_page=100", self._jwt())
+        """Every one: with more than a page of accounts, ours can be on any of them."""
+        return self.all_installations()
 
     def readonly_token(self, installation: dict,
                        repository: str | None = None) -> "InstallationClient":
