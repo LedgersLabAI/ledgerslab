@@ -76,7 +76,7 @@ A reviewer that answers and a fixer that finishes therefore matter more today th
 Switch: repository variable `LEDGERSLAB_QA_CHECK` = `on`. It covers Ledger's Lab's own pull requests, not the other repositories.
 
 1. A review asks for changes. Its `blocker` and `major` findings about files in the change go to **one other vendor** in one request (at most 12 findings). It never wrote or fixed the change, and never gets a finding it raised itself.
-2. For each finding it answers real, false or unsure. "False" counts only with a **quote of code that QA itself finds** in the files it showed, at the reviewed head. Only code counts as proof: comments, docstrings and the text of strings don't. Findings in Python, JavaScript and CSS files can be checked; in any other file, such as YAML or Markdown, they always stand.
+2. For each finding it answers real, false or unsure. "False" counts only with a **quote of code that QA itself finds** in the files it showed, at the reviewed head. Only code counts as proof: comments, docstrings, and the text of strings and regular expressions don't. Findings in Python, JavaScript and CSS files can be checked; in any other file, such as YAML or Markdown, they always stand.
 3. A disproved **major** finding is dropped. It stays in the signed record and in the comment: who raised it, who disproved it, why, and the quote.
 4. A disproved **blocker** is never dropped. If only disputed blockers are left, a person decides, and no fixer is paid.
 5. If nothing else blocks, the verdict becomes a pass. The mutation check still runs. A failed CI run, an open checklist item or an unmet criterion still blocks.
