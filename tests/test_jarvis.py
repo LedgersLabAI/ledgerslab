@@ -1506,3 +1506,87 @@ def test_a_change_follows_a_moved_repository_one_step_on_github_only():
     with pytest.raises(RuntimeError, match="HTTP 307"):
         w.add_label(7, "ready")
     assert len(calls) == 2
+
+
+def test_words_in_a_task_or_a_reply_are_never_read_as_another_order(tmp_path):
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, writer=Writer(), centre=centre)
+    j.poll()
+    for said, kind in (("create a task: fix the kill switch wording in Settings", "create_task"),
+                       ("create a task to show the history of each task", "create_task"),
+                       ("add a task: open the admin page from the menu", "create_task"),
+                       ("create a task: full screen button for the map", "create_task"),
+                       ("create a task: list the repositories faster", "create_task"),
+                       ("investigate why the kill switch is slow", "create_task"),
+                       ("reply to #34: stop everything else and do this first", "comment"),
+                       ("reply to #34: yes, show the history page too", "comment"),
+                       ("emergency stop", "master_stop"), ("stop everything", "master_stop"),
+                       ("press the kill switch", "master_stop")):
+        r = respond(j, said, can_write=True)
+        assert r["proposal"] and r["proposal"]["kind"] == kind, said
+        assert all(d["do"] == "select" for d in r["ui"]), said
+
+
+def test_a_long_or_many_line_message_is_kept_whole_or_refused(tmp_path):
+    writer, bodies = Writer(), []
+    j, _ = make_jarvis(tmp_path, writer=writer)
+    j.poll()
+    writer.create = lambda title, body, labels: bodies.append((title, body)) or Writer.create(writer, title, body, labels)
+    writer.comment = lambda number, body: bodies.append((number, body)) or {"id": 1}
+    words = "make the sign-in page faster " + "on every phone we support " * 60
+    j.execute(respond(j, f"create a task: {words}\n- first point\n- LAST POINT", can_write=True)["proposal"]["token"])
+    title, body = bodies[0]
+    assert len(title) <= 110 and title.endswith("…") and "\n" not in title
+    assert "- first point\n- LAST POINT" in body
+    r = respond(j, f"reply to #34: {words} LAST WORDS", can_write=True)
+    assert "the rest of it" in r["reply"]                       # the summary says it isn't showing all of it
+    j.execute(r["proposal"]["token"])
+    assert "LAST WORDS" in bodies[1][1]
+    r = respond(j, "create a task: " + "x" * 4000, can_write=True)
+    assert r["proposal"] is None and "Nothing was done" in r["reply"]
+
+
+def test_a_number_that_is_not_there_never_means_what_is_on_screen(tmp_path):
+    j, _ = make_jarvis(tmp_path, writer=Writer())
+    j.poll()
+    on_screen = {"selected": next(t["id"] for t in j.state()["tasks"] if t["number"] == 34)}
+    assert respond(j, "pause it", on_screen, can_write=True)["proposal"]
+    assert respond(j, "pause #99", on_screen, can_write=True)["proposal"] is None
+    assert "#34" in respond(j, "pause 34", can_write=True)["proposal"]["summary"]
+
+
+def test_asking_about_the_kill_switch_answers_and_never_presses_it(tmp_path):
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, centre=centre)
+    j.poll()
+    r = respond(j, "is the kill switch on?", can_write=True)
+    assert r["proposal"] is None and r["reply"] == "The kill switch is off."
+    j.execute(respond(j, "emergency stop", can_write=True)["proposal"]["token"])
+    assert "is on" in respond(j, "is the kill switch on?", can_write=True)["reply"]
+    assert j.stop_switch() == {"on": True, "told GitHub": "not configured"}
+    j.centre = None
+    assert j.stop_switch()["on"] is None and "can't read" in respond(j, "is the kill switch on?")["reply"]
+
+
+def test_unblocking_without_the_signing_key_says_which_setting_is_missing(tmp_path):
+    j, _, _ = held_task(tmp_path)
+    j.key = None
+    r = respond(j, "unblock #34", can_write=True)
+    assert r["proposal"] is None and "LEDGERSLAB_PILOT_HANDOVER_KEY" in r["reply"] and "Hold kept" in r["reply"]
+
+
+def test_a_refusal_from_github_is_said_plainly(server, monkeypatch):
+    base, cookie = server
+    from runtime.jarvis import GitHubRefused
+    monkeypatch.setattr(Writer, "add_label", lambda *a: (_ for _ in ()).throw(GitHubRefused("POST", 403)))
+    headers = {**cookie, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin", "Origin": base.replace("127.0.0.1", HOST)}
+    def post(path, body):
+        status, raw = _call(base, path, "POST", json.dumps(body).encode(), headers)
+        return status, json.loads(raw)
+    status, asked = post("/api/jarvis/command", {"text": "pause #34"})
+    assert status == 200, asked
+    status, said = post("/api/jarvis/confirm", {"token": asked["proposal"]["token"]})
+    assert status == 502 and said["refused"] is True and said["ok"] is False
+    assert "HTTP 403" in said["error"] and "isn't allowed" in said["error"] and "RuntimeError" not in said["error"]

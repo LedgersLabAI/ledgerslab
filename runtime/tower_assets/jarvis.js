@@ -3015,11 +3015,8 @@
   async function confirmPending(proposal) {
     proposal = proposal || pending;
     if (!proposal) return;
-    let reason = "";
-    if (proposal.kind === "master_stop") {
-      reason = window.prompt("Reason for the emergency stop (recorded in the audit log):", "Emergency stop via Quadrahelm") || "";
-      if (!reason.trim()) { say("jarvis", "Cancelled: a reason is required for the kill switch."); return; }
-    }
+    // An emergency stop takes one yes, spoken or pressed: a box asking for a reason would hold it up.
+    const reason = proposal.kind === "master_stop" ? "Emergency stop via Quadrahelm" : "";
     pending = null;
     const busy = say("jarvis", "Working on it", {busy: true});
     try {
@@ -3028,12 +3025,15 @@
         const task = state.tasks.find(t => t.project === res.project && t.number === res.number);
         if (task) { followups.set(task.id, res); renderRecovery(); }
       }
-      Object.assign(busy, {busy: false, text: res.message, err: res.ok === false, at: Date.now()}); renderConvo(); speak(res.message, voiceTurn);
+      Object.assign(busy, {busy: false, text: res.message, err: res.ok === false, at: Date.now()}); remember("it", res.message); renderConvo(); speak(res.message, voiceTurn);
       setTimeout(refresh, 1500);
-    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "Couldn't confirm the result. Check GitHub before trying again. " + err.message, at: Date.now()}); renderConvo(); }
+    } catch (err) {
+      const text = err.data && err.data.refused ? err.message : "Couldn't confirm the result. Check GitHub before trying again. " + err.message;
+      Object.assign(busy, {busy: false, err: true, text, at: Date.now()}); remember("it", text); renderConvo(); speak(text, voiceTurn);
+    }
     if (current && current.update) current.update();
   }
-  function cancelPending() { pending = null; say("jarvis", "Cancelled. Nothing was changed."); if (current && current.update) current.update(); }
+  function cancelPending() { pending = null; remember("it", "Cancelled. Nothing was changed."); say("jarvis", "Cancelled. Nothing was changed."); if (current && current.update) current.update(); }
   let lastActivity = null;
   function reply(res, busy) {
     pending = res.proposal || null;   // only the latest answer's own proposal can be agreed to

@@ -22,7 +22,16 @@ from .providers import ANOTHER_COMPANY, ProviderError, company_choice, model_cho
 log = logging.getLogger("ledgerslab.jarvis.commands")
 
 WAKE = re.compile(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:quadrahelm|quadra\s*helm|jarvis)[\s,.:!-]*", re.I)
-NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item)\s+#?)([1-9][0-9]{0,6})\b", re.I)
+NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item|pause|resume|unpause|unblock|hold|prioriti[sz]e|deprioriti[sz]e|mark)\s+#?)"
+                    r"([1-9][0-9]{0,6})\b", re.I)
+MAX_SAID = 4000      # one message, or one command from the model: a task's description or a reply is kept whole
+# A new task, an investigation or a reply carries words of its own. They are never read as another order, so a task
+# about the kill switch is not a request to press it.
+CARRIES_WORDS = re.compile(
+    r"(?:please\s+)?(?:(?:create|add)(?:\s+(?:a|an|another|new|the))*\s+(?:task|issue|investigation|research mission)\b"
+    r"|(?:start|open|assign)(?:\s+(?:a|an|another|new|the))*\s+(?:task|issue|investigation|research mission)\s*:"
+    r"|investigate\s|look into\s|assign (?:two|2|some|more)? ?agents? to investigate\s"
+    r"|(?:reply|respond|answer|tell)\s+(?:to\s+|on\s+)?(?:#|task\s+|issue\s+)?[1-9][0-9]{0,6}\s*[:,-])", re.I)
 THIS = re.compile(r"\b(this|that|it|selected|current one)\b", re.I)
 PROJECT_WORDS = {"caliber": "Caliber", "ledger": "Ledger’s Lab", "ledgers": "Ledger’s Lab",
                  "ledger's": "Ledger’s Lab", "lab": "Ledger’s Lab", "arena": "Arena"}
@@ -68,8 +77,8 @@ def _subject(jarvis, state, text, context):
     project = _project(text, context, state)
     if m:
         task = jarvis.find_task(state, project, int(m[1])) or jarvis.find_task(state, None, int(m[1]))
-        if task:
-            return "task", task
+        # A number that isn't there is never answered with whatever is on screen instead.
+        return ("task", task) if task else (None, None)
     for agent in state["agents"]:
         names = {agent["peer"].lower(), (agent["vendor"] or "").lower(), agent["name"].lower()}
         if any(n and re.search(rf"\b{re.escape(n)}\b", text.lower()) for n in names):
@@ -669,7 +678,10 @@ def held(exc) -> str:
 def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, attachment=None,
             _brain=True):
     context = context or {}
-    raw = (text or "").strip()[:500]
+    raw = (text or "").strip()
+    if len(raw) > MAX_SAID:
+        return {"reply": f"That's {len(raw):,} characters, and I can take {MAX_SAID:,} at a time. Nothing was done. "
+                         "Please send a shorter version.", "ui": [], "proposal": None, "subject": None, "heard": raw[:500]}
     text = WAKE.sub("", raw).strip()
     low = text.lower()
     state = jarvis.state()
@@ -755,28 +767,35 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             res["assistant_failed"] = True
             return res
 
+    carries = CARRIES_WORDS.match(text)
     # -- navigation ---------------------------------------------------------
     for pattern, view in ((r"dependenc", "dependencies"), (r"collaborat", "collaboration"),
                           (r"execution|workstream|parallel", "execution")):
-        if re.search(r"\b(show|open|switch|display|view)\b", low) and re.search(pattern, low):
+        if not carries and re.search(r"\b(show|open|switch|display|view)\b", low) and re.search(pattern, low):
             ui("view", view=view)
             out["reply"] = f"Showing the {view} view."
             return out
-    if re.search(r"\b(full ?screen|immersive)\b", low):
+    if not carries and re.search(r"\b(full ?screen|immersive)\b", low):
         ui("fullscreen")
         out["reply"] = "Going full screen."
         return out
-    if re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
+    if not carries and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
         ui("navigate", href="/admin")
         out["reply"] = "Opening the Control Centre."
         return out
-    if re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
+    if not carries and re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
         ui("section", section="replay")
         out["reply"] = "Opening the execution replay. Replayed events are historical, not live."
         return out
 
     # -- emergency stop (confirmation required; resume only in the Control Centre)
-    if re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
+    if not carries and re.search(r"\bkill switch\b", low) and re.match(r"(?:is|are|was|has|did|does|what|why|when|how)\b", low):
+        switch = jarvis.stop_switch()       # a question about it is never a request to press it
+        out["reply"] = ("I can't read the kill switch on this host." if switch["on"] is None else
+                        "The kill switch is on: no new work starts and no model is asked." if switch["on"] else
+                        "The kill switch is off.")
+        return out
+    if not carries and re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out
@@ -790,7 +809,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         return _proposal(jarvis, state, out, propose, m.group(1).lower(), m.group(2).lower(), m.group(3))
 
     # -- missions on connected repositories (read-only planning) -------------
-    if re.search(r"\b(show|open|list)\b.*\b(missions?|connections?|connected repos|repositories)\b", low):
+    if not carries and re.search(r"\b(show|open|list)\b.*\b(missions?|connections?|connected repos|repositories)\b", low):
         ui("section", section="missions")
         out["reply"] = ("Opening missions." if getattr(jarvis, "missions", None) is not None
                         else "Missions are switched off on this host.")
@@ -807,9 +826,9 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     # -- create a task --------------------------------------------------------
     m = re.match(r"(?:please\s+)?(?:create|add|start|open|give (?:it|them|the workforce)|assign)"
                  r"(?:\s+(?:a|an|another|new|the))*\s+(task|issue|investigation|research mission|mission)"
-                 r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I)
-    m2 = re.match(r"(?:investigate|look into)\s+(.+)", text, re.I) or \
-        re.match(r"assign (?:two|2|some|more)? ?agents? to investigate\s+(.+)", text, re.I)
+                 r"(?:\s+(?:to|for|on|about))?\s*[:,-]?\s*(.+)", text, re.I | re.S)
+    m2 = re.match(r"(?:investigate|look into)\s+(.+)", text, re.I | re.S) or \
+        re.match(r"assign (?:two|2|some|more)? ?agents? to investigate\s+(.+)", text, re.I | re.S)
     if m or m2:
         investigation = bool(m2) or (m and m[1].lower() in ("investigation", "research mission", "mission"))
         what = (m[2] if m else m2[1]).strip().rstrip(".")
@@ -843,8 +862,10 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = (f"I can only create tasks on Ledger's Lab for now; {project} has its own dispatch "
                             "with separate approval.")
             return out
-        title = ("Investigate: " if investigation else "") + what[0].upper() + what[1:]
-        title = title[:110]
+        line = what.split("\n", 1)[0].strip()
+        title = ("Investigate: " if investigation else "") + line[0].upper() + line[1:]
+        if len(title) > 110:
+            title = title[:109].rsplit(" ", 1)[0].rstrip(" ,;:.") + "…"
         body = (f"{'Investigate and report findings on' if investigation else 'Task'}: {what}.\n\n"
                 "## Acceptance criteria\n"
                 + ("- A Markdown report under `docs/` that states the question, the evidence gathered, "
@@ -874,10 +895,11 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             out["reply"] = ("I can reply on Ledger's Lab tasks only, and only when writes are configured."
                             if task is not None or jarvis.writer is None else f"I can't find #{m.group(1)} on Ledger's Lab.")
             return out
-        body = m.group(2).strip()[:2000] + "\n\n_Reply from the administrator through Quadrahelm._"
+        body = m.group(2).strip() + "\n\n_Reply from the administrator through Quadrahelm._"
         ui("select", id=task["id"])
         return propose({"kind": "comment", "number": task["number"], "project": task["project"], "body": body},
-                       f"I'll post your reply on #{task['number']} as a comment: “{m.group(2).strip()[:160]}”.")
+                       f"I'll post your reply on #{task['number']} as a comment: “{m.group(2).strip()[:160]}"
+                       + ("…” and the rest of it." if len(m.group(2).strip()) > 160 else "”."))
     if re.search(r"\b(let (it|.{1,20}) continue|unblock|clear (the )?needs-human|remove (the )?needs-human|"
                  r"approve (it|#|task))", low):
         if kind != "task":

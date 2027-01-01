@@ -738,3 +738,21 @@ def test_a_reply_has_room_but_never_more_than_the_administrators_limit(tmp_path,
     j.assistant = Assistant(layer(sent, budget=budget(BudgetPolicy(total_usd=10.0, max_output_tokens=limit))))
     assert respond(j, "what's up?")["reply"] == "All quiet."
     assert sent.calls[0][3]["max_tokens"] == asked
+
+
+def test_the_model_sees_the_whole_message_and_the_kill_switch(tmp_path):
+    j, model, _ = brainy(tmp_path, {"tool": "state"}, {"answer": "It's off."}, {"answer": "Off."})
+    j.stop_switch = lambda: {"on": False, "told GitHub": "confirmed"}
+    respond(j, "is the kill switch on? " + "and more " * 200 + "LAST WORDS")
+    assert "LAST WORDS" in model.prompts[0][1]
+    assert '"kill switch": {"on": false, "told GitHub": "confirmed"}' in model.prompts[1][1]
+    respond(j, "is the kill switch on?", {"spoken": "yes"})
+    assert '"kill switch": {"on": false' in model.prompts[2][1]
+
+
+def test_a_long_task_from_the_model_reaches_github_whole(tmp_path):
+    writer, bodies = Writer(), []
+    writer.create = lambda title, body, labels: bodies.append(body) or Writer.create(writer, title, body, labels)
+    j, _, _ = brainy(tmp_path, {"command": "create a task: show the history faster. " + "Detail. " * 150 + "LAST WORDS"}, writer=writer)
+    j.execute(respond(j, "yes, have the agents build that", can_write=True)["proposal"]["token"])
+    assert "LAST WORDS" in bodies[0]
