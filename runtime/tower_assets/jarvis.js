@@ -87,22 +87,26 @@
   const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } keepMine(); };
   // What is remembered about you is kept with your sign-in (runtime/personal.py), so it follows you to any device and
   // nobody else sees it. This browser holds a copy of your name, how it sounds and your colour, for a quick start.
-  let me = null, meFault = "", meSent = "", meRead = 0, meSaves = 0;
+  let me = null, meFault = "", meSent = "", meRead = 0, meSaves = 0, meSaving = 0;
   const mineNow = () => ({name: String(prefs.callMe || ""), sound: prefs.sayAs && prefs.sayAs.name === prefs.callMe ? prefs.sayAs.as : "", look: prefs.look || ""});
   // Everything kept about you, in words: what you asked for, and what was learnt by itself.
   const knownOfMe = () => (me ? [...me.facts, ...(me.rules || []), ...(me.learned || []).map((n) => n.text)] : []);
   // Notes are learnt after you stop talking, so the page reads them again when you open it, and while it is open.
   async function rereadMine() {
-    if (!me || Date.now() - meRead < 10000) return; meRead = Date.now();
+    if (!me || meSaving || Date.now() - meRead < 10000) return; meRead = Date.now();
     const was = JSON.stringify(me), saves = meSaves;
-    try { const d = await api("/api/jarvis/me", undefined, {soft: true}); if (saves !== meSaves) return; me = d; } catch (_) { return; }      // a save since then is newer      // what was read before stays
+    let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (_) { return; }      // what was read before stays
+    if (saves !== meSaves) return;                  // a save since then is newer
+    // A name or colour changed on another device counts here too, unless a change made here is still unsaved.
+    if (JSON.stringify(mineNow()) === meSent) { takeMine(d); applyLook(); } else me = d;
     if (route().name === "you" && JSON.stringify(me) !== was && !document.activeElement.matches("#view input")) mount();
   }
   function takeMine(d) { me = d; prefs.callMe = d.name; prefs.sayAs = d.sound ? {name: d.name, as: d.sound} : null; prefs.look = d.look; prefs.meOf = d.tag; meSent = JSON.stringify(mineNow()); savePrefs(); }
   function keepMine() { if (!me) return; const now = JSON.stringify(mineNow()); if (now === meSent) return; meSent = now; tellMine(JSON.parse(now)).catch(() => { meSent = ""; }); }
   async function tellMine(asked) {
-    try { const d = await api("/api/jarvis/me", asked); meSaves++; me = {...d, known: true}; meFault = ""; meRead = Date.now(); return d; }
-    catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { if (state && (asked.ignore || asked.unignore)) renderChrome(); if (["you", "settings", ...(asked.ignore || asked.unignore ? ["needs-you", "dashboard"] : [])].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
+    meSaves++; meSaving++;
+    try { const d = await api("/api/jarvis/me", asked); me = {...d, known: true}; meFault = ""; meRead = Date.now(); return d; }
+    catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { meSaving--; if (state && (asked.ignore || asked.unignore)) renderChrome(); if (["you", "settings", ...(asked.ignore || asked.unignore ? ["needs-you", "dashboard"] : [])].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
   }
   async function loadMine() {
     let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (err) { meFault = "What I remember about you couldn't be read: " + err.message; if (route().name === "you") mount(); return; }
@@ -3159,7 +3163,7 @@
     if (!me) return "I can't reach what I remember about you just now, so I haven't changed it.";
     const same = (state ? state.tasks : []).filter((t) => t.number === number), had = (me.ignored || []).filter((x) => x.number === number);
     if (!on && !had.length) return `I wasn't ignoring ${number}.`;
-    if (on && state && !same.length && !state.prs.some((p) => p.number === number)) return `I can't see anything numbered ${number}, so I haven't changed anything.`;
+    if (on && !same.length && !(state && state.prs.some((p) => p.number === number))) return `I can't see anything numbered ${number}, so I haven't changed anything.`;
     // The same number in two projects: the one on screen, or the one that was asking for you, or both.
     const here = same.filter(inProject), loud = here.filter((t) => t.attention), one = [loud, here, same].find((l) => l.length === 1), what = {number, project: on && one ? one[0].project : ""};
     return {saved: tellMine({[on ? "ignore" : "unignore"]: what}), back: () => (on ? tellMine({unignore: what}) : had.reduce((p, x) => p.then(() => tellMine({ignore: x})), Promise.resolve())).catch(unsaved)};

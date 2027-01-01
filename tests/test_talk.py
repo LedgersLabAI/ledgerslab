@@ -124,7 +124,7 @@ def test_it_is_told_to_ignore_one_numbered_thing():
     on = ["Ignore issue 354", "Ignore issue, Jo. 354.", "Please ignore #354", "Stop bringing up task 354", "Don't mention 354 again", "never talk about issue number 354", "I told you to ignore 354"]
     off = ["Stop ignoring 354", "bring back issue 354", "Bring 354 back please"]
     assert about(*on) == [{"do": "ignore", "number": 354}] * len(on) and about(*off) == [{"do": "unignore", "number": 354}] * len(off)
-    other = ["Ignore the first 3", "ignore the last 2 messages", "Ignore 354 and open 355", "Don't show me 3 tasks", "Create a task: ignore issue 354", "ignore the issue in 354", "pause 354", "Ignore task after 354", "Ignore task before 354", "ignore issue jo 354"]
+    other = ["Ignore the first 3", "ignore the last 2 messages", "Ignore 354 and open 355", "Don't show me 3 tasks", "Create a task: ignore issue 354", "ignore the issue in 354", "pause 354", "Ignore task after 354", "Ignore task before 354", "ignore issue jo 354", "Ignore issue, NOT #354", "Ignore issue, Not. 354", "Ignore issue, Jo 354"]
     assert about(*other) == [None] * len(other)
 
 

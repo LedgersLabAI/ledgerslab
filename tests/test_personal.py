@@ -74,6 +74,17 @@ def test_a_year_unused_is_deleted(tmp_path):
     assert p.get("old")["known"] is False and p.get("new")["known"]
 
 
+def test_one_that_is_read_but_never_changed_is_in_use(tmp_path):
+    now = [0.0]
+    people = People(EventLog(str(tmp_path / "e.db"), lambda: now[0]))
+    people.change("a", {"ignore": {"number": 354}})
+    for _ in range(3):
+        now[0] += 200 * 86400
+        people.get("a")
+        people.change("b", {"name": "Jo"})                          # a write clears what is a year old
+    assert people.get("a")["ignored"] == [{"number": 354, "project": ""}]
+
+
 def test_the_model_can_keep_and_drop_facts_only_as_plain_text():
     assert changes([{"act": "remember", "to": "Likes  tea"}, {"act": "forget", "to": "Likes tea"}, {"act": "remember", "to": "x" * 141}]) == [
         {"do": "remember", "to": "Likes tea"}, {"do": "forget", "to": "Likes tea"}]
@@ -149,6 +160,11 @@ def test_a_task_is_ignored_in_its_own_project_until_it_is_brought_back(people):
     for bad in (354, {"number": "354"}, {"number": True}, {"number": 0}, {}):
         with pytest.raises(Refused):
             people.change("a", {"ignore": bad})
+
+
+def test_ignored_everywhere_stays_so_when_one_project_is_named(people):
+    people.change("a", {"ignore": {"number": 354}})
+    assert people.change("a", {"ignore": {"number": 354, "project": "One"}})["ignored"] == [{"number": 354, "project": ""}]
 
 
 def test_an_ignored_task_is_not_brought_up_but_can_still_be_asked_about():

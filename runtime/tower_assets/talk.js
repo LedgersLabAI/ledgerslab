@@ -83,7 +83,7 @@
     }
     // "Ignore issue 354", and what a microphone makes of it: "Ignore issue, Jo. 354." Only a whole sentence about one number,
     // and a word before the number is passed over only when commas and a capital set it apart as a name.
-    const said = plain(raw.replace(/,\s*\p{Lu}[\p{L}'-]*[.,]?\s+(?=#?\d)/u, " "));
+    const said = plain(raw.replace(/,\s*(\p{Lu}[\p{Ll}'-]+)[.,]\s+(?=#?\d)/u, (all, word) => (/^(?:not|no|never|except|but|only|after|before|until|unless)$/i.test(word) ? all : " ")));
     const lead = "^(?:(?:please|quadrahelm|ok|okay|no|and|just|can you|could you|i said|i told you to|you should) )*", item = "(?:(?:the )?(?:issue|task|number|ticket|bug|pr|pull request)(?: number)? )?(\\d{1,7})";
     const aside = said.match(new RegExp(lead + "(?:(?:ignore|set aside)|(?:stop|quit) (?:mentioning|bringing up|talking about|telling me about|showing me|reminding me (?:about|of))|(?:don'?t|do not|never) (?:mention|bring up|talk about|tell me about|show me|remind me (?:about|of))) " + item + "(?: (?:again|please|any ?more|for now|from now on|now|at all|ever|ok|okay))*$"));
     if (aside) return {do: "ignore", number: Number(aside[1])};

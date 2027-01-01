@@ -130,8 +130,11 @@ class People:
 
     def get(self, key) -> dict:
         """Their memory; ``known`` is False when there is none yet."""
+        now = self.clock()
         with self._lock:
             found = self._read(key)
+            # Reading it is using it: somebody who talks here every day must not lose it for having changed nothing in a year.
+            self.db.execute("UPDATE jarvis_people SET ts=? WHERE k=? AND ts<?", (now, key, now - 86400))
         return {**(found or EMPTY), "known": found is not None}
 
     def change(self, key, asked: dict) -> dict:
@@ -171,6 +174,8 @@ class People:
                     number, where = what.get("number"), _safe(what.get("project"), 80)
                     if type(number) is not int or not 0 < number < 10_000_000:
                         raise Refused("Which task? Give me its number.")
+                    if field == "ignore" and {"number": number, "project": ""} in ignored:
+                        continue                # already ignored in every project
                     ignored = [x for x in ignored if x["number"] != number or field == "unignore" and where and x["project"] not in ("", where)
                                or field == "ignore" and x["project"] not in ("", where)]
                     if field == "ignore":

@@ -56,11 +56,15 @@ class Timer:
     made = []
 
     def __init__(self, wait, run, args):
-        self.wait, self.run, self.args, self.cancelled = wait, run, args, False
+        self.wait, self.run, self.args, self.started, self.cancelled = wait, run, args, False, False
         Timer.made.append(self)
 
     def start(self):
-        pass
+        self.started = True
+
+    def fire(self):
+        assert self.started and not self.cancelled
+        self.run(*self.args)
 
     def cancel(self):
         self.cancelled = True
@@ -91,9 +95,9 @@ def test_it_waits_for_the_pause_then_reads_the_whole_sentence_once(tmp_path):
     who.heard("a", "google", "I want you to learn improvements I want to do in Quadrahelm, my")
     who.heard("a", "google", "patterns and how I talk")
     assert [t.cancelled for t in Timer.made] == [True, False] and not assistant.provider.calls
-    assert [t.wait for t in Timer.made] == [90.0, 90.0]
+    assert [(t.wait, t.started) for t in Timer.made] == [(90.0, True)] * 2
     for _ in range(2):                                                  # the second time, nothing is waiting any more
-        Timer.made[-1].run(*Timer.made[-1].args)
+        Timer.made[-1].fire()
     (asked, choice, company), = assistant.provider.calls
     assert len(asked["they said"]) == 2 and (choice, company) == ("private", None)
     assert texts(people) == ["Wants a memory that learns"] and assistant.counted == 1
@@ -123,6 +127,19 @@ def test_forgetting_while_the_model_reads_wins(tmp_path):
     who.heard("a", "google", "I like tea")
     who.learn("a")
     assert len(assistant.provider.calls) == 1 and texts(people) == []
+
+
+def test_what_is_said_while_forgetting_is_saved_does_not_bring_it_back(tmp_path):
+    who, people, assistant = learner(tmp_path)
+    people.learnt("a", [note("Likes tea")])
+
+    def change():
+        who.heard("a", "google", "I like tea")                          # another request, before the change is saved
+        return people.change("a", {"forget": "likes tea"})
+    assert who.without_what_waits("a", change)["learned"] == [] and who._waiting == {}
+    assert Timer.made[-1].cancelled
+    who.learn("a")
+    assert not assistant.provider.calls
 
 
 def test_a_note_they_removed_is_not_learnt_again_but_they_can_still_ask_for_it(tmp_path):

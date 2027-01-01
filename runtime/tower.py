@@ -1335,10 +1335,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 key, via, _ = self._me()
                 if body.get("learning") is True and learner.why_not(via):
                     return self._json(422, {"error": learner.why_not(via)})
-                if "forget" in body or "learning" in body:
-                    learner.drop(key)           # first, or what was just said would bring it back
                 try:
-                    return self._json(200, self._mine(people.change(key, body)))
+                    if "forget" in body or "learning" in body:
+                        mine = learner.without_what_waits(key, lambda: people.change(key, body))
+                    else:
+                        mine = people.change(key, body)
+                    return self._json(200, self._mine(mine))
                 except Refused as exc:
                     return self._json(422, {"error": str(exc)})
             if path == "/api/jarvis/command":

@@ -101,6 +101,15 @@ class Learner:
         if timer:
             timer.cancel()
 
+    def without_what_waits(self, key: str, change):
+        """Make a change to their memory that what they said before it must not undo. Words are dropped before, so an
+        answer on its way is ignored, and after, for those that came in while it was being saved."""
+        self.drop(key)
+        try:
+            return change()
+        finally:
+            self.drop(key)
+
     def learn(self, key: str) -> None:
         with self._lock:
             said, turn = self._waiting.pop(key, []), self._turn.get(key, 0)

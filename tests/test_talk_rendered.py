@@ -678,18 +678,21 @@ def test_what_it_learnt_is_listed_by_kind_and_each_note_can_go(page):
             asked = route.request.post_data_json
             sent.append(asked)
             if "learning" in asked:
-                mine.update(learning=asked["learning"], learned=[
-                    {"id": "1", "kind": "building", "text": "Wants a memory that learns", "first": 1, "last": 1.8e9, "times": 3},
-                    {"id": "2", "kind": "talks", "text": "Likes short answers", "first": 1, "last": 1.8e9, "times": 1}])
+                mine.update(learning=asked["learning"])
             if "forget" in asked:
                 mine["learned"] = [n for n in mine["learned"] if n["text"] != asked["forget"]]
         route.fulfill(json=mine)
+    later = [{"id": "1", "kind": "building", "text": "Wants a memory that learns", "first": 1, "last": 1.8e9, "times": 3},
+             {"id": "2", "kind": "talks", "text": "Likes short answers", "first": 1, "last": 1.8e9, "times": 1}]
     page.route("**/api/jarvis/me", me)
     page.reload()
     page.wait_for_function("() => window.location.hash !== undefined && document.querySelector('#ask-text')")
     type_in(page, "Learn about me")
-    page.wait_for_selector("text=Wants a memory that learns")
-    assert {"learning": True} in sent
+    page.wait_for_selector("#learning")
+    page.wait_for_timeout(500)
+    assert {"learning": True} in sent and "Wants a memory that learns" not in page.inner_text("#view")
+    mine["learned"] = later                     # learnt after the pause: the open page finds them by itself
+    page.wait_for_selector("text=Wants a memory that learns", timeout=60000)
     view = page.inner_text("#view")
     assert "What you're building" in view and "Came up 3 times" in view and "How you talk" in view and "What you want better" not in view
     page.click("[aria-label='Forget: Likes short answers']")
