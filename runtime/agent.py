@@ -179,9 +179,10 @@ MAX_FREE_RETRIES = _HARNESS["max_free_retries"]
 # A model that is not working this task is stopped so the runtime can fail
 # over, instead of spending the task's budget on unreadable turns. The limits
 # live in runtime/policy.py with every other cost and reliability rule.
-from .policy import (MAX_EMPTY_IN_A_ROW as MAX_SILENT_REPLIES, MAX_EMPTY_REPLIES,  # noqa: E402
+from .policy import (MAX_CUT_OFF_IN_A_ROW, MAX_EMPTY_IN_A_ROW as MAX_SILENT_REPLIES, MAX_EMPTY_REPLIES,  # noqa: E402
                      MAX_PROSE_IN_A_ROW, MAX_UNREADABLE_REPLIES, SILENT_FAILURE,
                      UNREADABLE_FAILURE)
+CUT_OFF_SHOWN = 500      # characters of a cut-off reply that the model sees again
 # Tests failing in files the builder may not edit, finish after finish: the
 # task cannot be completed as written (see docs/lessons/), so stop the attempt
 # instead of spending the rest of the budget.
@@ -311,6 +312,7 @@ class Agent:
         step = 0
         silent = 0
         prose = 0
+        cut_off = 0
         blocked_finishes = 0
         # Unreadable replies are retried without using a step, a bounded
         # number of times; every model call is still charged to the task budget.
@@ -328,6 +330,10 @@ class Agent:
             code = "truncated" if c.truncated else kind_code
             silent = silent + 1 if action is None and code == "empty" else 0
             prose = prose + 1 if action is None and code == "no_json" else 0
+            cut_off = cut_off + 1 if action is None and code in ("truncated", "unclosed") else 0
+            if cut_off and len(reply) > CUT_OFF_SHOWN:
+                # Its start says what was tried. The rest is billed again on every later call.
+                reply = reply[:CUT_OFF_SHOWN] + "\n(the rest of this cut-off reply is left out)"
             if code == "no_json":
                 # Do not echo the prose back: the model copies its own last
                 # turn, and sending it again is billed input.
@@ -337,7 +343,7 @@ class Agent:
                 unreadable = sum(out.invalid.values()) + 1
                 if (silent >= MAX_SILENT_REPLIES or empty >= MAX_EMPTY_REPLIES
                         or unreadable >= MAX_UNREADABLE_REPLIES
-                        or prose >= MAX_PROSE_IN_A_ROW):
+                        or prose >= MAX_PROSE_IN_A_ROW or cut_off >= MAX_CUT_OFF_IN_A_ROW):
                     # Billed replies the task cannot use: stop, so the runtime
                     # can hand the work to another model (runtime/policy.py).
                     out.invalid[code] = out.invalid.get(code, 0) + 1

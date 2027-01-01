@@ -113,6 +113,8 @@ it comes from. Part 2 sets out proposals.
   - `MAX_EMPTY_IN_A_ROW = 4` empty replies in a row;
   - `MAX_EMPTY_REPLIES = 6` empty replies in total;
   - `MAX_PROSE_IN_A_ROW = 3` prose-only replies in a row;
+  - `MAX_CUT_OFF_IN_A_ROW = 2` replies cut off at their full length in a row (only
+    the start of each is shown to the model again);
   - `MAX_UNREADABLE_REPLIES = 10` unreadable replies in total.
 
   A model stopped for this gets `BUILD_BROKEN_ATTEMPTS = 1` /

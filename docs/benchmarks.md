@@ -100,6 +100,13 @@ how many clean changes it rejects. A rejection alone doesn't show that QA saw
 the planted defect, so the catch rate is unknown until a person has judged it:
 in the results file, compare each row's `findings` with `planted`, set
 `defect_found` to `true` or `false` wherever it is `null`, then run `bench judge`.
+`--suite qa` also runs the pairs in `bench/qa`: for each, a correct and a faulty
+change to one small repository, both with passing tests of their own. A hidden proof test in the
+pair fails only on the faulty change. QA never sees the pair's note or which of the two it is reading. The pairs are public and
+outside the frozen set, so they score QA's reviewers and never an agent version.
+For their faulty changes, `points_at_defect` says whether a blocking finding is in the right
+file within five lines of the fault. It is a hint for the person who judges and never
+sets `defect_found`. The suite uses QA's live settings, its reasoning effort included.
 A paid run therefore needs `--out`, a new file, saved after every review.
 A review that gives no verdict (a provider failure or an unreadable reply) counts
 in `no_verdict` and the cost, not in the rates. A review refused by the spending cap is not scored; `completed` and `planned`
@@ -179,5 +186,5 @@ Keep the result files with the change's pull request as its evidence.
 
 Every model goes through OpenRouter, on the same key. New vendors are known to the runtime: `moonshotai` (Kimi), `deepseek`, `qwen` and `mistralai`, alongside `openai`, `anthropic`, `x-ai` and `google`.
 
-1. **Benchmark first.** Run Actions → `bench` on `main` with a cap. In `models`, list 2 to 8 OpenRouter model IDs, one per vendor, for example `anthropic/claude-sonnet-4.5,moonshotai/kimi-k2,deepseek/deepseek-chat,qwen/qwen3-coder,mistralai/devstral-medium`. Copy the exact IDs from openrouter.ai/models. Every task and review runs on each model, and the results artifact shows each one's cost and quality.
+1. **Benchmark first.** Run Actions → `bench` on `main` with a cap. In `models`, list 2 to 8 OpenRouter model IDs, one per vendor, for example `anthropic/claude-sonnet-4.5,moonshotai/kimi-k2,deepseek/deepseek-chat,qwen/qwen3-coder,mistralai/devstral-medium`. Copy the exact IDs from openrouter.ai/models. With `LEDGERSLAB_AGENTS_PROVIDER=ajllm` the models are bought through the AJ LLM Layer instead ([how](autonomous.md)). Every task and review runs on each model, and the results artifact shows each one's cost and quality.
 2. **Then the team.** The core team is three models from three different vendors (`LEDGERSLAB_PILOT_MODELS`). To bring a new model into real work, replace one of the three with it in that repository variable, or list extra reserve vendors in `LEDGERSLAB_WORKFORCE_MODELS` — when set, that list **replaces** `LEDGERSLAB_PILOT_MODELS` for the autonomous queue only (manual pilots and missions keep the three-model setting; the benchmark uses the 2 to 8 models given in its `models` input), so it must contain the whole workforce, not just the extras. A person makes those changes, not the runtime.

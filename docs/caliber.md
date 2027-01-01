@@ -46,7 +46,7 @@ This route is older. It hands verified work to Caliber's own merger with `cto:fi
    - `CALIBER_REPOSITORY` and `CALIBER_APP_PRIVATE_KEY`, as secrets;
    - `CALIBER_TEST_COMMAND`, as a variable.
 3. **Check for free.** Actions → `caliber-readonly` → mode `verify`, then `onboard`. Both are read-only and cost nothing.
-4. **Budget.** Set `LEDGERSLAB_BUDGET` for the run. The OpenRouter key's own limit still applies.
+4. **Budget.** Set `LEDGERSLAB_BUDGET` for the run. Every model call goes through the AJ LLM Layer, so it also needs `AJ_LLM_LAYER_URL`, `AJ_LLM_LAYER_KEY` and the Layer's own weekly limit for this app.
 5. **Switch on.** Set `LEDGERSLAB_CALIBER_DISPATCH_ENABLED=true`. Then go to Actions → `caliber-readonly` → mode `smoke` on `main`, then `caliber-agent` on `main`.
 
 ## On both routes

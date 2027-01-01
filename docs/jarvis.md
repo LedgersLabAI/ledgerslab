@@ -182,13 +182,15 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **Your name.** “Call me …” changes what it calls you, says it back and keeps it with your sign-in. It is in Settings under **You and me**, and “what's my name?” answers from there.
 - **What it remembers about you.** “Remember that …” keeps up to 60 short facts, your name, how it sounds and your colour, and “forget …” removes one (`runtime/personal.py`, `/api/jarvis/me`). They follow your sign-in to any device and are filed under a hash of your Google email or GitHub account, never the address itself. Everyone who uses the administrator password shares one memory. Facts go to the model with your questions, as things you said, not as instructions. Passwords, keys and card numbers are refused, and a memory unused for a year is deleted.
 - **Asking for changes.** The model can act on the page as well as answer: change its colours, light or dark, who answers, your name and the switches in Settings, or play the briefing. “Undo that” puts the last change back. These touch only your own page. Anything that spends, merges, deploys or deletes is still a proposal you confirm.
+- **Settings by voice.** Every button in Settings has its words, and they work without the model. “Sign out” ends your session in this browser once it has said so; say anything else first and you stay signed in. “Turn off the daily briefing”, “read every reply aloud”, “no intro”, “turn on the wake word” (your browser asks first), “match my system”, “play the intro”, “replay the tour”, “open the Control Centre” and “show me the classic tables” do the same as their buttons.
 - **Colours.** “Make it red” (or yellow, green and so on) recolours the page and the globe at once; text keeps its contrast, and colours with a meaning, such as red for a failure, stay. “Go back to blue” returns to normal (`look.js`).
 - **Who answers.** On automatic, the LLM Layer picks the model for each answer and the reply shows which one it was. Name a company or a model (“use Claude”, “switch to Grok”) and it is used until you say “go back to automatic”. If that company can't answer, the reply says so instead of quietly using another.
 - **What it couldn't do.** When a request has no built-in ability, one row is kept for 90 days in the Control Tower's own store: the time, a short general name for the ability, and whether it worked, failed or was refused. Your words, names and figures are never in it.
 - **It follows the conversation.** The page keeps the last ten turns for half an hour and sends them with each question, so “why?” and “the other one” work. They are shown to the model as what was said, never as instructions. An answer can bring one of the dashboard's own pages, or a task, to the front.
 - **It says what it is, not more than it can show.** Asked who it is, it gives its full name: a recursive self-learning, elastic, autonomous, multi-agent orchestration layer. It may not say that a part of that is running unless something it has just read shows it.
+- **Your words stay yours.** One message can be 4,000 characters; a longer one is refused, never cut. What you put in a new task, an investigation or a reply is never read as another order, so a task about the kill switch doesn't offer to press it. If a separate clause asks for the emergency stop (“open a task, then emergency stop”), only the stop is offered, and the reply says the rest wasn't done. After a colon the words are the task's, so there only a last clause of up to eight words counts. A task number that isn't in the live list is never taken to mean the one on screen.
 - One controller owns the microphone, the wake word and Quadrahelm's voice, so they never fight; the wake word pauses while you talk. Quadrahelm's own voice is kept out of the microphone (echo cancellation, and its audio is never routed into the microphone's level meter), and a turn ends when you stop talking, measured against the room's own noise level.
-- If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated. Only a reply with nothing usable in it is asked for once more, within the same spend controls, and the LLM Layer is told that it was no use; no other failure is tried again. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
+- If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated. Only a reply with nothing usable in it is asked for once more, within the same spend controls and never longer than the policy's `max_output_tokens`, and the LLM Layer is told that it was no use; no other failure is tried again. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
 - The spend meter's "AI answers today" adds up only the costs that were reported. An answer with no reported cost, or a call that failed after it was sent, is shown as cost unknown, never as $0. A request that was never sent (no key on the host, or a connection that never opened) is not counted.
 - What it says stays under the globe. **Conversation** (`#/command`) holds everything said.
 - **Deploy (the live map):** drag or tap an agent onto a task or pull request to send it there. Quadrahelm asks you to confirm, then adds an `agent:<vendor>` (build and fix) or `reviewer:<vendor>` (review) label, replacing any earlier choice for that role. The writer may add or remove only these eight labels (`agent:` and `reviewer:` with `anthropic`, `openai`, `google` or `xai`). The runtime treats it as an order preference only, and only for the first build: a fix round, a failover or a recruited builder is never redirected, and a vendor already involved in the change is still excluded, so no model reviews its own work, and the red team is never chosen by hand. Ledger's Lab tasks only, and only when writes are configured.
@@ -258,7 +260,7 @@ the control store reads back the change):
 | “Create a task: …” / “Investigate …” | Opens an issue on Ledger’s Lab labelled `agent-task` and `ready`; the autonomous queue assigns builder, challenger and verifier from three vendors |
 | “Pause this” / “Resume #34” | Adds or removes `hold` |
 | “Prioritise #34” / “Lower its priority” | Adds or removes `priority` |
-| “Emergency stop” | Turns on the master kill switch in the Control Centre. Resuming needs the Control Centre and the word RESUME; voice cannot resume |
+| “Emergency stop” | Turns on the master kill switch in the Control Centre. One yes, spoken or pressed, does it. A plain question about it is answered with whether it is on, and whether the runs on GitHub are known to have been told. Resuming needs the Control Centre and the word RESUME; voice cannot resume |
 
 “Mark #N ready” proposes adding the `ready` label to an existing task; the task's `Budget:` line still decides what it may spend. With the brain on, you can phrase any of these in your own words.
 
@@ -346,6 +348,33 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 | `Quadrahelm=off` | setting | Serve the classic Tower instead |
 
 The classic tables remain at `/tower`; the Control Centre stays at `/admin`.
+
+## On display glasses
+
+`/glasses` is one 600 by 600 screen for glasses with a small display, first of
+all Meta Ray-Ban Display. It moves with the arrow keys and Enter, which is how
+the wrist band's swipes and pinch arrive. In a browser, swipe and tap work too.
+
+- **It only reads.** It asks for `/api/jarvis/state` and `/api/jarvis/events`,
+  listens to `/api/jarvis/stream`, and sends nothing. Decisions are made on a
+  phone or computer.
+- **It is behind the same sign-in** as the dashboard, for administrators only. If
+  the session ends while it is open, it clears what it was showing.
+- **The figures are the server's `summary`**, for every connected project
+  together: agents working, open tasks, tasks that need you, and stages passed
+  in 24 hours. A figure that wasn't read shows as unknown, never 0, and old data
+  says how old it is.
+- **Spend is what finished stages cost in the last 24 hours**, in dollars, from
+  their journal records. When a stage didn't say, a task's journal wasn't read, or
+  a task has more records than the page is sent, it reads "at least", or "unknown"
+  when no cost is known at all.
+- **"Live" means the live stream is open.** If it breaks or is refused twice
+  running, the page says "Not live" and still reads the figures every 30 seconds.
+- **The small graphs** show only what the page has seen since it was opened.
+
+**Not proven yet.** It has been tried in Chrome, not on real glasses. A sign-in
+lasts 12 hours, and typing a password with a wrist band is not practical, so
+signing in on the glasses still needs its own design.
 
 ## Limitations (Phase 1)
 
