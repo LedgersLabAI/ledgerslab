@@ -708,7 +708,7 @@ def test_a_cut_off_reply_is_json_only_when_it_is_one_of_ours(tmp_path):
     half = '{"answer": "The screen is'
     for bad in (half, "~~~json\n" + half, "Here it is: " + half, "json\n" + half, "[" + half, "{", '{"reply": "The screen is', '```json\n{"ans'):
         assert ask(bad) == ("Good.", 2), bad
-    for prose in ("{see note 3} The build is green and all", "Use {name} in the template and", "Note: {see", 'The reply format is {"answer": ...} and the build is', "The build is green and"):
+    for prose in ("{see note 3} The build is green and all", "Use {name} in the template and", "Note: {see", 'Here is the object. {"foo": 1', 'The reply format is {"answer": ...} and the build is', "The build is green and"):
         assert ask(prose) == (prose, 1), prose
     assert ask(half, cut=()) == (half, 1)                  # not marked as cut off: shown, as before
 

@@ -23,8 +23,9 @@ log = logging.getLogger("ledgerslab.jarvis.commands")
 
 WAKE = re.compile(r"^\s*(?:hey\s+|ok\s+|okay\s+)?(?:quadrahelm|quadra\s*helm|jarvis)[\s,.:!-]*", re.I)
 NUMBER = re.compile(r"(?:#|\b(?:task|issue|number|item)\s+#?)([1-9][0-9]{0,6})\b", re.I)
-# A bare number in an order is a task ("pause 34", "send Claude to 34"), unless it counts something or is a model's version.
-BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )(?<!for )([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
+# A bare number in an order is a task ("pause 34", "send Claude to 34"), unless it counts something (up to twelve after "for"
+# is a count: "pause it for 2") or is a model's version.
+BARE_NUMBER = re.compile(r"(?<![\w$£€.,:/-])(?<!claude )(?<!gpt )(?<!grok )(?<!gemini )(?!(?<=for )(?:[1-9]|1[0-2])\b)([1-9][0-9]{0,6})(?![\w%:/-]|[.,][0-9]"
                          r"|\s*(?:percent|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|times?|agents?|dollars?|pounds?|usd|am|pm|o'clock)\b)", re.I)
 TASK_ORDER = re.compile(r"\b(?:pause|resume|unpause|hold|unblock|continue|release|clear|remove|lift|stop working|let|approve|(?:de)?prioriti[sz]e"
                         r"|priority|urgent|mark|make|set|label|send|deploy|move|put|take|assign|reassign)\b", re.I)
@@ -43,7 +44,7 @@ CARRIES_WORDS = re.compile(
     + "|" + NEW_TASK + r"\s*[:,-]"
     + "|" + LEAD + r"(?:start|open|assign|give (?:it|them|the workforce))\s+(?:(?:a|an|another|new)\s+)+" + TASK_KIND
     + r"\s+(?:to|for|on|about)\b|" + INVESTIGATE + "|" + REPLY_TO
-    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/[A-Za-z0-9._-]+", re.I)
+    + "|" + LEAD + r"(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+[A-Za-z0-9-]+/[A-Za-z0-9._-]*", re.I)
 # Asking about the kill switch: only these whole questions. Anything else that names it is offered the stop, because
 # a stop offered by mistake costs a "no", and a stop missed costs far more.
 _SWITCH = r"(?:the |your |our )?(?:master )?kill switch"
@@ -54,28 +55,25 @@ ABOUT_SWITCH = re.compile(
     r"|(?:what(?:'s|’s| is)|tell me|show me) (?:the )?(?:state|status) of " + _SWITCH +
     r"|what(?:'s|’s| is) " + _SWITCH + r"(?:'s|’s)?(?: (?:state|status|set to|doing))?|what does " + _SWITCH + r" do|how is " + _SWITCH + ")"
     r"(?: (?:right now|now|at the moment|today|yet|please))?\s*[.?!]*", re.I)
-# A request to stop everything that is a whole clause of its own.
-_EMERGENCY = (r"(?:(?:press|hit|pull|push|use|engage|activate|trigger|flip|throw|turn on|switch on) )?(?:an |the |my )?"
-              r"(?:master )?(?:emergency stop|kill switch)")
-_TAIL = r"(?: (?:now|please|immediately|at once|right now|straight away))*"
-EMERGENCY = re.compile(LEAD + _EMERGENCY + _TAIL, re.I)
-STOPS_ALL = re.compile(LEAD + "(?:" + _EMERGENCY + r"|(?:stop|halt) (?:everything|all (?:the )?(?:development|work|agents)|the agents|all of (?:it|them)))"
-                       + _TAIL, re.I)
+# Words that ask for the emergency stop. One list, for a message of its own and for a clause beside a task.
+ASKS_STOP = re.compile(r"\b(emergency stop|(?:stop|halt) all (?:of (?:it|them)|(?:the )?(?:development|work|agents))|(?:stop|halt) the agents"
+                       r"|stop everything|kill switch|halt everything)\b", re.I)
 
 
 def stops_too(text, carries) -> bool:
     """Whether a message that opens with a task or a reply also asks, in a clause of its own, for the emergency stop:
-    "open a task, then emergency stop". After a colon the words belong to the task, so there only a last clause that
-    names the emergency stop or the kill switch counts."""
+    "open a task, then enable the kill switch". A clause counts when it would be offered the stop if it were said alone.
+    After a colon the words belong to the task, so there only a last, short clause counts: a description that ends in
+    a sentence about the kill switch is still a description."""
     words = text[carries.end():]
     marked = carries.group(0).rstrip().endswith(":") or words.lstrip().startswith(":")
     apart = r"[,.;:!?\n–—]|\s-+\s|\b(?:and|then)\s"
     clauses = [c.strip() for c in re.split(apart, words, flags=re.I) if c.strip(" -")]
     if marked:
-        return len(clauses) > 1 and bool(EMERGENCY.fullmatch(clauses[-1]))
-    # Straight after the opening, or last. "Create a task about the kill switch" is neither.
+        return len(clauses) > 1 and len(clauses[-1].split()) <= 8 and bool(ASKS_STOP.search(clauses[-1]))
+    # "Create a task about the kill switch" has no clause of its own: the first one counts only straight after the opening.
     at_once = carries.group(0).rstrip()[-1:] in ",-" or re.match(rf"\s*(?:{apart}|-)", words, re.I)
-    return bool(clauses) and bool(at_once and STOPS_ALL.fullmatch(clauses[0]) or len(clauses) > 1 and STOPS_ALL.fullmatch(clauses[-1]))
+    return any(ASKS_STOP.search(c) for c in clauses[0 if at_once else 1:])
 
 
 THIS = re.compile(r"\b(this|that|it|selected|current one)\b", re.I)
@@ -843,7 +841,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                         "The kill switch is on here: Quadrahelm starts no work and asks no model." + told if switch["on"] else
                         "The kill switch is off here." + told + " Say “emergency stop” to press it.")
         return out
-    if both or not carries and re.search(r"\b(emergency stop|stop all (?:the )?(?:development|work|agents)|stop the agents|stop everything|kill switch|halt everything)\b", low):
+    if both or not carries and ASKS_STOP.search(low):
         if not jarvis.centre:
             out["reply"] = "The control centre isn't configured on this host, so I can't engage the kill switch."
             return out

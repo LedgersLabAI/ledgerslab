@@ -2975,6 +2975,15 @@
     }
     return node;
   }
+  // An answer longer than its space says so: it gets a scroll bar, and its last line fades until you reach the end.
+  let heardLast = "";
+  function fits() {
+    const box = $("it"), over = box.scrollHeight - box.clientHeight > 4;
+    box.classList.toggle("over", over); box.classList.toggle("more", over && box.scrollHeight - box.clientHeight - box.scrollTop > 4);
+    if (over) box.tabIndex = 0; else box.removeAttribute("tabindex");
+  }
+  $("it").addEventListener("scroll", fits, {passive: true});
+  if (window.ResizeObserver) new ResizeObserver(fits).observe($("it"));
   function renderConvo() {
     // The panel keeps the whole conversation: replies never pop up and vanish.
     const full = $("convo-full");
@@ -2984,6 +2993,8 @@
     $("you").textContent = said && said.who === "you" ? said.text : "";
     const words = !it || it.who === "you" ? "" : it.text;
     box.replaceChildren(...linkify(words)); box.className = [words.length > 150 && "long", it && it.busy && "busy", it && it.err && "err"].filter(Boolean).join(" ");
+    if (words !== heardLast) { heardLast = words; box.scrollTop = 0; }
+    fits();
     const by = it && it.by && it !== said ? h("small", {id: "by", text: it.by}) : null; if ($("by")) $("by").remove(); if (by) box.after(by);
     const asks = it && it.proposal && pending === it.proposal ? it.proposal : null;
     const next = it && it.next;
