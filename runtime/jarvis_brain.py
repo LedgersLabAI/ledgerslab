@@ -44,7 +44,9 @@ from datetime import datetime, timezone
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
-MAX_TOKENS = 600          # a budget policy may cap max_output_tokens: a higher figure here could be refused outright
+# Room for one reply. A model that thinks first spends this on thinking too: with 600, two of them were cut off
+# before they had said anything (1 January 2027). Short replies cost no more, because only what is written is paid for.
+MAX_TOKENS = 2000
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
@@ -118,7 +120,7 @@ dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "undo"}                     take back the last change to the page
 
 Tools (all read-only):
-  state                      live summary: projects, tasks, agents, spend and signals
+  state                      live summary: the kill switch, projects, tasks, agents, spend and signals
   task      {"number": N}    one task in full: status, stage, blockers, labels, pull requests
   github    {"repo": "owner/name", "kind": "issue"|"pull"|"comments"|"checks", "number": N}
                              an issue, a pull request, its comments, or its CI checks. Only:
@@ -211,7 +213,7 @@ class Brain:
     def tool(self, jarvis, state, name, args) -> str:
         args = args if isinstance(args, dict) else {}
         if name == "state":
-            return json.dumps(_compact_state(state))
+            return json.dumps({"kill switch": jarvis.stop_switch(), **_compact_state(state)})
         if name == "now":
             return _now_text(self.clock)
         if name == "task":
@@ -297,6 +299,7 @@ class Brain:
     def think(self, jarvis, text, state, context, run_command):
         """Answer ``text``. ``run_command(command)`` runs a parser command and
         returns its result dict. Returns the result dict to send back."""
+        from .jarvis_commands import MAX_SAID
         assistant = jarvis.assistant
         repos = self.repos(jarvis)
         system = (SYSTEM.replace("REPOS", ", ".join(repos) or "none").replace("PAGELIST", ", ".join(PAGES))
@@ -322,9 +325,9 @@ class Brain:
                               "anything about the work):\n" + "\n".join(recent))
         if context.get("spoken"):
             # One read fewer before it speaks: the headline figures come with the question.
-            transcript.append("LIVE SUMMARY (data): " + json.dumps(_headlines(state), default=str)[:3000])
+            transcript.append("LIVE SUMMARY (data): " + json.dumps({"kill switch": jarvis.stop_switch(), **_headlines(state)}, default=str)[:3000])
             transcript.append("This was spoken, and your answer will be spoken: one to three short sentences.")
-        transcript.append("ADMINISTRATOR: " + text[:2000])
+        transcript.append("ADMINISTRATOR: " + text[:MAX_SAID])
         from .budget import CALL_ATTRIBUTION
         from .jarvis_commands import EmptyAnswer, blank, empty_envelope, empty_value, unusable
         head = len(transcript)  # the time, the screen and the request are always kept
@@ -351,7 +354,7 @@ class Brain:
             token = CALL_ATTRIBUTION.set((getattr(assistant, "AGENT", "jarvis-assistant"), None))
             try:
                 done = assistant.provider.complete(system, "\n\n".join(transcript)[:MAX_PROMPT],
-                                                   max_tokens=MAX_TOKENS)
+                                                   max_tokens=room(assistant.provider))
             finally:
                 CALL_ATTRIBUTION.reset(token)
             assistant._count(done)
@@ -359,7 +362,7 @@ class Brain:
             move = _parse(done.text)
             if move is None:
                 reply = (done.text or "").strip()
-                cut_off = getattr(done, "truncated", False) and re.match(r"(```\w*\s*)?\{", reply)
+                cut_off = getattr(done, "truncated", False) and half_json(reply)
                 if cut_off or unusable(reply) or blank(reply[:1200]):
                     nothing(step)
                     continue
@@ -367,7 +370,7 @@ class Brain:
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
                 ui = changes(move.get("do")) + opened(move.get("open"), state)
-                if ui and (empty_value(move["answer"]) or blank(reply[:1200])):
+                if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
                     prose = (done.text or "").strip()
@@ -383,7 +386,7 @@ class Brain:
                 missing(jarvis, move.get("ability"))
                 return {"reply": reply[:1200], "ui": ui}
             if "command" in move:
-                command = str(move["command"]).strip()[:2100]
+                command = str(move["command"]).strip()
                 result = run_command(command)
                 if not str(result.get("reply", "")).startswith(NOT_UNDERSTOOD):
                     result["understood_as"] = command
@@ -401,6 +404,30 @@ class Brain:
             observation = self.tool(jarvis, state, name, move.get("args"))
             transcript.append(f"YOU: {json.dumps(move)[:400]}\nRESULT: {observation[:MAX_OBSERVATION]}")
         return {"reply": "I couldn't get to an answer in the steps I'm allowed. Could you narrow it down?"}
+
+
+def room(provider) -> int:
+    """How long one reply may be: MAX_TOKENS, or the administrator's own limit when that is lower.
+    Asking for more than that limit would have every call refused."""
+    limit = getattr(getattr(getattr(provider, "budget", None), "policy", None), "max_output_tokens", None)
+    return MAX_TOKENS if limit is None else min(MAX_TOKENS, limit)
+
+
+_OBJECT = re.compile(r'\{\s*(?:"(\w*)(?:"\s*(?::|$)|$)|$)')
+_OURS = {"tool", "args", "command", "answer", "open", "do", "ability"}
+
+
+def half_json(text: str) -> bool:
+    """Whether a reply that was cut off ends inside a JSON object, not prose that has a brace in it: the object is
+    never closed, and it is one of ours, or it starts the reply or follows a fence or a label. After a full stop its
+    first key must be one of ours, as far as it got."""
+    for m in _OBJECT.finditer(text):
+        before, rest = text[:m.start()].rstrip(), text[m.start():]
+        if rest.count("{") > rest.count("}") and (m[1] in _OURS or not before or before[-1] in ":`~[," or
+                                                  before[-1] in ".!?" and any(k.startswith(m[1] or "") for k in _OURS) or
+                                                  re.search(r"(?:^|\W)json\w*$", before, re.I)):
+            return True
+    return False
 
 
 def turns(recent) -> list[str]:

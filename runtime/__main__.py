@@ -1003,13 +1003,13 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
     from .jarvis import EventLog, IssueWriter, Jarvis, configured_models, default_event_path
     from .jarvis_commands import Assistant
     from .jarvis_voice import Voice
-    from .providers import urllib_transport
+    from .providers import no_redirect_transport, urllib_transport
     writer = None
     write_token = (os.environ.get("LEDGERSLAB_JARVIS_TOKEN")
                    or os.environ.get("LEDGERSLAB_CONTROL_PUBLISH_TOKEN") or "")
     repository = tower.projects.get("Ledger’s Lab")
     if write_token and repository:
-        writer = IssueWriter(write_token, repository, urllib_transport)
+        writer = IssueWriter(write_token, repository, no_redirect_transport)
     key = os.environ.get("LEDGERSLAB_PILOT_HANDOVER_KEY", "").encode() or None
     jarvis = Jarvis(tower, EventLog(default_event_path(state_path)), reader=reader, writer=writer,
                     centre=centre, handover_key=key if key and len(key) >= 32 else None,
@@ -1351,6 +1351,8 @@ def cmd_qa(args) -> int:
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
                          team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
                          chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
+                         check_findings=os.environ.get("LEDGERSLAB_QA_CHECK", "").strip().lower() == "on",
+                         line_comments=os.environ.get("LEDGERSLAB_QA_LINES", "").strip().lower() == "on",
                          notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])

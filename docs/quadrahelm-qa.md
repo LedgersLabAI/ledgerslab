@@ -27,6 +27,7 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - the confirmed lessons that match.
 
    Pull-request text and code arrive inside `<untrusted>` tags. The verdict **fails closed**: any blocker or major finding, unresolved or unanswered checklist item, unmet criterion, unknown severity or "changes" from the model means `qa:changes`. A reply with two answers that disagree, or a malformed one, counts as unreadable.
+   **Optional, off by default** ([how and why](pr-review-guide.md#the-findings-check)): with `LEDGERSLAB_QA_CHECK` = `on`, one other vendor tries to disprove each blocking finding before it counts; with `LEDGERSLAB_QA_LINES` = `on`, blocking findings also go on their lines.
 6. **The mutation check.** Before a pass, QA breaks the change on purpose, in the offline container, Python and JavaScript alike.
    - **Baseline:** the pull request's tests must first pass at its head.
    - **Break:** QA puts the code back as it is on the base branch, keeps the tests, and runs them again. They must now fail: a test failure, or for pytest an import error because the new code is gone. Pull requests that only change test helpers or `conftest.py` have nothing to break, so they skip this check.
