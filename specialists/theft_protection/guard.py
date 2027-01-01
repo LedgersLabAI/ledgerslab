@@ -53,7 +53,7 @@ class Guard:
         self._ask_hold, self._screen, self._planned, self._clock = ask_hold, screen, planned, clock
         self.desk = Desk(cases, send, clock, self._hold_everything, closer)
         self.known_theft: set[tuple[str, str]] = set()  # from the investigator's trace
-        self._seen: set[tuple] = set()
+        self._seen: set[str] = set()
         self._out: dict[tuple, list[Move]] = defaultdict(list)  # by time
         self._balance: dict[tuple, list[tuple[float, Decimal]]] = defaultdict(list)
         self._failed: dict[tuple, deque[float]] = defaultdict(deque)
@@ -79,11 +79,28 @@ class Guard:
             known.pop(0)
 
     def move(self, m: Move) -> None:
-        """A payment seen on a chain. Feeds overlap, so the same one twice counts once."""
+        """A payment seen on a chain. Feeds overlap, so the same one twice counts once, even if the
+        agent restarted in between. It is written down last, so a crash can repeat an alert but not lose one."""
         wallet = self.estate.wallets.get((m.chain, m.sender))
-        if wallet is None or not m.receiver or m.key in self._seen:
+        if wallet is None or not m.receiver or m.name in self._seen:
             return
-        self._seen.add(m.key)
+        self._seen.add(m.name)
+        hourly = wallet.kind == HOT and (m.chain, m.asset) in self.estate.assets \
+            and (m.chain, m.receiver) not in self.estate.wallets
+        if self._dealt_with(m):
+            if hourly:  # it still counts towards the hour that the next payment falls in
+                insort(self._out[(m.chain, m.sender)], m, key=lambda x: x.at)
+            return
+        self._judge(wallet, m)
+        self.desk.record(f"payment:{m.name}", {"seen": m.at})
+
+    def _dealt_with(self, m: Move) -> bool:
+        try:
+            return bool(self.cases.history(f"payment:{m.name}"))
+        except Exception:
+            return False
+
+    def _judge(self, wallet, m: Move) -> None:
         if (m.chain, m.asset) not in self.estate.assets:
             # Anyone can create a token that claims to have left a wallet, so this can't be critical.
             self.desk.raise_alert("TP-9", WARN, wallet.name, "A token that isn't on the operator's list "
@@ -167,13 +184,14 @@ class Guard:
     def _match(self, m: Move) -> bool:
         """Whether an approved withdrawal stands behind this payment. Each one counts once. The
         smallest that covers the payment is used, because a network fee may have been taken off.
-        One already paid covers only the transaction its record names, so it can't hide a second."""
+        One already paid covers only the transaction its record names, so it can't hide a second, and
+        one asked for after the payment left can't be the reason for it."""
+        paid = m.name
         try:
-            paid = "|".join(str(part) for part in m.key)
             behind = [w for w in self.book.to_address(m.chain, m.receiver)
                       if (w.status == APPROVED or w.status == PAID and w.tx) and w.asset == m.asset
                       and w.amount >= m.amount and place(w.chain, w.address) == (m.chain, m.receiver)
-                      and w.tx in ("", m.tx) and self._paid_by(w.id) in (None, paid)]
+                      and w.at <= m.at + AHEAD and w.tx in ("", m.tx) and self._paid_by(w.id) in (None, paid)]
         except Exception:
             return False
         if not behind:

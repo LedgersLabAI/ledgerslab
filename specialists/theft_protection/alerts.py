@@ -120,8 +120,10 @@ class Desk:
         was_working = not self.unsaved
         self.unsaved.append((subject, body))
         if not self.save() and was_working:
-            self._offer(_alert("TP-14", CRITICAL, "case file", "The case file can't be written, so withdrawals are "
-                               "held. Repair it before restarting the agent.", (), float(self._clock())))
+            alert = _alert("TP-14", CRITICAL, "case file", "The case file can't be written, so withdrawals are "
+                           "held. Repair it before restarting the agent.", (), float(self._clock()))
+            if not self._offer(alert):
+                self.unsent.append(alert)  # in memory only, since there is nowhere to write it
 
     def save(self) -> bool:
         while self.unsaved:

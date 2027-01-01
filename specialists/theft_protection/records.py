@@ -62,6 +62,13 @@ class Move:
     def key(self) -> tuple:
         return (self.chain, self.tx, self.asset, self.sender, self.receiver, self.amount, self.n)
 
+    @property
+    def name(self) -> str:
+        """``key`` as text, the same however the amount was written: 500 and 500.00 are one payment."""
+        whole, _, part = f"{self.amount:f}".partition(".")
+        part = part.rstrip("0")
+        return "|".join(str(p) for p in (*self.key[:5], f"{whole}.{part}" if part else whole, self.n))
+
 
 @dataclass(frozen=True)
 class Approval:
