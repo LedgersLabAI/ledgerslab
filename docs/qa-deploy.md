@@ -30,7 +30,7 @@ Somebody who signs in with their own account uses the same page and the same wor
 - **Asking** has its own routes, `/api/jarvis/qa/ask` and `/api/jarvis/qa/confirm`. No model reads the message, and the operator's orders can't be reached from there. Only the person who was offered an order can confirm it.
 - A customer can tell QA to look now once a minute. Missing host settings are never named to them.
 
-Who is asking comes from `jarvis.customer`, which takes a signed-in member and returns their workspace, the repositories GitHub proved and whether they may spend. Nothing sets it yet, so customers reach none of this until sign-up does.
+Who is asking, and which repositories GitHub proved are theirs, comes from the customer's workspace (`runtime/workspaces.py`) and is worked out again on every request. A customer can look from the start, but can only start QA once an administrator has switched on agents for their workspace. Switching that off, or removing the customer, pauses their QA.
 
 ## How it works
 

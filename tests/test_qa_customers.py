@@ -9,6 +9,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from contextlib import nullcontext
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -137,7 +138,8 @@ def site(tmp_path, world):  # noqa: F811
     j, _ = make_jarvis(tmp_path)
     j.missions, j.qa_deploy = world.missions, world.host
     reach = {"ann": Reach(ANN, frozenset(OWNS)), "bob": Reach(BOB, frozenset())}
-    team = {"workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[])}
+    team = {"invites": SimpleNamespace(held=nullcontext),
+            "workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[])}
 
     class Asked(make_handler(j.tower, {"127.0.0.1"}, None, {"session": None, "auth": None, "secure": False, "importer": None,
                                                          "ingest_secret": b"", "team": team}, j, None)):
