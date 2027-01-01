@@ -226,6 +226,62 @@ def test_the_one_to_try_is_found_however_many_are_open(world):
     assert world.host.due() == set()
 
 
+def as_github_keeps_tokens(monkeypatch, status=403):
+    """A token can do only what was granted when it was made, whatever is granted since."""
+    real = InstallationClient.get
+
+    def get(self, path):
+        if "/check-runs" in path and self.permissions.get("checks") != "read":
+            raise AppAuthError(f"GitHub GET returned HTTP {status}", status)
+        return real(self, path)
+    monkeypatch.setattr(InstallationClient, "get", get)
+
+
+def test_a_permission_just_allowed_on_github_works_at_the_next_look(world, monkeypatch):
+    as_github_keeps_tokens(monkeypatch)
+    world.gh.perms.pop("checks")
+    assert world.host.inspect(7, REPO)["lacks"]["review"] == ["checks"]
+    made = len(world.gh.asked)
+    world.gh.perms["checks"] = "read"
+    seen = world.host.inspect(7, REPO)                 # at once: neither answer from before is used
+    assert seen["lacks"]["review"] == [] and seen["checks"] == [{"name": "tests", "app": "github-actions"}]
+    world.host.inspect(7, REPO)
+    assert len(world.gh.asked) == made + 1             # and that token is then kept as before
+    world.gh.perms.pop("checks")                       # taken away again: said as missing, not as a failure
+    assert world.host.inspect(7, REPO)["lacks"]["review"] == ["checks"]
+
+
+def test_a_repository_without_a_commit_has_no_checks_and_is_no_failure(world, monkeypatch):
+    real = InstallationClient.get
+
+    def get(self, path, status=409):
+        if "/check-runs" in path:
+            raise AppAuthError(f"GitHub GET returned HTTP {status}", status)
+        return real(self, path)
+    monkeypatch.setattr(InstallationClient, "get", get)
+    with pytest.raises(AppAuthError):                  # with a pull request open, it is a failure
+        world.host.inspect(7, REPO)
+    world.gh.pulls.clear()
+    seen = world.host.inspect(7, REPO)
+    assert seen["checks"] == [] and seen["pulls"] == []
+    for status in (403, 404, 422):                     # refused or missing is never shown as empty
+        monkeypatch.setattr(InstallationClient, "get", lambda self, path, status=status: [] if "/commits?" in path else get(self, path, status))
+        with pytest.raises(AppAuthError):
+            world.host.inspect(7, REPO)
+
+    def no_commits(self, path):                        # a branch that isn't there, in a repository without a commit
+        if "/commits?" in path:
+            raise AppAuthError("GitHub GET returned HTTP 409", 409)
+        return get(self, path, 422)
+    monkeypatch.setattr(InstallationClient, "get", no_commits)
+    assert world.host.inspect(7, REPO)["checks"] == []
+
+
+def test_a_change_to_what_was_shown_names_one_repository(world):
+    with pytest.raises(qd.DeployError, match="Name the repository"):
+        world.host.set_state(None, "on", "me", 1.0)
+
+
 def test_a_later_page_of_authors_is_read_too():
     class Many:
         base = "/repos/" + REPO
@@ -476,7 +532,8 @@ def test_resume_everything_is_never_one_press(world):
 def test_orders_are_signed_private_and_the_newest_stands(world):
     world.deploy()
     first = world.gh.orders[0]
-    assert "acme" not in first["body"] and "tok-secret" not in repr(world.channel)
+    shown = re.sub(r'"enc": "[\w=-]+"', '"enc": ""', first["body"])     # random text can hold four letters by chance
+    assert len(shown) < len(first["body"]) and "acme" not in shown and "tok-secret" not in repr(world.channel)
     world.at += 1
     world.host.set_state(REPO, "paused", "op")
     again = {**first, "id": 9}                            # the old order, posted again
@@ -743,6 +800,16 @@ def test_the_routes_are_the_operators_alone(site, world):
                        ("/api/jarvis/qa/deployment", {"repository": REPO, "state": "paused"}), ("/api/jarvis/qa/run-now", {})):
         assert site(path, body, signed=False)[0] in (401, 403), path
     assert world.gh.orders == []
+
+
+def test_a_read_github_refuses_says_so(site, world, monkeypatch):
+    path = API + "/repository?installation=7&repository=" + REPO
+    for status, words in ((403, "GitHub refused this (HTTP 403)"), (500, "GitHub GET returned HTTP 500")):
+        def get(self, _path, status=status):
+            raise AppAuthError(f"GitHub GET returned HTTP {status}", status)
+        monkeypatch.setattr(InstallationClient, "get", get)
+        code, out = site(path)
+        assert code == 502 and words in out["error"] and "AppAuthError" not in out["error"]
 
 
 def test_the_screens_way_through_the_routes(site, world):
