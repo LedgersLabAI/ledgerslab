@@ -50,8 +50,8 @@ class _Connection(PublicReader):
     def get(self, path):
         if self._missions is None or self._missions._broker is None:
             raise NotConnected("the GitHub app is not set up on this host")
-        iid, name = self.where()
         with self._minting:
+            iid, name = self.where()       # inside: a read can have waited here while it was disconnected
             now = self.clock()
             held = self._minted
             if not held or held[:2] != (iid, name) or now - held[3] >= TOKEN_S:
@@ -68,6 +68,8 @@ class _Connection(PublicReader):
                         self._moved.clear()
                     held = self._minted = (iid, name, client._token, now)
                     self._refused = None
+                if self.where() != (iid, name):     # asking GitHub for a token can take a while
+                    raise LookupError("the connection changed during this read")
         try:
             return super().get(f"/repos/{name}" + path[len("/repos/" + self.repository):],
                                {"Authorization": f"token {held[2]}"})

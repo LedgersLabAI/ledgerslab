@@ -345,9 +345,11 @@ class Brain:
                   .replace("COMPANYLIST", ", ".join(COMPANIES)).replace("ABILITIES", ", ".join(known(jarvis)) or "(none yet)")
                   .replace("COMMANDS", "\n".join("  " + c for c in COMMANDS)))
         transcript = [f"Now: {_now_text(self.clock)}"]
-        if context.get("selected") or context.get("last_subject"):
-            transcript.append(f"On screen: selected={context.get('selected')}, "
-                              f"last subject={context.get('last_subject')}")
+        # Only an id we gave out ("task:name#5"), so nothing written on the screen comes along with it.
+        ids = {x.get("id") for key in ("tasks", "agents", "projects") for x in state.get(key, [])}
+        selected, last = (ref if ref in ids else None for ref in (context.get("selected"), context.get("last_subject")))
+        if selected or last:
+            transcript.append(f"On screen: selected={selected}, last subject={last}")
         called = re.sub(r"[^\w'. -]", "", str(context.get("called") or ""))[:30].strip()
         if called:
             transcript.append(f"The administrator likes to be called: {called}")

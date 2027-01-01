@@ -2,6 +2,8 @@
 written in it reaches an AI company only when the person chose "Private"."""
 import copy
 import json
+import threading
+import time
 
 import pytest
 
@@ -87,6 +89,40 @@ def test_disconnecting_ends_the_reads_at_once(tmp_path):
     r.get("/repos/acme/app/issues")
     m.set_project(7, CLIENT, {"enabled": False}, "op")
     assert r.get("/repos/acme/app/issues") == "host" and len(seen) == 1
+
+
+def test_a_cached_answer_is_not_served_after_disconnecting(tmp_path):
+    r, m, _, base, seen, _, _ = setup(tmp_path)
+    sent = []
+
+    def opener(url, headers):
+        sent.append(headers.get("If-None-Match"))
+        return (304, {}, b"") if headers.get("If-None-Match") else (200, {"ETag": "v1"}, b'"client"')
+    r._connections[CLIENT]._opener = opener
+    assert [r.get("/repos/acme/app/issues") for _ in range(2)] == ["client"] * 2 and sent == [None, "v1"]
+    m.set_project(7, CLIENT, {"enabled": False}, "op")
+    assert r.get("/repos/acme/app/issues") == "host" and len(sent) == 2
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_disconnecting_while_a_read_waits_or_gets_its_token_stops_it(tmp_path, waiting):
+    r, m, app, base, seen, _, _ = setup(tmp_path)
+    off = lambda: m.set_project(7, CLIENT, {"enabled": False}, "op")
+    if waiting:                                                 # another read holds the lock, with a token ready
+        r.get("/repos/acme/app/issues")
+        connection, got = r._connections[CLIENT], []
+        connection._minting.acquire()
+        t = threading.Thread(target=lambda: got.append(r.get("/repos/acme/app/issues")))
+        t.start()
+        time.sleep(.05)
+        off()
+        connection._minting.release()
+        t.join(5)
+        assert got == ["host"] and len(seen) == 1
+    else:
+        mint = app.readonly_token
+        app.readonly_token = lambda *a, **k: (off(), mint(*a, **k))[1]
+        assert r.get("/repos/acme/app/issues") == "host" and not seen
 
 
 def test_without_a_connection_or_the_app_the_hosts_token_is_used(tmp_path):
@@ -242,3 +278,8 @@ def test_only_a_models_own_answer_on_an_open_choice_may_be_shown_again():
             assert replayable({"assistant": True}) is (choice in ("all", "open"))
             assert not replayable({"reply": "#5 is stuck"})
             assert not replayable({"assistant": True, "understood_as": "what is blocked"})
+
+
+def test_only_an_id_goes_along_from_the_screen(tmp_path):
+    sent = asked(tmp_path, "all", context={"selected": f"#5 {TITLE}", "last_subject": "Caliber:5"})
+    assert TITLE not in sent and "selected=None, last subject=Caliber:5" in sent

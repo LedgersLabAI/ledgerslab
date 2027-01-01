@@ -10,6 +10,7 @@ Nothing is sent anywhere: the server is local and the events are made up.
 """
 import hashlib
 import json
+import re
 import shutil
 import threading
 import time
@@ -129,3 +130,5 @@ def test_the_model_choice_is_kept_when_the_buttons_have_not_loaded(dashboard, sa
     # the server said so.
     said = [(turn["who"], turn["open"]) for turn in sent[2]["context"]["recent"]]
     assert said == [("you", saved == "open"), ("it", True), ("you", saved == "open"), ("it", False)]
+    # "look" is the page's own settings, never what is written on the screen.
+    assert re.fullmatch(r"colour [\w#]+; theme \w+; answering: [\w .]+; (\w+ (on|off)(, )?){4}", sent[2]["context"]["look"])
