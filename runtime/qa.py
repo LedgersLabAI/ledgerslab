@@ -554,12 +554,15 @@ def pick(providers: list, excluded: set, prefer: str | None = None):
 # --------------------------------------------------------------- evidence ---
 
 def ci_state(gh, head: str, check: str = REQUIRED_CHECK, app: str = CI_APP) -> str:
-    """passed, failed, pending or missing: GitHub Actions' required check on
+    """passed, failed, pending or missing (or none, when the repository was deployed
+    without a check, so nothing tests it): GitHub Actions' required check on
     ``head``. Every run of it counts (the workflow runs it for the push and
     for the pull request): one failure is a failure, one unfinished run is
     waited for, and only all of them succeeding is a pass. A re-run replaces
     the earlier run of the same check suite. A cancelled, skipped or stale run
     is not evidence: waited for."""
+    if not check:
+        return "none"
     runs: list = []
     for page in range(1, 11):              # every page: a failure on page two still counts
         batch = gh.get(f"{gh.base}/commits/{head}/check-runs?per_page=100&page={page}").get("check_runs", [])
@@ -746,8 +749,11 @@ SIGNOFF = ("\n\nThis is the FINAL SIGN-OFF. Earlier rounds were reviewed and fix
            "you would merge it yourself.")
 
 
+NO_CHECK = "NO AUTOMATIC TESTS RUN ON THIS REPOSITORY: nothing has tested this head, so judge it without that evidence."
+
+
 def prompt(m: dict, ci: str, lessons: str, author_known: bool, previous: list) -> str:
-    parts = [f"REQUIRED CI CHECK `{m.get('check') or REQUIRED_CHECK}` ON THIS HEAD: {ci}.",
+    parts = [NO_CHECK if ci == "none" else f"REQUIRED CI CHECK `{m.get('check') or REQUIRED_CHECK}` ON THIS HEAD: {ci}.",
              "REPOSITORY RULES (AGENTS.md on the base branch, or CLAUDE.md where there is none; "
              "trusted):\n" + m["rules"]]
     if m["criteria"]:
@@ -1057,9 +1063,10 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
                    check: str = REQUIRED_CHECK) -> str:
     model = r.model.split("/")[-1]
     verdict = "pass" if r.verdict == "pass" else "changes"
+    tested = "no automatic tests" if ci == "none" else f"CI `{safe(check)}`: {ci}"
     kind = "Final sign-off by a third vendor" if signoff else "Independent QA review"
     lines = [f"## {kind} (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`, not the author) of {head}", "",
-             (f"**Verdict: `qa:{verdict}`** · round {rnd} · CI `{safe(check)}`: {ci} · "
+             (f"**Verdict: `qa:{verdict}`** · round {rnd} · {tested} · "
               f"author: {author}" + (f" · reviewer chosen by {chosen_by}" if chosen_by else "")),
              "", safe(r.summary)]
     if r.team:
@@ -1071,7 +1078,7 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
                   + f": {'pass' if t['verdict'] == 'pass' else 'changes'}" for t in r.team]
     if record.get("verdict") == "advisory":
         lines[0] = f"## Advisory QA review (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`) of {head}"
-        lines[2] = f"**Advisory only** · round {rnd} · CI `{safe(check)}`: {ci} · author: {author}"
+        lines[2] = f"**Advisory only** · round {rnd} · {tested} · author: {author}"
     if r.previous:
         lines += ["", "**Checklist from the last round**", ""]
         lines += [f"- [{'x' if i['status'] == 'resolved' else ' '}] `{i['id']}` {safe(i['problem'])}"
@@ -1871,7 +1878,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
-    if ci != "passed":
+    if ci not in ("passed", "none"):
         return {"pr": n, "status": f"waiting for CI before sign-off ({ci})"}
     try:
         m = material(ctx.gh, pr, head, ctx.trusted)

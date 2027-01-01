@@ -1,0 +1,451 @@
+"""Deploy QA on any connected repository (docs/qa-deploy.md): connect, choose, limit, deploy,
+review, watch, pause, remove. One synthetic GitHub carries the whole way, from the press of
+Deploy to the result on the screen; the models are synthetic too. Nothing is sent anywhere.
+
+Keeps FB-G: the operator alone deploys, spending is bounded and confirmed, a person merges.
+"""
+import json
+import re
+import time
+from pathlib import Path
+
+import pytest
+
+from runtime import qa_deploy as qd
+from runtime import qa_deploy_run as run
+from runtime import qa_progress
+from runtime.budget import BudgetPolicy
+from runtime.github_app import AppAuthError, GitHubApp, InstallationClient
+from runtime.jarvis import EventLog
+from runtime.jarvis_missions import Missions, MissionsError
+from runtime.mission_run import MissionConfig
+from runtime.tenancy import TenantError, TenantRegistry
+
+ROOT = Path(__file__).parents[1]
+# QA stamps its records with the real time, so "this week" has to be this one.
+NOW, KEY, SECRET, ADMIN = time.time(), b"k" * 40, b"s" * 40, 42
+LAB, REPO, HEAD = "aj/lab", "acme/app", "a" * 40
+LAYER = {"AJ_LLM_LAYER_URL": "https://layer.example.com", "AJ_LLM_LAYER_KEY": "layer-key-" + "0" * 30}
+PERMS = {"metadata": "read", "contents": "write", "pull_requests": "write", "issues": "write", "checks": "read"}
+PASS = json.dumps({"verdict": "pass", "summary": "Checked.", "findings": [], "previous": [], "criteria": []})
+
+
+def pull(n, head=HEAD, draft=False, fork=False, who="MEMBER", base="main"):
+    return {"number": n, "state": "open", "draft": draft, "title": f"Change {n}", "body": "", "updated_at": "2027-01-15T08:00:00Z",
+            "author_association": who, "user": {"id": 9, "login": "dev"}, "base": {"ref": base, "repo": {"full_name": REPO}},
+            "head": {"sha": head, "ref": f"feature-{n}", "repo": {"full_name": "fork/app" if fork else REPO}}}
+
+
+class GitHub:
+    """Just enough of api.github.com: one App installed on one repository, and the locked issue."""
+
+    def __init__(self, pulls=(), check="tests"):
+        self.pulls, self.check, self.perms, self.installed = {p["number"]: p for p in pulls}, check, dict(PERMS), True
+        self.orders, self.comments, self.locked, self.down, self.asked = [], {}, True, False, []
+        self.sent, self.message = [], "Change\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+
+    def __call__(self, method, url, headers, body, timeout):
+        path, _, query = url.removeprefix("https://api.github.com").partition("?")
+        data = json.loads(body) if body else {}
+        if method != "GET":
+            self.sent.append((method, path))
+        if self.down:
+            return 503, b"{}"
+        found = self.answer(method, path, query, data)
+        return (404, b"{}") if found is None else (200, json.dumps(found).encode())
+
+    def answer(self, method, path, query, data):
+        page = int(m.group(1)) if (m := re.search(r"(?:^|&)page=(\d+)", query)) else 1
+        if path == "/app":
+            return {"slug": "quadrahelm"}
+        if path == "/app/installations":
+            return [{"id": 7, "account": {"login": "acme", "type": "Organization"}, "permissions": self.perms}] if self.installed else []
+        if path == "/app/installations/7/access_tokens":
+            self.asked.append(data)
+            return {"token": "t", "permissions": data["permissions"],
+                    **({"repositories": [{"full_name": REPO}]} if data.get("repositories") else {})}
+        if path == "/installation/repositories":
+            return {"total_count": 1, "repositories": [{"full_name": REPO, "private": True}]}
+        if path == f"/repos/{LAB}/issues/5":
+            return {"locked": self.locked}
+        if path == f"/repos/{LAB}/issues/5/comments":
+            if method == "POST":
+                self.orders.append({"id": len(self.orders) + 1, "user": {"id": ADMIN}, "body": data["body"]})
+                return {}
+            return self.orders[(page - 1) * 100:page * 100]
+        if path.startswith(f"/repos/{LAB}/issues/comments/") and method == "PATCH":
+            self.orders[int(path.rsplit("/", 1)[1]) - 1]["body"] = data["body"]
+            return {}
+        if not path.startswith(f"/repos/{REPO}"):
+            return None
+        rest = path.removeprefix(f"/repos/{REPO}")
+        if rest == "":
+            return {"default_branch": "main", "private": True, "language": "Python"}
+        if rest == "/pulls":
+            return list(self.pulls.values()) if page == 1 else []
+        if m := re.fullmatch(r"/pulls/(\d+)", rest):
+            return {**self.pulls[int(m.group(1))], "commits": 1, "mergeable_state": "clean"}
+        if re.fullmatch(r"/pulls/\d+/files", rest):
+            return [{"filename": "app.py", "status": "modified", "patch": "@@ -1 +1 @@\n-a = 0\n+a = 1"}] if page == 1 else []
+        if re.fullmatch(r"/pulls/\d+/commits", rest):
+            return [{"sha": HEAD, "commit": {"message": self.message, "author": {"name": "dev"}}, "author": {"login": "dev"}}] if page == 1 else []
+        if m := re.fullmatch(r"/commits/(\w+)/check-runs", rest):
+            return {"check_runs": [{"name": self.check, "app": {"slug": "github-actions"}, "head_sha": m.group(1), "status": "completed",
+                                    "conclusion": "success", "check_suite": {"id": 1}, "started_at": "t"}] if self.check else []}
+        if m := re.fullmatch(r"/issues/(\d+)/comments", rest):
+            kept = self.comments.setdefault(int(m.group(1)), [])
+            if method == "POST":
+                kept.append({"user": {"login": "quadrahelm[bot]", "type": "Bot"}, "body": data["body"]})
+                return {}
+            return kept[(page - 1) * 100:page * 100]
+        if rest == "/issues":
+            return []
+        return None
+
+
+@pytest.fixture(scope="module")
+def pem():
+    from cryptography.hazmat.primitives import serialization as s
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        s.Encoding.PEM, s.PrivateFormat.TraditionalOpenSSL, s.NoEncryption()).decode()
+
+
+class World:
+    def __init__(self, tmp_path, pem, github):
+        self.gh, self.tmp, self.pem, self.at = github, tmp_path, pem, NOW
+        self.app = GitHubApp("1", pem, github)
+        self.events = EventLog(str(tmp_path / "e.db"), clock=lambda: self.at)
+        self.missions = Missions(TenantRegistry(":memory:"), str(tmp_path / "t"), app=self.app, events=self.events,
+                                 clock=lambda: self.at)
+        self.missions.sync("op")
+        self.channel = qd.Channel(github, LAB, 5, KEY, "tok-secret", {ADMIN})
+        self.host = qd.QADeployments(self.missions, self.channel, [], SECRET, self.events, clock=lambda: self.at)
+        self.missions.on_disabled = self.host.project_off
+        self.models = []
+
+    def item(self, **kw):
+        return {"repository": REPO, "installation": 7, "mode": "review", "base": "main", "check": "tests", "only": None,
+                "per_pr_usd": 3, "weekly_usd": 20, "test_command": "", "setup_command": "", **kw}
+
+    def deploy(self, **kw):
+        self.at += 1
+        item = self.item(**kw)
+        return self.host.deploy([item], item["weekly_usd"], "op")
+
+    def layer(self, method, url, headers, body, timeout):
+        import base64
+        req = json.loads(base64.b64decode(body) if headers.get("X-AJ-Body-Encoding") == "base64" else body)
+        self.models.append(req)
+        return 200, json.dumps({"text": PASS, "provider": req["providers"][0], "model": "m-1", "cost_usd": 0.01,
+                                "usage": {"input_tokens": 100, "output_tokens": 50}}).encode()
+
+    def orders(self, clock=None):
+        cfg = MissionConfig({"LEDGERSLAB_REPOSITORY": LAB, "LEDGERSLAB_MISSIONS_ISSUE": "5", "LEDGERSLAB_CONTROL_KEY": KEY.decode(),
+                             "LEDGERSLAB_CONTROL_TRUSTED_IDS": str(ADMIN), "LEDGERSLAB_APP_ID": "1", "LEDGERSLAB_APP_PRIVATE_KEY": self.pem})
+        return run.Orders(cfg, InstallationClient("t", {}, self.gh), clock or (lambda: self.at))
+
+    def work(self, env=None, weekly=100.0, halted=lambda: False, **kw):
+        return run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB, **(env or {})}, self.orders(), self.app,
+                           policy=BudgetPolicy(weekly_usd=weekly), secret=SECRET, state=str(self.tmp / f"q{self.at}.db"),
+                           halted=halted, transport=self.layer, **kw)
+
+
+@pytest.fixture
+def world(tmp_path, pem, monkeypatch):
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    for k in ("LEDGERSLAB_CONTROL_DB", "LEDGERSLAB_CONTROL_ISSUE", "LEDGERSLAB_CONTROL_REQUIRED", "LEDGERSLAB_STOP"):
+        monkeypatch.delenv(k, raising=False)
+    return World(tmp_path, pem, GitHub([pull(3)]))
+
+
+# ---------------------------------------------------------- the whole way ---
+
+def test_from_deploy_to_a_result_on_the_screen_and_then_paused(world):
+    assert world.host.status()["deployments"] == []
+    about = world.host.inspect(7, REPO)
+    assert about["checks"] == [{"name": "tests", "app": "github-actions"}] and about["base"] == "main"
+    assert [p["number"] for p in about["pulls"]] == [3] and about["lacks"] == {"review": [], "fix": []}
+
+    assert world.deploy() == {"sent": [REPO], "failed": []}
+    [on] = world.host.status()["deployments"]
+    assert on["state"] == "on" and on["problem"] is None and on["weekly_usd"] == 20
+
+    out = world.work()
+    assert out[REPO][0]["pr"] == 3 and out[REPO][0]["status"].startswith("reviewed: qa:pass")
+    assert world.models and all(c["data_class"] == "code" for c in world.models)
+    said = [c["body"] for c in world.gh.comments[3]]
+    assert any("qa:pass" in b for b in said)
+    [view] = world.host.board()["projects"]
+    assert view["pulls"][0]["state"] == "passed" and view["pulls"][0]["cost_usd"] == 0.01
+
+    asked = len(world.models)
+    world.at += 1
+    world.work()
+    assert len(world.models) == asked                    # the same version is never paid for twice
+    world.at += 1
+    assert world.host.set_state(REPO, "paused", "op")["sent"] == [REPO]
+    world.gh.pulls[3]["head"]["sha"] = "b" * 40
+    assert world.work() == {} and len(world.models) == asked
+    world.at += 1
+    world.host.set_state(REPO, "removed", "op")
+    assert world.host.status()["deployments"] == []
+
+
+def test_a_review_only_deployment_never_gets_a_token_that_can_push(world):
+    world.deploy()
+    world.gh.asked.clear()
+    world.work()
+    assert world.gh.asked and all(a["permissions"].get("contents") in (None, "read") for a in world.gh.asked)
+    assert {p for m, p in world.gh.sent if p.startswith(f"/repos/{REPO}")} == {f"/repos/{REPO}/issues/3/comments"}
+
+
+def test_one_pull_request_can_be_tried_first(world):
+    world.gh.pulls[4] = pull(4, head="c" * 40)
+    world.deploy(only=4)
+    out = world.work()
+    assert [r["pr"] for r in out[REPO]] == [4] and not world.gh.comments.get(3)
+
+
+def test_without_automatic_tests_it_reviews_and_says_nothing_was_tested(world):
+    world.gh.check = ""
+    assert world.host.inspect(7, REPO)["checks"] == []
+    world.deploy(check="")
+    world.work()
+    sent = world.models[0]["messages"][0]["content"]
+    assert "NO AUTOMATIC TESTS RUN" in sent and "REQUIRED CI CHECK" not in sent
+    verdict = next(c["body"] for c in world.gh.comments[3] if "Verdict" in c["body"])
+    assert "no automatic tests" in verdict and "passed" not in verdict.split("\n")[2]
+
+
+def test_a_change_that_names_no_ai_is_reviewed_and_left_to_a_person(world):
+    """Nobody can prove the reviewer didn't write it, so a clean review is advice, as everywhere in QA."""
+    world.gh.message = "Change"
+    world.deploy()
+    assert "a person decides" in world.work()[REPO][0]["status"]
+    assert world.host.board()["projects"][0]["pulls"][0]["state"] == "advisory"
+
+
+def test_only_branches_of_the_repository_by_its_own_people(world):
+    world.gh.pulls = {1: pull(1, fork=True), 2: pull(2, who="NONE"), 5: pull(5, draft=True)}
+    world.deploy()
+    out = world.work()
+    assert world.models == [] and all("not reviewed" in r["status"] for r in out[REPO])
+    about = world.host.inspect(7, REPO)
+    assert [p["number"] for p in about["pulls"]] == [2] and about["skipped"] == 2
+
+
+# ---------------------------------------------------------------- the money ---
+
+def test_deploy_needs_a_yes_to_the_exact_weekly_total(world):
+    for said in (None, True, 19, 200, "20"):
+        with pytest.raises(qd.DeployError, match="20.00"):
+            world.host.deploy([world.item()], said, "op")
+    assert world.gh.orders == []
+
+
+@pytest.mark.parametrize("bad", [{"weekly_usd": 0}, {"weekly_usd": 1001}, {"per_pr_usd": 11}, {"per_pr_usd": 5, "weekly_usd": 4},
+                                 {"weekly_usd": float("nan")}, {"weekly_usd": True}, {"mode": "merge"}, {"base": "../x"},
+                                 {"mode": "fix"}, {"only": 0}, {"test_command": "a\nb"}, {"check_app": "Bad App"}])
+def test_an_order_out_of_range_is_refused_and_nothing_is_sent(world, bad):
+    with pytest.raises(qd.DeployError):
+        world.host.deploy([world.item(**bad)], bad.get("weekly_usd", 20), "op")
+    assert world.gh.orders == []
+
+
+def test_the_weekly_limits_hold_across_runs_and_for_all_deployments_together(world):
+    world.deploy(per_pr_usd=1, weekly_usd=1)
+    assert world.work(weekly=0.001)[REPO][0]["status"] != "reviewed: qa:pass" and world.models == []
+    world.work()
+    spent, _ = run.spent_this_week(world.app, world.orders().now().values(), "quadrahelm[bot]", SECRET, world.at)
+    assert spent[REPO] > 0
+    world.deploy(per_pr_usd=0.01, weekly_usd=0.01)        # less than it has already spent
+    asked, world.gh.pulls[3]["head"]["sha"] = len(world.models), "b" * 40
+    assert world.work()[REPO] == [{"status": "error", "detail": "the weekly limit is reached"}]
+    assert len(world.models) == asked
+
+
+def test_a_repository_that_cannot_be_read_counts_as_its_whole_limit(world):
+    world.deploy()
+    world.gh.installed = False
+    spent, clients = run.spent_this_week(world.app, world.orders().now().values(), "q[bot]", SECRET, world.at)
+    assert spent == {REPO: 20.0} and clients == {}
+
+
+# ------------------------------------------------------------------- stopping ---
+
+def test_a_pause_reaches_a_run_that_is_already_working(world):
+    world.deploy()
+    seen = []
+
+    def qa_run(ctx, only, base):
+        seen.append(ctx.stopped())
+        world.at += 30
+        world.host.set_state(REPO, "paused", "op")
+        seen.append(ctx.stopped())
+        return []
+    world.work(qa_run=qa_run)
+    assert seen == [False, True]
+
+
+def test_orders_that_cannot_be_read_stop_the_work(world):
+    world.deploy()
+    orders = world.orders()
+    [rec] = orders.now().values()
+    world.gh.down = True
+    world.at += 60
+    assert orders.unchanged(rec)                         # a hiccup of a minute is not a stop
+    world.at += 90
+    assert not orders.unchanged(rec)
+
+
+def test_pausing_or_removing_the_project_pauses_qa_and_says_so_when_it_could_not(world):
+    world.deploy()
+    world.at += 1
+    world.missions.set_project(7, REPO, {"weekly_usd": 30}, "op")
+    assert world.host.status()["deployments"][0]["state"] == "on"      # a budget is not a stop
+    world.at += 30
+    world.missions.set_project(7, REPO, {"paused": True}, "op")
+    assert world.host.status()["deployments"][0]["state"] == "paused"
+    world.deploy()
+    world.at += 30
+    world.gh.down = True
+    with pytest.raises(MissionsError, match="may still be running"):
+        world.missions.remove(7, REPO, "op")
+
+
+def test_resume_everything_is_never_one_press(world):
+    world.deploy()
+    world.at += 1
+    world.host.set_state(None, "paused", "op")
+    world.at += 1
+    assert world.host.set_state(None, "on", "op")["sent"] == []
+    assert world.host.status()["deployments"][0]["state"] == "paused"
+
+
+# ------------------------------------------------------------------ the orders ---
+
+def test_orders_are_signed_private_and_the_newest_stands(world):
+    world.deploy()
+    first = world.gh.orders[0]
+    assert "acme" not in first["body"] and "tok-secret" not in repr(world.channel)
+    world.at += 1
+    world.host.set_state(REPO, "paused", "op")
+    again = {**first, "id": 9}                            # the old order, posted again
+    assert qd.read([*world.gh.orders, again], KEY, {ADMIN})[REPO]["state"] == "paused"
+    assert qd.read([{**first, "user": {"id": 666}}], KEY, {ADMIN}) == {}
+    assert qd.read([first], b"x" * 40, {ADMIN}) == {}
+    world.gh.locked = False
+    world.at += 60
+    with pytest.raises(qd.DeployError):
+        world.host.status()
+
+
+def test_a_mission_record_is_never_read_as_a_deployment_even_with_a_valid_key(world):
+    from runtime import mission_records as mr
+    rec = qd.validate({**world.item(), "check_app": "github-actions", "state": "on", "actor": "op", "issued_at": NOW})
+    forged = {"enc": mr.seal(mr._canonical(rec), KEY), "sig": mr.sign(rec, KEY)}
+    body = f"x <!-- ledgerslab-qa-deploy {json.dumps(forged)} -->"
+    assert qd.read([{"user": {"id": ADMIN}, "body": body}], KEY, {ADMIN}) == {}
+
+
+def test_what_cannot_be_deployed(world):
+    with pytest.raises(TenantError):
+        world.host.deploy([world.item(repository="acme/other")], 20, "op")
+    with pytest.raises(qd.DeployError, match="already reviewed"):
+        world.host.deploy([world.item(repository="LedgersLabAI/ledgerslab")], 20, "op")
+    with pytest.raises(qd.DeployError, match="twice"):
+        world.host.deploy([world.item(), world.item()], 40, "op")
+    world.gh.perms["checks"] = "none"
+    world.missions._broker._cache = None
+    with pytest.raises(qd.DeployError, match="checks"):
+        world.deploy()
+    assert world.gh.orders == []
+
+
+def test_nothing_deployed_is_never_shown_when_github_could_not_be_read(world):
+    world.deploy()
+    world.gh.down = True
+    with pytest.raises(qd.DeployError, match="couldn't be read"):
+        world.host.status()
+
+
+def test_a_host_without_its_settings_names_them(world):
+    host = qd.QADeployments(world.missions, None, qd.missing_settings({}))
+    s = host.status()
+    assert s["ready"] is False and len(s["missing"]) == 4
+    with pytest.raises(qd.DeployError, match="LEDGERSLAB_MISSIONS_ISSUE"):
+        host.deploy([world.item()], 20, "op")
+    assert host.tick() is False
+
+
+# ----------------------------------------------------------------- the trouble ---
+
+def test_each_trouble_is_said_on_the_deployment(world):
+    world.deploy()
+    world.gh.perms["pull_requests"] = "read"
+    world.missions._broker._cache = None
+    assert world.host.status()["deployments"][0]["problem"]["code"] == "permission"
+    world.missions.registry.disconnect(7)
+    assert world.host.status()["deployments"][0]["problem"]["code"] == "disconnected"
+
+
+def test_why_a_run_could_not_start_reaches_quadrahelm_in_fixed_words(world):
+    world.deploy()
+    with qa_progress.reporting({}) as progress:
+        out = world.work(env={"AJ_LLM_LAYER_KEY": ""})
+        assert out[REPO][0]["status"] == "error" and world.models == []
+        last = progress.steps[-1]
+    assert last["stage"] == run.CANT and last["reason"] == f"{REPO}: the AJ LLM Layer isn’t set up for deployed QA"
+    assert REPO not in json.dumps(run.summary(out))       # GitHub's logs are public
+    assert world.work(env={"LEDGERSLAB_QA_REPOS": REPO})[REPO][0]["detail"].startswith("QA already reviews it")
+
+
+# ------------------------------------------------------------------ waking it ---
+
+def test_the_host_wakes_qa_once_for_each_version_that_is_ready(world):
+    world.deploy()
+    assert world.host.tick() is True and world.host.tick() is False
+    world.gh.pulls[3]["head"]["sha"] = "b" * 40
+    world.gh.check = "other"                              # its tests haven't finished
+    assert world.host.tick() is False
+    world.gh.check = "tests"
+    world.at += 60
+    orders = len(world.gh.orders)
+    assert world.host.tick() is True
+    assert len(world.gh.orders) == orders                 # the one wake comment is edited, never another added
+    world.gh.pulls[3]["head"]["sha"] = "d" * 40
+    world.gh.down = True
+    assert world.host.tick() is False
+    world.gh.down = False
+    world.at += 60
+    assert world.host.tick() is True                      # a wake that failed is tried again
+
+
+# ---------------------------------------------------------------- the workflow ---
+
+def test_it_runs_only_from_its_own_workflow_on_main():
+    good = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "issue_comment", "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "AJ/lab",
+            "LEDGERSLAB_REPOSITORY": "AJ/lab", "GITHUB_WORKFLOW_REF": "AJ/lab/.github/workflows/qa-deployments.yml@refs/heads/main"}
+    run.verify_context(good)
+    for k, v in (("GITHUB_REF", "refs/heads/x"), ("GITHUB_EVENT_NAME", "pull_request"), ("GITHUB_ACTIONS", ""),
+                 ("GITHUB_WORKFLOW_REF", "AJ/lab/.github/workflows/missions.yml@refs/heads/main")):
+        with pytest.raises(AppAuthError):
+            run.verify_context({**good, k: v})
+
+
+def test_the_workflow_never_uses_a_comments_text_and_builds_the_image_the_runner_names():
+    text = (ROOT / ".github/workflows/qa-deployments.yml").read_text()
+    steps = text[text.index("    steps:"):]
+    assert "github.event" not in steps and run.PYTHON_IMAGE in text
+    assert qd.WAKE.startswith("<!-- ledgerslab-qa-deploy") and "'<!-- ledgerslab-qa-deploy'" in text
+
+
+def test_the_command_does_nothing_while_switched_off(monkeypatch, capsys, pem):
+    from runtime.__main__ import main
+    for k, v in {"LEDGERSLAB": json.dumps({"on": False}), "LEDGERSLAB_REPOSITORY": LAB, "LEDGERSLAB_MISSIONS_ISSUE": "5",
+                 "LEDGERSLAB_CONTROL_KEY": "k" * 40, "LEDGERSLAB_CONTROL_TRUSTED_IDS": "42", "LEDGERSLAB_APP_ID": "1",
+                 "LEDGERSLAB_APP_PRIVATE_KEY": pem}.items():
+        monkeypatch.setenv(k, v)
+    assert main(["--state", ":memory:", "qa-deployed"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"stopped": "switched off"}

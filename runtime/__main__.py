@@ -998,6 +998,12 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
             jarvis.missions.ledger = state_path      # runs pushed by the mission runner
     except Exception as exc:  # missions are optional; Quadrahelm still runs
         _emit({"warning": "missions unavailable", "reason": type(exc).__name__})
+    from .qa_deploy import from_env as qa_deploy_from_env
+    jarvis.qa_deploy = qa_deploy_from_env(jarvis.missions, jarvis.key, jarvis.events)
+    if jarvis.qa_deploy is not None:
+        if jarvis.missions is not None:
+            jarvis.missions.on_disabled = jarvis.qa_deploy.project_off
+        jarvis.qa_deploy.start()
     jarvis.start()
     return jarvis, Voice(urllib_transport)
 
@@ -1320,6 +1326,14 @@ def cmd_qa(args) -> int:
         return 2
     out, code = qa_outcome(report, others, ctx.events)
     qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
+    _emit(out)
+    return code
+
+
+def cmd_qa_deployed(args) -> int:
+    """QA on every repository it is deployed to from Quadrahelm (``qa_deploy_run``)."""
+    from .qa_deploy_run import command
+    out, code = command(args)
     _emit(out)
     return code
 
@@ -2047,6 +2061,10 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa_reported)
+    s = sub.add_parser("qa-deployed", help="QA on the repositories it is deployed to from Quadrahelm "
+                       "(paid; its own workflow on main only)")
+    s.add_argument("--max-steps", type=int, default=40)
+    s.set_defaults(fn=cmd_qa_deployed)
     s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")

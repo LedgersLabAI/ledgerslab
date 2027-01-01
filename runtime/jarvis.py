@@ -458,6 +458,7 @@ class Jarvis:
         self.reader_kind = reader_kind
         self.bot = bot_login
         self.missions = None  # jarvis_missions.Missions, set by the host when available
+        self.qa_deploy = None  # qa_deploy.QADeployments, set by the host with missions
         from .qa_board import QABoard     # here: it uses this module's helpers
         self.qa_board = QABoard(tower.projects, self._repo_get, handover_key, clock)
         self.brain = None  # jarvis_brain.Brain, set by the host; a default one is used if missing
@@ -1360,6 +1361,15 @@ class Jarvis:
                     missions = f" {n} planned mission{'s' if n != 1 else ''} stopped."
                 except Exception as exc:
                     missions = f" Stopping missions failed ({type(exc).__name__}); check them."
+            if self.qa_deploy is not None and self.qa_deploy.channel is not None:
+                try:
+                    done = self.qa_deploy.set_state(None, "paused", "administrator via Quadrahelm")
+                    n = len(done["sent"])
+                    missions += f" QA paused on {n} repositor{'ies' if n != 1 else 'y'}."
+                    if done["failed"]:
+                        missions += f" Pausing it on {len(done['failed'])} more FAILED; check the QA page."
+                except Exception as exc:  # noqa: BLE001  the stop itself stands
+                    missions += f" Pausing deployed QA FAILED ({type(exc).__name__}); check the QA page."
             self._log_action(action, "done")
             return {"ok": True, "message": f"Master kill switch is on, version {result['version']}, "
                                           f"{reach}.{missions}"}
