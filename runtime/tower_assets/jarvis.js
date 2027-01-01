@@ -2862,7 +2862,7 @@
           caps.replaceChildren(dl([
             ["You", state.operator ? "signed in as the administrator" : "read-only (not the administrator)"],
             ["GitHub writes", state.capabilities.write_repository || "off: set LEDGERSLAB_JARVIS_TOKEN"],
-            ["Kill switch", state.capabilities.kill_switch ? "available (Control Centre configured)" : "unavailable"],
+            ["Kill switch", !state.capabilities.kill_switch ? "unavailable" : s.controls === "confirmed" ? "available here, and published for the agents on GitHub" : "available here only: not confirmed for the agents on GitHub"],
             ["Voice", state.voice.provider === "elevenlabs" ? `ElevenLabs (${state.voice.speak_model || "default"} / ${state.voice.listen_model || "default"})` : "browser speech (ELEVENLABS_API_KEY not set)"],
             ["Freshness", state.stale ? "stale" : "live", ],
             ["Configuration guide", ext("docs/jarvis.md", "https://github.com/LedgersLabAI/ledgerslab/blob/staging/docs/jarvis.md")],
@@ -2991,6 +2991,15 @@
     }
     return node;
   }
+  // An answer longer than its space says so: it gets a scroll bar, and its last line fades until you reach the end.
+  let heardLast = "";
+  function fits() {
+    const box = $("it"), over = box.scrollHeight - box.clientHeight > 4;
+    box.classList.toggle("over", over); box.classList.toggle("more", over && box.scrollHeight - box.clientHeight - box.scrollTop > 4);
+    if (over) box.tabIndex = 0; else box.removeAttribute("tabindex");
+  }
+  $("it").addEventListener("scroll", fits, {passive: true});
+  if (window.ResizeObserver) new ResizeObserver(fits).observe($("it"));
   function renderConvo() {
     // The panel keeps the whole conversation: replies never pop up and vanish.
     const full = $("convo-full");
@@ -3000,6 +3009,8 @@
     $("you").textContent = said && said.who === "you" ? said.text : "";
     const words = !it || it.who === "you" ? "" : it.text;
     box.replaceChildren(...linkify(words)); box.className = [words.length > 150 && "long", it && it.busy && "busy", it && it.err && "err"].filter(Boolean).join(" ");
+    if (words !== heardLast) { heardLast = words; box.scrollTop = 0; }
+    fits();
     const by = it && it.by && it !== said ? h("small", {id: "by", text: it.by}) : null; if ($("by")) $("by").remove(); if (by) box.after(by);
     const asks = it && it.proposal && pending === it.proposal ? it.proposal : null;
     const next = it && it.next;
@@ -3031,11 +3042,8 @@
   async function confirmPending(proposal) {
     proposal = proposal || pending;
     if (!proposal) return;
-    let reason = "";
-    if (proposal.kind === "master_stop") {
-      reason = window.prompt("Reason for the emergency stop (recorded in the audit log):", "Emergency stop via Quadrahelm") || "";
-      if (!reason.trim()) { say("jarvis", "Cancelled: a reason is required for the kill switch."); return; }
-    }
+    // An emergency stop takes one yes, spoken or pressed: a box asking for a reason would hold it up.
+    const reason = proposal.kind === "master_stop" ? "Emergency stop via Quadrahelm" : "";
     pending = null;
     const busy = say("jarvis", "Working on it", {busy: true});
     try {
@@ -3044,12 +3052,15 @@
         const task = state.tasks.find(t => t.project === res.project && t.number === res.number);
         if (task) { followups.set(task.id, res); renderRecovery(); }
       }
-      Object.assign(busy, {busy: false, text: res.message, err: res.ok === false, at: Date.now()}); renderConvo(); speak(res.message, voiceTurn);
+      Object.assign(busy, {busy: false, text: res.message, err: res.ok === false, at: Date.now()}); remember("it", res.message); renderConvo(); speak(res.message, voiceTurn);
       setTimeout(refresh, 1500);
-    } catch (err) { Object.assign(busy, {busy: false, err: true, text: "Couldn't confirm the result. Check GitHub before trying again. " + err.message, at: Date.now()}); renderConvo(); }
+    } catch (err) {
+      const text = err.data && err.data.refused ? err.message : "Couldn't confirm the result. Check GitHub before trying again. " + err.message;
+      Object.assign(busy, {busy: false, err: true, text, at: Date.now()}); remember("it", text); renderConvo(); speak(text, voiceTurn);
+    }
     if (current && current.update) current.update();
   }
-  function cancelPending() { pending = null; say("jarvis", "Cancelled. Nothing was changed."); if (current && current.update) current.update(); }
+  function cancelPending() { pending = null; remember("it", "Cancelled. Nothing was changed."); say("jarvis", "Cancelled. Nothing was changed."); if (current && current.update) current.update(); }
   let lastActivity = null;
   function reply(res, busy) {
     pending = res.proposal || null;   // only the latest answer's own proposal can be agreed to
@@ -3292,6 +3303,8 @@
     if (touring && /^(?:ok(?:ay)?[,.]? )?(?:next|carry on|continue|go on|yes|ok(?:ay)?)[.!]?$/i.test(text)) return touring.next();
     if (touring && /^(?:skip|finish|end|stop|close)(?: the tour| it)?[.!]?$/i.test(text)) return touring.done();
     if (!text && attached) text = "Summarise this file.";
+    // Never shortened on the quiet: too long goes back into the box, whole.
+    if (text.length > 4000) { $("ask-text").value = text; $("ask-text").dispatchEvent(new Event("input")); say("jarvis", `That's ${text.length.toLocaleString()} characters, and I can take 4,000 at a time. Nothing was sent. It's back in the box for you to shorten.`, {err: true}); return; }
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
     say("you", text);

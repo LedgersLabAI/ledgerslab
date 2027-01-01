@@ -200,10 +200,11 @@ def test_single_calls_opens_by_name_and_home_asks_before_acting(page):
     type_in(page, "stop everything")
     page.wait_for_selector("#acts button.go")
     assert page.locator("#acts button").all_inner_texts() == ["Yes, go ahead", "Not now"] and page.confirmed == []
-    page.once("dialog", lambda d: d.accept("Testing"))          # the emergency stop asks why, for the audit log
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.dismiss()))          # one yes is enough: nothing to type
     page.locator("#acts button", has_text="Yes, go ahead").click()
     page.wait_for_timeout(500)
-    assert [c["reason"] for c in page.confirmed] == ["Testing"]
+    assert [c["reason"] for c in page.confirmed] == ["Emergency stop via Quadrahelm"] and asked == []
 
 
 COUNT = """() => { window.playing = new Set(); const P = AudioBufferSourceNode.prototype, start = P.start, stop = P.stop;
@@ -459,6 +460,33 @@ def test_closing_the_open_screen_needs_no_model(page, aloud):
     assert page.evaluate("() => document.getElementById('win').hidden || !!document.getElementById('win').getAnimations().length")
     assert page.evaluate("() => document.getElementById('it').textContent") == "Here's everything."
     assert asked == []
+
+
+def test_a_long_answer_is_never_cut_off_without_saying_so(page):
+    """The live site on 1 Jan 2027 showed the first six lines of an answer and hid the rest, with nothing to say so."""
+    usual = ("Task 354 was tried by two vendors, DeepSeek and Moonshot AI, and both gave it up because the tests would not pass. "
+             "The system has paused the task as impossible as written. It can be restarted by editing the issue to clarify or "
+             "narrow the scope, or by opening a pull request that a person reviews. Until then no more money is spent on it, "
+             "and nothing else waits for it. Shall I open the task so that you can read what each of them tried? THE END.")
+    answers(page, {"usual": {"reply": usual}, "long": {"reply": "This is a sentence of a very long answer. " * 90 + "THE END."}})
+    look = """() => { const b = document.getElementById('it'), r = b.getBoundingClientRect(), t = document.getElementById('foot').getBoundingClientRect();
+      return {hidden: b.scrollHeight - b.clientHeight, over: b.classList.contains('over'), more: b.classList.contains('more'), top: r.top, bottom: r.bottom, foot: t.top}; }"""
+    for width, height, screen in ((1512, 830, ""), (1512, 830, "tasks"), (1100, 700, ""), (390, 800, ""), (390, 800, "tasks")):
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("(s) => { location.hash = '#/' + (s || 'dashboard'); }", screen)
+        for said in ("usual", "long"):
+            type_in(page, said)
+            page.wait_for_function("(s) => document.getElementById('you').textContent === s && document.getElementById('it').textContent.endsWith('THE END.')", arg=said)
+            page.wait_for_timeout(700)
+            box, where = page.evaluate(look), (width, screen, said)
+            assert box["top"] >= 0 and (screen or box["bottom"] <= box["foot"]), (where, box)
+            if said == "usual" and not screen:
+                assert box["hidden"] <= 4 and not box["over"], (where, box)        # all of it, at once
+            assert box["over"] == box["more"] == (box["hidden"] > 4), (where, box)   # or it shows that there is more
+            if box["over"]:
+                page.evaluate("() => { const b = document.getElementById('it'); b.scrollTop = b.scrollHeight; }")
+                page.wait_for_function("() => !document.getElementById('it').classList.contains('more')")
+                assert page.evaluate("() => getComputedStyle(document.getElementById('it')).scrollbarWidth") == "thin"
 
 
 def says(page, words, aloud):

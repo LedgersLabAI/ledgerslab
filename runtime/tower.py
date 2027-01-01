@@ -560,6 +560,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),
         "/team.js": ("text/javascript; charset=utf-8", "team.js"),
     }
+    if jarvis is not None:
+        # Quadrahelm on display glasses: read only, behind the same sign-in as everything else.
+        assets["/glasses"] = ("text/html; charset=utf-8", "glasses.html")
+        assets["/glasses.css"] = ("text/css; charset=utf-8", "glasses.css")
+        assets["/glasses.js"] = ("text/javascript; charset=utf-8", "glasses.js")
     # The approved typefaces, served from here (SIL Open Font Licence; licences in fonts/).
     for _font in sorted((ASSETS / "fonts").glob("*.woff2")):
         assets["/fonts/" + _font.name] = ("font/woff2", "fonts/" + _font.name)
@@ -1352,6 +1357,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         bugs.assistant("misunderstood", self._reporter())
                 return self._json(200, answer)
             if path == "/api/jarvis/confirm":
+                from .jarvis import GitHubRefused
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
                 try:
@@ -1359,6 +1365,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                             owner=self._caller())
                 except PermissionError as exc:
                     return self._json(403, {"ok": False, "error": str(exc)})
+                except GitHubRefused as exc:
+                    return self._json(502, {"ok": False, "refused": True, "error": exc.words()})
                 except Exception as exc:
                     return self._json(502, {"ok": False, "error": "The action failed and was not confirmed: "
                                             + type(exc).__name__ + " " + str(exc)[:160]})
