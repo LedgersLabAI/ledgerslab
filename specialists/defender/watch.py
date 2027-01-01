@@ -6,6 +6,7 @@ import json
 from collections import Counter, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from urllib.parse import unquote, urlsplit
 
 KINDS = ("sign_in", "request", "admin_sign_in", "alive")
 SEVERITIES = ("critical", "high", "warn")
@@ -51,9 +52,8 @@ class Settings:
 
 def watched_from(faults: Iterable) -> frozenset[str]:
     """Pages the website health check found open. See ``Report.faults``."""
-    from urllib.parse import urlsplit
     # The evidence reads "links to <address>, which opens".
-    return frozenset(urlsplit(f.evidence.split(" ")[2].rstrip(",")).path for f in faults if f.rule == "WC-13")
+    return frozenset(unquote(urlsplit(f.evidence.split(" ")[2].rstrip(",")).path) for f in faults if f.rule == "WC-13")
 
 
 def read_log(lines: Iterable[str]) -> tuple[list[Event], int]:
@@ -112,13 +112,14 @@ class Watcher:
         self._usual: dict[str, deque] = {}   # where each account has signed in from before
 
     def _alert(self, at, rule, severity, subject, text, *evidence) -> list[Alert]:
-        subject = subject if subject in WHOLE else _show(subject)
+        # Kept apart by the real name: two names can look the same once cleaned.
         last = self._raised.get((rule, subject))
         self._raised[rule, subject] = at
         if last is not None and at - last < self.REPEAT:
             return []
-        name = hashlib.sha256(f"{rule}\0{subject}\0{at}".encode()).hexdigest()[:16]
-        return [Alert(name, rule, severity, subject, text, tuple(evidence), at)]
+        name = hashlib.sha256(f"{rule}\0{subject}\0{at}".encode("utf-8", "replace")).hexdigest()[:16]
+        shown = subject if subject in WHOLE else _show(subject)
+        return [Alert(name, rule, severity, shown, text, tuple(evidence), at)]
 
     def quiet(self, now: float) -> list[Alert]:
         """Ask this on a timer: a log that stops is how an attack gets hidden."""
@@ -188,7 +189,7 @@ class Watcher:
             if pages >= limits.missing_pages:
                 found += self._alert(e.at, "DF-5", "warn", e.address, "One address is searching for hidden pages.",
                                      f"it asked for {pages} pages that don't exist, in 10 minutes")
-        elif e.path in limits.watched:
+        elif unquote(e.path.split("?")[0]) in limits.watched:
             found += self._alert(e.at, "DF-7", "critical", e.path,
                                  "A file that the health check found exposed has been opened.",
                                  f"by {_show(e.address)}")

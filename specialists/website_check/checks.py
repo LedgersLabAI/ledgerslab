@@ -95,6 +95,19 @@ def place(url: str) -> str:
     return clean(f"{parts.scheme}://{parts.netloc}{parts.path}")
 
 
+def addresses(base: str, found: list[str]) -> list[str]:
+    """Full addresses, without any that no browser could open."""
+    full = []
+    for address in filter(None, map(str.strip, found)):
+        try:
+            joined = urljoin(base, address)
+            urlsplit(joined).port  # raises on a bad one
+        except ValueError:
+            continue
+        full.append(joined)
+    return full
+
+
 class Page(HTMLParser):
     """The addresses a browser would load, link to or send a form to."""
 
@@ -117,12 +130,7 @@ class Page(HTMLParser):
             self._add(self.loads, at["href"])
 
     def _add(self, found, address):
-        try:
-            full = urljoin(self.url, address.strip())
-            urlsplit(full).port  # raises on an address no browser could open
-        except ValueError:
-            return
-        found.append(full)
+        found += addresses(self.url, [address])
 
     def handle_endtag(self, tag):
         self._in_title = self._in_title and tag != "title"

@@ -84,7 +84,10 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
 
     robots = RobotFileParser()
     asked = attempt("The site's rules for robots", lambda: gateway.read(home + "robots.txt"))
-    robots.parse(asked.body.splitlines() if asked and asked.status == 200 else [])
+    if asked is None or asked.status >= 500:  # rules that can't be read are taken as a no, except for the home page
+        robots.parse(["User-agent: *", "Disallow: /"])
+    else:
+        robots.parse(asked.body.splitlines() if asked.status == 200 else [])
 
     pages, files = _read_pages(gateway, home, robots, attempt, missed, faults)
     for url, linked_from in list(files.items())[:MAX_FILES]:
@@ -116,6 +119,7 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
 def _read_pages(gateway, home, robots, attempt, missed, faults):
     """Follow the site's own links, in order, from its home page."""
     queue, known, files, read, origin = deque([home]), {home}, {}, 0, urlsplit(home).netloc
+    kept_out = 0
     while queue and read < MAX_PAGES:
         url = queue.popleft()
         reply = attempt(f"Page {place(url)}", lambda: gateway.read(url))
@@ -123,11 +127,13 @@ def _read_pages(gateway, home, robots, attempt, missed, faults):
             continue
         if url == home and reply.status != 200 and not 300 <= reply.status < 400:
             missed.append(f"Home page: it answered with status {reply.status}")
-        links = [urljoin(url, reply.header("Location"))] if reply.header("Location") else []
+        links = checks.addresses(url, [reply.header("Location") or ""])
         kind = (reply.header("Content-Type") or "").lower()
         if reply.status == 200 and "html" in kind:
+            page = attempt(f"Page {place(url)}", lambda: Page(reply))
+            if page is None:
+                continue
             read += 1
-            page = Page(reply)
             links += page.links
             faults += checks.page_faults(reply, page)
             if read == 1:
@@ -141,8 +147,12 @@ def _read_pages(gateway, home, robots, attempt, missed, faults):
             known.add(link)
             if checks.PRIVATE.search(parts.path):
                 files[link] = url
-            elif not CHANGES.search(parts.path) and robots.can_fetch(AGENT, link):
+            elif not robots.can_fetch(AGENT, link):
+                kept_out += 1
+            elif not CHANGES.search(parts.path):
                 queue.append(link)
+    if kept_out:
+        missed.append(f"{kept_out} linked pages that the site's rules for robots keep out")
     if not read:
         missed.append("Pages: none could be read, so headers, cookies and libraries were not checked")
     elif queue:

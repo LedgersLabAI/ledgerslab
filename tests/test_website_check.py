@@ -168,3 +168,47 @@ def test_email_records():
     assert found(*good) == set()
     assert "WC-17" in found(good[0] * 2, good[1])  # two records count as none
     assert found(good[0], []) == {"WC-18"}
+
+
+class Scripted:
+    """Stands in for the gateway with fixed answers, for replies our practice site can't give."""
+
+    def __init__(self, pages):
+        self.pages, self.asked = pages, []
+
+    def site(self, host):
+        return Site(host, "a", "b", "c", "2026-01-01", "2026-01-31")
+
+    def encryption(self, host):
+        return Encryption("TLSv1.3", None, 10**10)
+
+    def read(self, url, *, only_headers=False):
+        self.asked.append(url)
+        status, head, body = self.pages.get(url, (404, (), ""))
+        return Reply(url, status, head, body)
+
+    def record(self, host, body):
+        pass
+
+
+HTML = ("Content-Type", "text/html")
+HOME = "https://a.example/"
+
+
+def test_a_page_or_redirect_that_can_not_be_read_does_not_end_the_check(monkeypatch):
+    site = Scripted({HOME: (200, (HTML, ("Location", "https://[bad/")), '<a href="/odd">x</a><a href="/next">x</a>'),
+                     HOME + "odd": (200, (HTML,), "odd"), HOME + "next": (200, (HTML,), "")})
+    feed = checks.Page.feed
+    monkeypatch.setattr(checks.Page, "feed", lambda self, text: 1 / 0 if text == "odd" else feed(self, text))
+    report = check(site, "a.example")
+    assert HOME + "next" in site.asked and report.pages == 2
+    assert any(line.startswith("Page https://a.example/odd") for line in report.not_checked)
+
+
+@pytest.mark.parametrize("rules_file,read", [
+    ((200, (), "User-agent: *\nDisallow: /games"), False), ((503, (), ""), False), ((404, (), ""), True)])
+def test_the_rules_for_robots_are_kept_and_what_they_hide_is_said(rules_file, read):
+    site = Scripted({HOME: (200, (HTML,), '<a href="/games">x</a>'), HOME + "robots.txt": rules_file})
+    report = check(site, "a.example")
+    assert (HOME + "games" in site.asked) is read
+    assert any("rules for robots keep out" in line for line in report.not_checked) is not read

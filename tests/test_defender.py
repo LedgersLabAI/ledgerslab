@@ -42,6 +42,18 @@ def test_the_health_check_tells_the_defender_what_to_watch():
     assert [a.rule for a in seen] == ["DF-7"]
 
 
+@pytest.mark.parametrize("path", ["/backup/players.sql?x=1", "/backup/players%2Esql"])
+def test_an_exposed_file_is_seen_however_its_address_is_written(path):
+    seen = Watcher(Settings(watched=frozenset({"/backup/players.sql"}))).see(Event(START, "request", "a", path=path))
+    assert [a.rule for a in seen] == ["DF-7"]
+
+
+def test_a_name_that_looks_the_same_can_not_hide_a_second_attack():
+    watcher = Watcher()
+    alerts = [watcher.see(Event(START, "admin_sign_in", "a", name)) for name in ("boss!", "boss#", "boss\ud800")]
+    assert len({found.id for (found,) in alerts}) == 3 and {found.subject for (found,) in alerts} == {"boss?"}
+
+
 def test_bad_lines_are_counted_and_attackers_cannot_shape_an_alert():
     good = json.dumps({"at": START, "kind": "alive"})
     bad = ["{", "[]", json.dumps({"at": "x", "kind": "alive"}), json.dumps({"at": START, "kind": "other"}),
