@@ -318,8 +318,10 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, e
         return None
     most = max(1, min(MAX_VENDORS, len(allowed) - 1))
     answers = _saved(history, head, parts, {p.vendor for p in allowed})
-    tried = {p["key"]: {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head
-                        and r.get("part") == p["key"]} for p in parts}
+    asked = {p["key"]: [r for r in history if r.get("head") == head and r.get("part") == p["key"]] for p in parts}
+    tried = {key: qa._silent(ctx, seen) for key, seen in asked.items()}
+    # Parts a vendor was only refused payment for: it may be asked again later, so they wait.
+    owed = {key for key, seen in asked.items() if any(qa._refused_lately(ctx, r) for r in seen)}
     purse, spends, missed, given, proven, parked = _Purse(ctx, counted, spend), {}, {}, {}, set(), []
     unasked = set()                  # parts whose request was refused before it was sent
     waiting, running, stop = [p for p in parts if p["key"] not in answers], {}, None
@@ -391,12 +393,14 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, e
                         stop = stop or exc
                     continue
                 except qa.Deferred as exc:
-                    if not lane.events:                      # a stop switch, a budget, the end of the run
+                    if isinstance(exc, qa.NoCredit) or not lane.events:   # the key's limit, a stop, a budget, the end
                         stop = stop or exc
                         continue
                     missed[provider.vendor] = missed.get(provider.vendor, 0) + 1
                     if not view.sent:
                         unasked.add(key)
+                    if any(e.get("payment") for e in lane.events):
+                        owed.add(key)
                     result = None
                 except Exception as exc:  # noqa: BLE001  the others are finished and signed first
                     stop = stop or exc
@@ -417,6 +421,6 @@ def ask(ctx, pr: dict, m: dict, ci: str, lessons, known: bool, previous: list, e
     _save(ctx, n, head, parts, answers, spends)
     if stop is not None:
         raise stop
-    if any(dead(key) for key in seats):
+    if any(dead(key) and key not in owed for key in seats):
         return None
     raise qa.Deferred("not every part could be read now; a later pass goes on with the rest")

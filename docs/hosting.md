@@ -39,6 +39,17 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 - **Controls survive restarts.** On start, a fresh control store adopts the
   newest signed record from the locked control issue. A fresh store is never
   published over the runners' controls, so a restart cannot undo a kill switch.
+  If GitHub refuses the read at that moment, the host tries again every minute
+  until it has the record, and the log says why it was refused. A change made
+  before then, a stop included, applies on this host at once and is published
+  with the rest of the record as soon as it has been read.
+  This holds across a restart too: the store itself notes whether it has read
+  the record. A change that would resume something the record stops, without the
+  typed confirmation, is left out and named in the audit log.
+- **GitHub's hourly allowance.** GitHub limits how many requests an account's
+  tokens make in an hour, all of them together. The dashboard asks
+  conditionally, and GitHub doesn't count an unchanged answer. If the allowance
+  is used up anyway, the page says so and when GitHub answers again.
 
 ## Configuration
 
@@ -63,10 +74,14 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 
 Do these in order. AJ changes the settings; no code does. Once a hosted run is told to use the controls, it refuses every paid call that it can't check against them.
 
-1. **Register the models.** In the Control Centre, register and enable every model the hosted runs use. The registry names a model as `openrouter/<model id>`, for example `openrouter/openai/gpt-6.2-sol`, and QA on the AJ LLM Layer as `ajllm/<tier>`. Check that the newest signed record on the control issue lists them.
+1. **Register the models.** In the Control Centre, register and enable every model the hosted runs use. The registry names a model as `openrouter/<model id>`, for example `openrouter/openai/gpt-6.2-sol`, and QA on the AJ LLM Layer as `ajllm/<tier>`. Check that the newest signed record on the control issue lists them. To have the switches and budgets obeyed without registering each model, tick **Allow unregistered models** instead: a registered model that is disabled is still refused. A budget with the scope `overall` then covers the hosted runs too.
 2. **Set the control issue.** On GitHub, set the secret `LEDGERSLAB_CONTROL_KEY` (the same value as on the host) and the variable `LEDGERSLAB_CONTROL_TRUSTED_IDS`. Then set the variable `LEDGERSLAB_CONTROL_ISSUE`. The issue must be locked. From here on, a hosted run obeys the controls and stops paid work when it can't read them.
 3. **Check it.** Read the preflight result of the next QA run. It is free, and it lists controls that can't be read and each configured model that isn't registered.
 4. **Require it.** When preflight reports no problem, set `LEDGERSLAB_CONTROL_REQUIRED` to `true`. A run then refuses paid work also if the control issue setting is ever removed.
+
+To prove the kill switch without spending anything, switch it on and run the `missions` workflow by hand: its *Find approved mission tasks* step must print `"on": false` with `master kill switch is on`. It must print `"on": true` again after you resume.
+
+If the Control Centre says that publication failed, it names the reason. A fine-grained token belongs to one owner: after the repository moves to another owner, make a new one there.
 
 To undo it, remove `LEDGERSLAB_CONTROL_REQUIRED` first, then `LEDGERSLAB_CONTROL_ISSUE`.
 
