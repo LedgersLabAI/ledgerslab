@@ -23,6 +23,7 @@ import re
 import threading
 import time
 
+from .github_app import AppAuthError
 from .mission_records import (BRANCH, MAX_PAGES, REPO, RecordError, _canonical, missions_repository, seal,
                               unseal)
 from .qa_repos import LEDGERSLAB_REPOS, QA_REQUIRED
@@ -256,7 +257,7 @@ class QADeployments:
         self.missions, self.channel, self.missing = missions, channel, list(missing)
         self.key, self.events, self.clock = handover_key, events, clock
         self._records: tuple[float, dict] | None = None
-        self._readers: dict[tuple, tuple[float, object]] = {}
+        self._readers: dict[tuple, tuple[float, object, dict]] = {}
         self._lock, self._seen = threading.RLock(), set()
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board = None
@@ -282,17 +283,19 @@ class QADeployments:
             return found
 
     def _reader(self, iid: int, repo: str):
-        """A read-only client for one repository. The registry is asked every time."""
+        """A read-only client for one repository. The registry is asked every time. A token keeps
+        the permissions it was made with, so it is used again only while those are still granted."""
         if self.missions._broker is None:
             raise DeployError("The Quadrahelm GitHub app isn't set up on this host yet.", 503)
         self.missions.registry.authorise(iid, repo)
+        granted = dict(self._granted(iid))
         with self._lock:
             hit = self._readers.get((iid, repo))
-            if hit and self.clock() - hit[0] < READER_S:
+            if hit and self.clock() - hit[0] < READER_S and hit[2] == granted:
                 return hit[1]
         reader = self.missions._broker.reader(iid, repo)
         with self._lock:
-            self._readers[(iid, repo)] = (self.clock(), reader)
+            self._readers[(iid, repo)] = (self.clock(), reader, granted)
         return reader
 
     def _granted(self, iid: int) -> dict:
@@ -349,7 +352,12 @@ class QADeployments:
         granted = self._granted(iid)
         if "checks" in granted:
             for head in heads:
-                runs = (reader.get(f"{base}/commits/{head}/check-runs?per_page=100") or {}).get("check_runs") or []
+                try:
+                    runs = (reader.get(f"{base}/commits/{head}/check-runs?per_page=100") or {}).get("check_runs") or []
+                except AppAuthError as exc:
+                    if mine or exc.status not in (404, 409, 422):
+                        raise
+                    runs = []                        # no pull request and no commit yet: there is nothing to have checks
                 for key in {(r.get("name"), (r.get("app") or {}).get("slug")) for r in runs}:
                     if all(isinstance(x, str) and x for x in key) and CHECK.fullmatch(key[0]) and APP.fullmatch(key[1]):
                         checks[key] = checks.get(key, 0) + 1
