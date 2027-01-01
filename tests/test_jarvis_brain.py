@@ -593,6 +593,13 @@ def test_it_can_press_the_other_settings_buttons(tmp_path):
                                                          [{"do": "away", "to": "/admin"}], [], [], []]
 
 
+def test_it_leaves_only_for_the_two_pages_on_the_list():
+    from runtime.jarvis_brain import changes
+    for to in ("https://evil.example", "/logout", "/admin", "admin", "", None):
+        assert changes([{"act": "away", "to": to}]) == [], to
+    assert changes([{"act": "away", "to": "Classic-Tables"}]) == [{"do": "away", "to": "/tower"}]
+
+
 def test_changes_outside_the_list_are_dropped(tmp_path):
     asked = [{"act": "merge", "to": "358"}, {"act": "colour", "to": "red;} body{"}, {"act": "model", "to": "evil"},
              {"act": "switch", "name": "models", "on": True}, {"act": "switch", "name": "intro", "on": "yes"},

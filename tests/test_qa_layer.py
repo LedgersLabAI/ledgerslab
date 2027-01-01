@@ -173,22 +173,44 @@ def test_only_a_refusal_no_model_answered_is_free(kind, outcomes, free):
     assert e.value.possibly_billed is not free and (b.spent() == 0) is free
 
 
-# --------------------------------------------------------------- the backup ---
+# ------------------------------------------------- one route, and no other ---
 
-def test_the_backup_is_used_only_while_the_layer_is_down():
-    mine = [object()]
-    t = qa_layer.team_or_backup(ENV, budget(), Layer(down=True), backup=lambda: mine, sleep=lambda s: None)
-    assert t.providers is mine and "OpenRouter directly" in t.notice
-    t = qa_layer.team_or_backup(ENV, budget(), Layer(), backup=pytest.fail, sleep=lambda s: None)
-    assert not t.notice and len(t.providers) == 3
-    for settle in (Layer(limit=None), Layer({})):
-        with pytest.raises(ValueError):
-            qa_layer.team_or_backup(ENV, budget(), settle, backup=pytest.fail, sleep=lambda s: None)
+@pytest.mark.parametrize("down", [Layer(down=True), lambda *a: (503, b"")])
+def test_while_the_layer_is_down_qa_waits_and_asks_nothing_else(monkeypatch, down):
+    monkeypatch.setattr("runtime.pilot_spend.pilot_providers", pytest.fail)
+    with pytest.raises(ProviderError, match="not answering.*nothing was spent.*later run"):
+        m.qa_providers({**ENV, "LEDGERSLAB_PILOT_OPENROUTER_KEY": "k"}, budget(), transport=down)
+    assert len(m.qa_providers(ENV, budget(), transport=Layer())) == 3
 
 
-def test_a_refused_key_never_brings_in_the_backup():
+def test_a_refused_key_is_for_a_person_to_settle():
     with pytest.raises(ValueError, match="refused AJ_LLM_LAYER_KEY"):
-        qa_layer.team_or_backup(ENV, budget(), lambda *a: (401, b"{}"), backup=pytest.fail, sleep=lambda s: None)
+        m.qa_providers(ENV, budget(), transport=lambda *a: (401, b"{}"))
+
+
+def test_once_the_agents_use_the_layer_too_the_openrouter_key_is_never_read():
+    """A revoked or exhausted key left in the settings must not stop QA; its share stays set aside."""
+    env = {**ENV, "LEDGERSLAB_AGENTS_PROVIDER": "ajllm", "LEDGERSLAB_AGENTS_LAYER_MODELS": MODELS,
+           "LEDGERSLAB_PILOT_OPENROUTER_KEY": "sk-or-v1-revoked"}
+    b = Budget(Store(), BudgetPolicy(weekly_usd=300.0, agents_weekly_usd=50.0), enabled=True, env={}, prices={})
+    assert m.qa_carry(env, b, GH([]), LOGIN, SECRET, transport=pytest.fail) == 50.0
+    with pytest.raises(ValueError, match="label"):       # while the agents still use it, it is checked
+        m.qa_carry({**env, "LEDGERSLAB_AGENTS_PROVIDER": ""}, b, GH([]), LOGIN, SECRET, transport=pytest.fail)
+
+
+@pytest.mark.parametrize("key", ["", "sk-or-v1-revoked"])
+def test_preflight_needs_no_openrouter_key_once_nothing_uses_it(monkeypatch, key):
+    monkeypatch.setattr("runtime.pilot_spend.urllib_transport", pytest.fail)
+    env = {**ENV, "LEDGERSLAB_AGENTS_PROVIDER": "ajllm", "LEDGERSLAB_AGENTS_LAYER_MODELS": MODELS,
+           "LEDGERSLAB_PILOT_OPENROUTER_KEY": key}
+    out, warnings = [], []
+    preflight._openrouter_key(env, out, 50.0, warnings=warnings, weekly=300.0)
+    assert out == [] and any("can be 0" in w for w in warnings)
+    assert any("can be deleted" in w for w in warnings) is bool(key)
+    assert not any(m_.startswith("openrouter/") for m_ in preflight._configured_models(env, ["openai/x"]))
+    for off in ("LEDGERSLAB_AGENTS_PROVIDER", "LEDGERSLAB_QA_PROVIDER"):     # either one still on OpenRouter needs it
+        assert preflight._uses_openrouter({**env, off: ""})
+        assert "openrouter/openai/x" in preflight._configured_models({**env, off: ""}, ["openai/x"])
 
 
 def test_the_layer_gets_time_to_wake():
@@ -207,22 +229,6 @@ def test_a_layer_that_stops_midway_is_not_asked_again_in_this_pass():
     layer = Layer(replies=[goes])
     out, *_ = review(layer)
     assert "deferred" in out["status"] and len(layer.paid) == 1
-
-
-def test_the_review_says_when_the_backup_was_used():
-    _, gh, _ = review(Layer(), notice="The AJ LLM Layer was not answering.")
-    assert any("Backup used" in b for b in gh.bodies())
-    _, gh, _ = review(Layer())
-    assert not any("Backup used" in b for b in gh.bodies())
-
-
-def test_the_command_passes_the_notice_on(monkeypatch):
-    monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda env, b, qa: ["openrouter models"])
-    said = []
-    assert m.qa_providers(ENV, budget(), transport=Layer(down=True), notice=said) == ["openrouter models"]
-    assert len(said) == 1
-    said.clear()
-    assert len(m.qa_providers(ENV, budget(), transport=Layer(), notice=said)) == 3 and not said
 
 
 # ------------------------------------------------------- private code, checks ---
@@ -275,12 +281,12 @@ def test_one_companys_empty_account_is_not_the_apps_limit():
     assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2
 
 
-def test_grok_is_reserved_with_room_for_hidden_thinking_whoever_sells_it():
-    for seller in (("xai", "grok-4.7"), ("openrouter", "x-ai/grok-4.7")):
+def test_grok_is_reserved_with_the_room_its_seller_can_bill_for_hidden_thinking():
+    for seller, output in ((("xai", "grok-4.7"), 36.0), (("openrouter", "x-ai/grok-4.7"), 15.0)):
         sale = {k: v for k, v in SALE.items() if "grok" not in k[1]} | {seller: (2.0, 6.0)}
         b = budget()
         team(Layer(sale), b)
-        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, 36.0)
+        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, output)
         assert b.prices[("ajllm", "openai/gpt-6.2-sol")] == (4.0, 20.0)
 
 
@@ -291,8 +297,3 @@ def test_the_apps_limit_starts_no_other_pull_request_and_says_where_to_raise_it(
     assert [r["pr"] for r in out] == [7] and len(layer.paid) == 1
     said = " ".join(gh.bodies())
     assert "raises that limit on the AJ LLM Layer" in said and "in OpenRouter" not in said
-
-
-def test_a_backup_pass_is_counted_as_openrouter():
-    from runtime.qa_repos import provider_mode
-    assert provider_mode(ENV) == "ajllm" and provider_mode(m.counted_as_backup(ENV)) == "openrouter"

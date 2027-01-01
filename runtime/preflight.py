@@ -38,6 +38,15 @@ def _openrouter_key(env, out: list, share, in_round: bool = False, warnings: lis
     from .pilot_spend import masked_key_matches, urllib_transport
     key = (env.get("LEDGERSLAB_PILOT_OPENROUTER_KEY") or "").strip()
     label = (env.get("LEDGERSLAB_PILOT_KEY_LABEL") or "").strip()
+    if not in_round and not _uses_openrouter(env):
+        # Never read, so never a reason to stop.
+        if warnings is not None and key:
+            warnings.append("openrouter: nothing uses LEDGERSLAB_PILOT_OPENROUTER_KEY now, so it can be deleted, and "
+                            "OPENROUTER_API_KEY with it")
+        if warnings is not None and share:
+            warnings.append(f"openrouter: agents_weekly_usd still sets ${share:g} a week aside for OpenRouter, which "
+                            "nothing uses. From the start of a week with no OpenRouter spend it can be 0")
+        return
     if not key:
         if share:
             out.append("openrouter: agents_weekly_usd is stated but LEDGERSLAB_PILOT_OPENROUTER_KEY is not set")
@@ -68,6 +77,16 @@ def _openrouter_key(env, out: list, share, in_round: bool = False, warnings: lis
         warnings.append(f"openrouter: the key's limit is above {setting}. The agents still stop at ${cap:g} "
                         "a week, but OpenRouter would stop them only at the key's own limit if that count went wrong. "
                         f"To change what they may spend, change {setting}")
+
+
+def _uses_openrouter(env) -> bool:
+    """Whether the agents or Ledger's Lab's own QA still ask OpenRouter directly.
+    A setting that can't be read counts as yes here; ``_agents`` reports it."""
+    from .agent_layer import on_layer
+    try:
+        return qa_mode(env) != "ajllm" or not on_layer(env)
+    except ValueError:
+        return True
 
 
 def _layer(env, out: list, weekly: float | None = None, warnings: list | None = None) -> None:
@@ -103,15 +122,12 @@ def _layer(env, out: list, weekly: float | None = None, warnings: list | None = 
 def _agents(env, out: list, policy, warnings: list | None = None) -> None:
     """The agents on the AJ LLM Layer: free, like ``_layer``. No model is asked."""
     from .agent_layer import CORE, MODELS, PURPOSE, layer_share, on_layer
-    from .qa_layer import LayerDown, layer_team
+    from .qa_layer import layer_team
     def exact():
         if not on_layer(env):
             return
-        try:
-            team = layer_team(env, SimpleNamespace(prices={}, policy=policy), setting=MODELS, purpose=PURPOSE,
-                              least=CORE, most_usd=layer_share(policy))
-        except LayerDown as exc:
-            raise ValueError(f"the Layer looks down or suspended ({exc})") from None
+        team = layer_team(env, SimpleNamespace(prices={}, policy=policy), setting=MODELS, purpose=PURPOSE,
+                          least=CORE, most_usd=layer_share(policy))
         if team.left_out and warnings is not None:
             warnings.append(f"agents: {MODELS}: not available now, so the agents leave them out: "
                             f"{', '.join(team.left_out)}")
@@ -158,20 +174,19 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
     longer list replaces the agents' own only where the paid path does the same."""
     def listed(name):
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
-    slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
-    layer = []
+    slugs, layer = [], []
     if (env.get("LEDGERSLAB_AGENTS_PROVIDER") or "").strip().lower() == "ajllm":
-        layer += [f"ajllm/{m}" for m in listed("LEDGERSLAB_AGENTS_LAYER_MODELS")]     # and OpenRouter's, as the backup
+        layer += [f"ajllm/{m}" for m in listed("LEDGERSLAB_AGENTS_LAYER_MODELS")]
+    else:
+        slugs += [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         # Other repositories use the Layer, whatever Ledger's Lab uses.
         layer += [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
     from .qa_layer import MODELS, uses_exact_models
     if uses_exact_models(env):
-        # Its own exact models, and the OpenRouter ones used while the Layer is down.
         layer += [f"ajllm/{m}" for m in listed(MODELS)]
-        slugs += listed("LEDGERSLAB_QA_MODELS")
     if qa_mode(env) != "ajllm":
-        slugs += listed("LEDGERSLAB_QA_MODELS")
+        slugs += listed("LEDGERSLAB_QA_MODELS") or pilot
     return list(dict.fromkeys([f"openrouter/{m}" for m in slugs] + layer))
 
 
