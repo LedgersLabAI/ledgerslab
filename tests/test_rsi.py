@@ -5,7 +5,6 @@ is paid for. Held-out tasks are never named in this file."""
 import copy
 import dataclasses
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -20,7 +19,7 @@ from runtime.agent_definition import AGENTS_DIR, policy
 from runtime.budget import BudgetPolicy, BudgetRefused
 from runtime.providers import OpenRouterProvider
 from runtime.store import Store
-from runtime.workspace import WITHHELD_ENV, Workspace
+from runtime.workspace import Workspace
 
 ON = {"LEDGERSLAB_SELF_IMPROVE": "on"}
 SECRET = b"s" * 32
@@ -87,19 +86,6 @@ def this_interpreter(monkeypatch):
     monkeypatch.setattr(bench, "load_tasks", lambda *a: [
         dataclasses.replace(t, test=t.test.replace("python", sys.executable, 1),
                             accept=t.accept.replace("python", sys.executable, 1)) for t in load(*a)])
-
-
-@pytest.fixture(autouse=True)
-def withheld_set(monkeypatch):
-    """Where held-out files are withheld from agents, a test that needs them is skipped
-    when it asks for them; the rest still run. GitHub's own run has them all."""
-    load = bench.frozen_tasks
-
-    def frozen_tasks(group, *a, **kw):
-        if group == "held_out" and os.environ.get(WITHHELD_ENV) == "1":
-            pytest.skip("held-out files are withheld from agents")
-        return load(group, *a, **kw)
-    monkeypatch.setattr(bench, "frozen_tasks", frozen_tasks)
 
 
 def held_out():

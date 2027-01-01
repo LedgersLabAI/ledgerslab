@@ -44,7 +44,8 @@ BUILD_BROKEN_ATTEMPTS = 1
 # handed on once to a vendor still independent of the change (MAX_REASSIGNS), or
 # the task pauses, before any spend, saying why. A new head clears it. One
 # unreadable reply is never enough: only a run that stopped for one of the
-# reasons above counts.
+# reasons above counts. For these stages that is silence alone (live_pilot
+# failure_summary): with a small team, barring a reviewer would pause the task.
 STAGE_BROKEN_ATTEMPTS = 1
 # A builder that gives up is not asked again: the build goes to another vendor at
 # once. In the signed records to 23 December 2026, a vendor's next attempt after
