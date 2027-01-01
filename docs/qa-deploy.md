@@ -14,14 +14,14 @@ Afterwards the same page shows what is running, each result with its cost, and a
 ## How it works
 
 - Deploy posts one signed, encrypted record for each repository to the locked missions issue. The newest signed record for a repository is the truth; the host keeps no copy.
-- That comment starts [`qa-deployments.yml`](../.github/workflows/qa-deployments.yml) on `main`. The workflow never uses a comment's text. The runtime checks the signature and the author of each record before it acts.
+- That comment starts [`qa-deployments.yml`](../.github/workflows/qa-deployments.yml) on `main`. Any other comment on that issue starts it too, and it then finds nothing new to do. The workflow never uses a comment's text. The runtime checks the signature and the author of each record before it acts.
 - While QA is on, the host looks every five minutes and wakes QA once for each pull request version whose tests have finished, by editing one comment. An hourly run is the fallback.
-- Before every paid step, QA reads the records again. A change takes up to 20 seconds to be seen. Paused, removed, changed or unreadable (after one more try) all stop it.
+- Before every paid step, QA reads the records again. Paused, removed, changed or unreadable (after one more try) all stop it.
 - Models are reached only through the AJ LLM Layer. QA reviews branches of the repository by its own people, never drafts or forks, and never merges.
 
 ## Money
 
-Three limits apply, and the lowest wins: each pull request's, each repository's for the week, and all deployments together inside `deployments_weekly_usd` in `LEDGERSLAB`. That amount is a fixed part of `weekly_usd`, beside `agents_weekly_usd` and `missions_weekly_usd`. Without it, deployed QA spends nothing. QA on this repository keeps clear of all of it, spent or not, so the two can run at once without sharing a dollar. QA reads what it has spent from its own signed comments. If one repository can't be read, its full weekly limit counts as spent.
+Three limits apply, and the lowest wins: each pull request's, each repository's for the week, and all deployments together inside `deployments_weekly_usd` in `LEDGERSLAB`. That amount is a fixed part of `weekly_usd`, beside `agents_weekly_usd` and `missions_weekly_usd`. Without it, deployed QA spends nothing. QA on this repository keeps clear of all of it, spent or not, so the two can run at once without sharing a dollar. Before each paid step QA posts a signed reservation, which counts in full until its result replaces it, so a run that breaks off is never counted as free. QA reads what it has spent from these signed comments. If one repository can't be read, its full weekly limit counts as spent.
 
 The Layer has its own weekly limit for the app, which deployments share with QA on this repository. When it is used up, the page says so and no other repository is tried in that run.
 

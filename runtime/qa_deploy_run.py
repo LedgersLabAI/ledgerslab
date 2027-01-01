@@ -31,7 +31,7 @@ EVENTS = frozenset({"workflow_dispatch", "schedule", "issue_comment"})
 # The same image the workflow builds from; a repository's own packages are added to it.
 PYTHON_IMAGE = "python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
-STOP_TTL = 20.0
+AUTHOR_PAGES = 2             # as many as qa.run reads
 PASS_USD = 6.0
 CANT = "Can’t start"
 NO_SHARE = "deployed QA has no weekly amount yet (deployments_weekly_usd in LEDGERSLAB)"
@@ -50,25 +50,20 @@ def verify_context(env) -> None:
 
 
 class Orders:
-    """The deployments as they are now. A short cache, and closed when it can't be refreshed."""
+    """The deployments as they are now: read from GitHub every time, because this is asked
+    before each paid step and a pause must stop the very next one."""
 
-    def __init__(self, cfg: MissionConfig, reader, clock=time.time):
-        self.cfg, self.reader, self.clock = cfg, reader, clock
-        self._held: tuple[float, dict] | None = None
+    def __init__(self, cfg: MissionConfig, reader):
+        self.cfg, self.reader = cfg, reader
 
     def now(self) -> dict[str, dict]:
-        at = self.clock()
-        if self._held and at - self._held[0] < STOP_TTL:
-            return self._held[1]
-        for last in (False, True):           # one more try for a hiccup, then unreadable is a stop
-            try:
-                found = read(comments_on(self.reader, self.cfg.repository, self.cfg.issue), self.cfg.key, self.cfg.trusted)
-                break
-            except Exception:
-                if last:
-                    raise
-        self._held = (at, found)
-        return found
+        try:
+            return self._read()
+        except Exception:  # noqa: BLE001  one more try for a hiccup, then unreadable is a stop
+            return self._read()
+
+    def _read(self) -> dict[str, dict]:
+        return read(comments_on(self.reader, self.cfg.repository, self.cfg.issue), self.cfg.key, self.cfg.trusted)
 
     def unchanged(self, rec: dict) -> bool:
         try:
@@ -87,10 +82,13 @@ def installation_for(app, rec: dict) -> dict:
     return installation
 
 
-def trusted_authors(gh, repo: str, base: str) -> set[int]:
+def trusted_authors(gh, repo: str, base: str, only: int | None = None) -> set[int]:
     """Who opened the pull requests QA may take: GitHub says they belong to the repository,
     and the branch is in the repository itself, which needs write access."""
-    prs = gh.get(f"{gh.base}/pulls?state=open&per_page=100&base={qa.quote(base, safe='')}") or []
+    if only:
+        prs = [gh.get(f"{gh.base}/pulls/{only}") or {}]
+    else:
+        prs = qa._pages(gh, f"/pulls?state=open&base={qa.quote(base, safe='')}", AUTHOR_PAGES)
     return {int((p.get("user") or {}).get("id") or 0) for p in prs
             if p.get("author_association") in TRUSTED and reviewable(p, repo)} - {0}
 
@@ -202,7 +200,7 @@ def context(env, rec, app, installation, gh, login, secret, budget, *, halted, o
         tools = qa_repos.fix_tools(app, installation, repo, fix, env.get("LEDGERSLAB_TEST_IMAGE") or "",
                                    redact=redact, max_steps=max_steps, base=rec["base"])
     return qa.Context(
-        gh, login, secret, qa_repos.layer_providers(env, budget, "code", transport), trusted_authors(gh, repo, rec["base"]),
+        gh, login, secret, qa_repos.layer_providers(env, budget, "code", transport), trusted_authors(gh, repo, rec["base"], rec["only"]),
         stopped=lambda: halted() or not orders.unchanged(rec) or open_flag(gh, "team:stop"), gate=budget.control,
         per_pr_usd=rec["per_pr_usd"], required_check=rec["check"], check_app=rec["check_app"], private=True,
         pass_usd=max(PASS_USD, rec["per_pr_usd"]), lanes=qa.LANES, protected=frozenset({rec["base"], default}), ends=ends,

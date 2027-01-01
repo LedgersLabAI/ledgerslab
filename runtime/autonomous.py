@@ -35,6 +35,7 @@ import json
 import os
 import re
 
+from .budget import shares_fit
 from .caliber import BLOCKED_LABELS, TASK_LABEL
 from .handover import AUTHORS
 from .workforce import MAX_TEAMS, task_budget
@@ -93,12 +94,14 @@ def settings(env=os.environ) -> dict:
         raise SettingsError("agents_weekly_usd must be a number from 0 to weekly_usd")
     missions = control.get("missions_weekly_usd")
     if missions is not None and (type(missions) not in (int, float) or share is None
-                                 or not 0 <= missions <= weekly - share):
+                                 or not 0 <= missions <= weekly
+                                 or not shares_fit(weekly, share, missions)):
         raise SettingsError("missions_weekly_usd needs agents_weekly_usd, and the two together "
                             "must fit in weekly_usd")
     deployed = control.get("deployments_weekly_usd")
     if deployed is not None and (type(deployed) not in (int, float) or share is None
-                                 or not 0 <= deployed <= weekly - share - (missions or 0)):
+                                 or not 0 <= deployed <= weekly
+                                 or not shares_fit(weekly, share, missions, deployed)):
         raise SettingsError("deployments_weekly_usd needs agents_weekly_usd, and the shares together "
                             "must fit in weekly_usd")
 

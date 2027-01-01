@@ -143,16 +143,17 @@
       const mode = (m) => () => { draft.mode = m; fix.hidden = m !== "fix"; };
       const pulls = repos.flatMap((r) => r.about.pulls.filter((p) => p.base === r.base).map((p) => ({...p, repo: r.repository})));
       const id = (p) => key(p.repo) + "#" + p.number;
-      if (!pulls.some((p) => id(p) === draft.only)) draft.only = "";
+      // The one that was being tried may be closed by now. That never turns into "every pull request" by itself.
+      const listed = () => pulls.some((p) => id(p) === draft.only);
       const which = h("select", {"aria-label": "The pull request to try", on: {change: (e) => { draft.only = e.target.value; }}}, pulls.map((p) => h("option", {value: id(p), text: `${p.repo} #${p.number} ${p.title}`})));
-      const tryBox = h("div", {class: "qd-fix", hidden: !draft.only}, which);
-      if (draft.only) which.value = draft.only;
+      const tryBox = h("div", {class: "qd-fix", hidden: !listed()}, which);
+      if (listed()) which.value = draft.only;
       if (draft.mode === "fix" && noPush.length) { draft.mode = "review"; fix.hidden = true; }
       const amount = (v, most) => { const n = Number(v); return String(v).trim() && Number.isFinite(n) && n > 0 && n <= most ? Math.round(n * 100) / 100 : null; };
       function next() {
         const one = amount(draft.perPr, s.most.per_pr_usd), week = amount(draft.weekly, s.most.weekly_usd);
         say.textContent = one == null ? `The limit for one pull request must be more than $0 and at most $${s.most.per_pr_usd}.` : week == null ? `The weekly limit must be more than $0 and at most $${s.most.weekly_usd}.`
-          : one > week ? "The limit for one pull request can’t be above the weekly limit." : draft.mode === "fix" && !draft.test.trim() ? "Fixing needs the command that runs the tests." : "";
+          : one > week ? "The limit for one pull request can’t be above the weekly limit." : draft.only && !listed() ? "The pull request QA was trying isn’t open any more. Choose where it should start." : draft.mode === "fix" && !draft.test.trim() ? "Fixing needs the command that runs the tests." : "";
         if (say.textContent) return;
         draft.perPr = one; draft.weekly = week; go(at(4));
       }
@@ -162,7 +163,7 @@
             radio("qd-mode", "fix", draft.mode === "fix", "Review and fix", noPush.length ? `Needs write access to code on ${list(noPush.map((r) => r.repository))}` : "Finds problems, fixes them, and has another AI check the fix", mode("fix"), noPush.length)), fix),
           panel("Where should it start?", {}, h("div", {role: "radiogroup", "aria-label": "Where should it start?"},
             radio("qd-when", "all", !draft.only, "Every pull request", "The open ones and each new one, once its tests have finished", () => { draft.only = ""; tryBox.hidden = true; }),
-            radio("qd-when", "one", !!draft.only, "Try one first", pulls.length ? "Just the one you pick. You can switch to every one afterwards." : "There is no open pull request to try it on", () => { draft.only = which.value; tryBox.hidden = false; }, !pulls.length)), tryBox)),
+            radio("qd-when", "one", listed(), "Try one first", pulls.length ? "Just the one you pick. You can switch to every one afterwards." : "There is no open pull request to try it on", () => { draft.only = which.value; tryBox.hidden = false; }, !pulls.length)), tryBox)),
         h("div", {class: "qd-stack"}, panel("Most it can spend", {}, field("On each pull request ($)", draft.perPr, (v) => { draft.perPr = v; }, {inputmode: "decimal", class: "mono"}), field("On each repository in a week ($)", draft.weekly, (v) => { draft.weekly = v; }, {inputmode: "decimal", class: "mono"}),
             h("p", {class: "muted", text: "QA stops at whichever comes first. All deployments together also stay within the weekly amount you set for deployed QA."})),
           panel("Models", {}, row("Goes through", "Your LLM Layer"), h("p", {class: "muted", text: "The reviewer is never the AI that wrote the change."})))),
@@ -231,10 +232,11 @@
         try { const res = await api(path, body); if (path.endsWith("run-now")) { told = "QA has been told to look now. It takes a minute or two to start."; } else if (res.failed && res.failed.length) throw new Error(res.failed[0].error + ". Try again."); if (alive()) reload(); }
         catch (err) { if (alive()) { say.textContent = err.message; button_.disabled = false; } }
       }
-      const edit = (d, all) => () => { draft = fresh(); for (const x of all ? s.deployments : [d]) draft.repos.set(key(x.repository), {repository: x.repository, installation: x.installation}); draft.mode = d.mode; draft.perPr = d.per_pr_usd; draft.weekly = d.weekly_usd; draft.test = d.test_command || null; draft.setup = d.setup_command; go(at(2)); };
+      const edit = (d, every) => () => { draft = fresh(); draft.repos.set(key(d.repository), {repository: d.repository, installation: d.installation}); draft.only = d.only && !every ? key(d.repository) + "#" + d.only : ""; draft.mode = d.mode; draft.perPr = d.per_pr_usd; draft.weekly = d.weekly_usd; draft.test = d.test_command || null; draft.setup = d.setup_command; go(at(2)); };
+      const laneOf = (d) => lanes().filter((l) => key(l.repo) === key(d.repository)), stuck = (d) => d.state === "on" ? (d.problem ? d.problem.text : refusal(d)) : null;
+      const isLate = (d) => d.state === "on" && !stuck(d) && !laneOf(d).length && !heard(d) && Date.now() / 1000 - d.issued_at > 900;
       function one(d) {
-        const working = lanes().filter((l) => key(l.repo) === key(d.repository)), pulls = pullsOf(d), why = d.state === "on" ? (d.problem ? d.problem.text : refusal(d)) : null;
-        const late = d.state === "on" && !why && !working.length && !heard(d) && Date.now() / 1000 - d.issued_at > 900;
+        const working = laneOf(d), pulls = pullsOf(d), why = stuck(d), late = isLate(d);
         const waits = pulls && pulls.filter((p) => !p.draft && WAITING.includes(p.state)).length;
         const toggle = button(d.state === "on" ? "Pause" : "Resume", () => act(toggle, {repository: d.repository, state: d.state === "on" ? "paused" : "on"}));
         let armed = false;
@@ -247,7 +249,7 @@
           late ? h("p", {class: "qd-why"}, h("span", {text: "QA hasn’t started yet, though it was told to " + ago(d.issued_at) + "."}), again("Try again")) : null,
           ...working.map((l) => h("p", {}, h("a", {href: link("qa"), text: `#${l.pr}: ${l.stage}`}), l.reason ? h("span", {class: "muted", text: " · " + l.reason}) : null)),
           !working.length && !why && !late ? h("p", {class: "muted", text: d.state === "paused" ? "QA does nothing here until you resume it." : waits == null ? "Reading its pull requests…" : waits ? `${plural(waits, "pull request")} waiting for tests or a turn` : "Nothing waiting. QA looks again when a pull request changes."}) : null,
-          h("div", {class: "btn-row"}, toggle, button("Change", edit(d)), d.only ? button("Run on every pull request", edit(d)) : null, remove));
+          h("div", {class: "btn-row"}, toggle, button("Change", edit(d)), d.only ? button("Run on every pull request", edit(d, true)) : null, remove));
       }
       function again(text) { const b = button(text, () => act(b, {}, "/api/jarvis/qa/run-now"), "btn primary"); return b; }
       function draw() {
@@ -260,7 +262,7 @@
         sums.replaceChildren(sum(p.status === "ok" && p.receiving ? String(working.length) : "—", "Running now"), sum(known ? String(rows.filter((x) => !x.draft && WAITING.includes(x.state)).length) : "—", "Waiting"),
           sum(known ? money(costs.reduce((a, b) => a + b, 0)) : "—", "Spent on open pull requests" + (known && hidden ? `, ${hidden} unknown` : "")), sum(known ? String(yours) : "—", "For you to decide"));
         // A press of Remove waits for its second press, and the keyboard keeps its place: only redraw when something changed.
-        const now = JSON.stringify([working, s.deployments.map((d) => [refusal(d), heard(d), pullsOf(d)])]);
+        const now = JSON.stringify([working, s.deployments.map((d) => [refusal(d), heard(d), isLate(d), pullsOf(d)])]);
         if (now === drawn) return;
         drawn = now;
         repos.replaceChildren(...s.deployments.map(one));

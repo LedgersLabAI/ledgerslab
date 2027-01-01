@@ -1415,6 +1415,8 @@ class Jarvis:
                         missions += f" Pausing it on {len(done['failed'])} more FAILED; check the QA page."
                 except Exception as exc:  # noqa: BLE001  the stop itself stands
                     missions += f" Pausing deployed QA FAILED ({type(exc).__name__}); check the QA page."
+            elif self.qa_deploy is not None and (why := self.qa_deploy.cut_off()):
+                missions += f" Deployed QA was NOT paused: {why}"
             self._log_action(action, "done")
             return {"ok": True, "message": f"Master kill switch is on, version {result['version']}, "
                                           f"{reach}.{missions}"}

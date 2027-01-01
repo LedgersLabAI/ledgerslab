@@ -169,8 +169,8 @@ Actions → Variables), holds JSON:
 | `on` | The switch | `false` |
 | `trusted_ids` | GitHub user ids whose issues may be worked on | `LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS` |
 | `weekly_usd` | Outer weekly safety ceiling; set once (spending is per task, see below) | `weekly_usd` in `LEDGERSLAB_PILOT_BUDGET` |
-| `agents_weekly_usd` | The fixed part of `weekly_usd` the OpenRouter key may use. If the key's own limit is higher, preflight warns and the runtime still stops the agents at this figure. Only needed for QA on the AJ LLM Layer, which gets the rest ([Quadrahelm QA](quadrahelm-qa.md)) | No split; Layer QA stays off |
-| `missions_weekly_usd` | The part of `weekly_usd` that builds on private repositories may spend on the AJ LLM Layer, all of them together. Needs `agents_weekly_usd`; Layer QA gets what is left after both | Builds on private repositories stay off |
+| `agents_weekly_usd` | The fixed part of `weekly_usd` the OpenRouter key may use. If the key's own limit is higher, preflight warns and the runtime still stops the agents at this figure. Only needed for QA on the AJ LLM Layer, which gets what is left after this and the two shares below ([Quadrahelm QA](quadrahelm-qa.md)) | No split; Layer QA stays off |
+| `missions_weekly_usd` | The part of `weekly_usd` that builds on private repositories may spend on the AJ LLM Layer, all of them together. Needs `agents_weekly_usd`; Layer QA keeps clear of all of it | Builds on private repositories stay off |
 | `deployments_weekly_usd` | The part of `weekly_usd` that [QA deployed from Quadrahelm](qa-deploy.md) may spend on the AJ LLM Layer, all repositories together. Needs `agents_weekly_usd`; the shares together must fit in `weekly_usd` | Deployed QA spends nothing |
 | `parallel` | Live task slots, 1–100 or `"auto"` | `"auto"` |
 | `models` | Three OpenRouter model ids from different vendors | `LEDGERSLAB_PILOT_MODELS` |

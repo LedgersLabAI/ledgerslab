@@ -14,6 +14,7 @@ import os
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 
 from .store import Store
 from .telemetry import WORKER_RUN_ID
@@ -64,6 +65,12 @@ class BudgetRefused(Exception):
     """A paid call was refused (stop switch, not enabled or optional limit)."""
 
 
+def shares_fit(weekly, *shares) -> bool:
+    """Whether these parts of the week fit in it, as the decimal amounts that were written:
+    9.8 + 0.1 + 0.1 fits in 10, which binary fractions can miss."""
+    return sum(Decimal(str(v)) for v in shares if v is not None) <= Decimal(str(weekly))
+
+
 @dataclass(frozen=True)
 class BudgetPolicy:
     """Optional application limits. ``None`` or a missing provider means no
@@ -104,7 +111,7 @@ class BudgetPolicy:
             raise ValueError("deployments_weekly_usd must be a finite amount in USD of 0 or more")
         if deployed is not None and share is None:
             raise ValueError("deployments_weekly_usd needs agents_weekly_usd")
-        if share is not None and self.weekly_usd is not None and share + self.layer_shares > self.weekly_usd:
+        if share is not None and self.weekly_usd is not None and not shares_fit(self.weekly_usd, share, missions, deployed):
             raise ValueError("agents_weekly_usd, missions_weekly_usd and deployments_weekly_usd together cannot be "
                              "above weekly_usd")
 

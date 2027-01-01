@@ -30,6 +30,7 @@ from .qa_repos import LEDGERSLAB_REPOS, QA_REQUIRED
 MARKER = re.compile(r"<!-- ledgerslab-qa-deploy (\{.*?\}) -->", re.S)
 WAKE = "<!-- ledgerslab-qa-deploy-wake "
 STATES, MODES = ("on", "paused", "removed"), ("review", "fix")
+SIGNATURE = re.compile(r"[0-9a-f]{64}")
 CHECK, APP = re.compile(r"[^\x00-\x1f\x7f]{0,100}"), re.compile(r"[a-z0-9][a-z0-9-]{0,98}")
 MAX_REPOS, MAX_PR_USD, MAX_WEEK_USD = 20, 10.0, 1000.0
 PR_USD, WEEK_USD = 3.0, 20.0
@@ -64,11 +65,23 @@ def _command(value) -> str:
     return value.strip()
 
 
+def whole_cents(value) -> int | None:
+    """An amount in USD as cents, or None when it isn't a whole number of them. Adding
+    amounts up leaves a trace far below a cent, which is not a different amount."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    cents = round(value * 100)
+    return cents if abs(value * 100 - cents) < 1e-6 else None
+
+
 def _usd(value, most: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
             or not 0 < value <= most:
         raise RecordError(f"a limit must be more than $0 and at most ${most:g}")
-    return round(float(value), 2)
+    cents = whole_cents(value)
+    if not cents:
+        raise RecordError("a limit must be in whole cents")
+    return cents / 100
 
 
 def validate(p: dict) -> dict:
@@ -109,9 +122,14 @@ def comment(payload: dict, key: bytes) -> str:
     return f"QA deployment updated\n\n<!-- ledgerslab-qa-deploy {json.dumps(record, sort_keys=True)} -->"
 
 
+def _rank(payload: dict) -> tuple:
+    return payload["issued_at"], STATES.index(payload["state"])
+
+
 def read(comments, key: bytes, trusted: set[int]) -> dict[str, dict]:
     """The newest verified record of each repository, by its signed time: posting an old
-    record again never brings it back. Untrusted authors and bad signatures are ignored."""
+    record again never brings it back. Of two with the same time, the one that stops more
+    stands. Untrusted authors and bad signatures are ignored."""
     out: dict[str, dict] = {}
     for c in comments:
         if (c.get("user") or {}).get("id") not in trusted:
@@ -122,10 +140,11 @@ def read(comments, key: bytes, trusted: set[int]) -> dict[str, dict]:
                 payload = validate(json.loads(unseal(str(rec["enc"]), key)))
             except (ValueError, KeyError, TypeError):
                 continue
-            if not hmac.compare_digest(str(rec.get("sig", "")), sign(payload, key)):
+            sig = rec.get("sig")
+            if not isinstance(sig, str) or not SIGNATURE.fullmatch(sig) or not hmac.compare_digest(sig, sign(payload, key)):
                 continue
             old = out.get(payload["repository"])
-            if old is None or payload["issued_at"] > old["issued_at"]:
+            if old is None or _rank(payload) > _rank(old):
                 out[payload["repository"]] = payload
     return out
 
@@ -136,7 +155,9 @@ def comments_on(reader, repository: str, issue: int) -> list[dict]:
         raise RecordError("the missions issue must be locked to collaborators")
     out = []
     for page in range(1, MAX_PAGES + 1):
-        batch = reader.get(f"/repos/{repository}/issues/{issue}/comments?per_page=100&page={page}") or []
+        batch = reader.get(f"/repos/{repository}/issues/{issue}/comments?per_page=100&page={page}")
+        if not isinstance(batch, list):          # an unread page could hold the pause
+            raise RecordError("the missions issue could not be read whole")
         out += batch
         if len(batch) < 100:
             return out
@@ -235,6 +256,7 @@ class QADeployments:
         self._records: tuple[float, dict] | None = None
         self._readers: dict[tuple, tuple[float, object]] = {}
         self._lock, self._seen = threading.RLock(), set()
+        self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board = None
         self._halt = threading.Event()
 
@@ -356,6 +378,10 @@ class QADeployments:
     def deploy(self, items, confirm, actor: str) -> dict:
         """Deploy, or change, QA on these repositories. ``confirm`` is the weekly total the
         operator was shown and said yes to: anything else is refused, and nothing is sent."""
+        with self._change:
+            return self._deploy(items, confirm, actor)
+
+    def _deploy(self, items, confirm, actor: str) -> dict:
         channel = self._need()
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_REPOS or not all(isinstance(i, dict) for i in items):
             raise DeployError(f"Choose between 1 and {MAX_REPOS} repositories.", 400)
@@ -384,12 +410,16 @@ class QADeployments:
         if len(kept) + len(planned) > MAX_REPOS:
             raise DeployError(f"QA can be deployed to at most {MAX_REPOS} repositories.")
         total = round(sum(p["weekly_usd"] for p in planned), 2)
-        if isinstance(confirm, bool) or not isinstance(confirm, (int, float)) or abs(confirm - total) > 0.005:
+        if whole_cents(confirm) != whole_cents(total):
             raise DeployError(f"The most it can spend in a week is ${total:.2f}. Check it and press Deploy again.")
         return self._send(channel, planned)
 
     def set_state(self, repository, state: str, actor: str) -> dict:
         """Pause, resume or remove QA on one repository, or on every one (``repository`` None)."""
+        with self._change:
+            return self._set_state(repository, state, actor)
+
+    def _set_state(self, repository, state: str, actor: str) -> dict:
         channel, current = self._need(), self.records(fresh=True)
         if state not in STATES:
             raise DeployError("Unknown change.", 400)
@@ -402,12 +432,22 @@ class QADeployments:
             for n in names if current[n]["state"] not in ("removed", state)
             and (repository or state != "on")])           # resuming everything at once is never one press
 
+    def cut_off(self) -> str | None:
+        """Why this host can't stop QA that may be running, or None: it can, or it was never
+        set up for QA at all, so nothing was deployed from it."""
+        if self.channel is not None or len(self.missing) == len(SETTINGS):
+            return None
+        return ("this host can't send QA its orders. Settings missing: "
+                + (", ".join(self.missing) or "the control repository") + ".")
+
     def project_off(self, repository: str, actor: str) -> None:
         """The project was paused, switched off or removed: QA pauses on it too. A pause that
         can't be sent is raised, so the screen never says the agents stopped when QA didn't."""
         from .jarvis_missions import MissionsError
         if self.channel is None:
-            return                                    # this host can't have deployed anything
+            if why := self.cut_off():
+                raise MissionsError(f"Saved, but QA may still be running on it: {why}", 503)
+            return
         try:
             rec = self.records(fresh=True).get(str(repository).lower())
             if rec is not None and rec["state"] == "on":
@@ -457,10 +497,12 @@ class QADeployments:
             repo = rec["repository"]
             try:
                 gh = _Repo(self._reader(rec["installation"], repo), repo)
-                for pr in (gh.get(f"{gh.base}/pulls?state=open&sort=updated&direction=desc&per_page=50") or [])[:50]:
+                pulls = ([gh.get(f"{gh.base}/pulls/{rec['only']}")] if rec["only"] else
+                         gh.get(f"{gh.base}/pulls?state=open&sort=updated&direction=desc&per_page=100"))
+                for pr in pulls or []:
                     key = (repo, pr["number"], (pr.get("head") or {}).get("sha"))
-                    if (key in self._seen or not reviewable(pr, repo) or (pr.get("base") or {}).get("ref") != rec["base"]
-                            or rec["only"] not in (None, pr["number"])):
+                    if (key in self._seen or pr.get("state") != "open" or not reviewable(pr, repo)
+                            or (pr.get("base") or {}).get("ref") != rec["base"]):
                         continue
                     if not rec["check"] or qa.ci_state(gh, key[2], rec["check"], rec["check_app"]) in ("passed", "failed"):
                         found.add(key)

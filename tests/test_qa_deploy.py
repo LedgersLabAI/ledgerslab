@@ -96,6 +96,7 @@ class GitHub:
             kept = self.comments.setdefault(int(m.group(1)), [])
             if method == "POST":
                 kept.append({"user": {"login": "quadrahelm[bot]", "type": "Bot"}, "body": data["body"]})
+                self.pulls[int(m.group(1))]["updated_at"] = f"2027-01-15T08:00:{len(kept) % 60:02}Z"     # as GitHub does
                 return {}
             return kept[(page - 1) * 100:page * 100]
         if rest == "/issues":
@@ -140,10 +141,10 @@ class World:
         return 200, json.dumps({"text": PASS, "provider": req["providers"][0], "model": "m-1", "cost_usd": 0.01,
                                 "usage": {"input_tokens": 100, "output_tokens": 50}}).encode()
 
-    def orders(self, clock=None):
+    def orders(self):
         cfg = MissionConfig({"LEDGERSLAB_REPOSITORY": LAB, "LEDGERSLAB_MISSIONS_ISSUE": "5", "LEDGERSLAB_CONTROL_KEY": KEY.decode(),
                              "LEDGERSLAB_CONTROL_TRUSTED_IDS": str(ADMIN), "LEDGERSLAB_APP_ID": "1", "LEDGERSLAB_APP_PRIVATE_KEY": self.pem})
-        return run.Orders(cfg, InstallationClient("t", {}, self.gh), clock or (lambda: self.at))
+        return run.Orders(cfg, InstallationClient("t", {}, self.gh))
 
     def work(self, env=None, weekly=100.0, halted=lambda: False, **kw):
         return run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB, **(env or {})}, self.orders(), self.app,
@@ -211,6 +212,31 @@ def test_one_pull_request_can_be_tried_first(world):
     assert [r["pr"] for r in out[REPO]] == [4] and not world.gh.comments.get(3)
 
 
+def test_the_one_to_try_is_found_however_many_are_open(world):
+    """Past the first page of GitHub's list, for the run and for the host that wakes it."""
+    world.gh.pulls[4] = pull(4, head="c" * 40)
+    plain = world.gh.answer
+    world.gh.answer = lambda method, path, query, data: (
+        [pull(3)] if path == f"/repos/{REPO}/pulls" else plain(method, path, query, data))
+    world.deploy(only=4)
+    assert world.host.due() == {(REPO, 4, "c" * 40)}
+    [row] = world.work()[REPO]
+    assert row["pr"] == 4 and row["status"].startswith("reviewed: qa:pass")
+    world.gh.pulls[4]["state"] = "closed"
+    assert world.host.due() == set()
+
+
+def test_a_later_page_of_authors_is_read_too():
+    class Many:
+        base = "/repos/" + REPO
+
+        def get(self, path):
+            if path.endswith("&page=1"):
+                return [pull(n) for n in range(1, 101)]
+            return [{**pull(101), "user": {"id": 77}}]
+    assert run.trusted_authors(Many(), REPO, "main") == {9, 77}
+
+
 def test_without_automatic_tests_it_reviews_and_says_nothing_was_tested(world):
     world.gh.check = ""
     assert world.host.inspect(7, REPO)["checks"] == []
@@ -242,14 +268,49 @@ def test_only_branches_of_the_repository_by_its_own_people(world):
 # ---------------------------------------------------------------- the money ---
 
 def test_deploy_needs_a_yes_to_the_exact_weekly_total(world):
-    for said in (None, True, 19, 200, "20"):
+    for said in (None, True, 19, 200, "20", 20.004, 19.996, float("nan"), float("inf")):
         with pytest.raises(qd.DeployError, match="20.00"):
             world.host.deploy([world.item()], said, "op")
     assert world.gh.orders == []
 
 
+def test_cents_added_up_are_still_the_same_total(world):
+    world.missions.registry.authorise = lambda *a: None
+    world.host._granted = lambda iid: PERMS
+    items = [world.item(repository="acme/a", per_pr_usd=0.1, weekly_usd=0.1), world.item(repository="acme/b", per_pr_usd=0.2, weekly_usd=0.2)]
+    assert world.host.deploy(items, 0.1 + 0.2, "op")["sent"] == ["acme/a", "acme/b"]     # 0.30000000000000004
+
+
+def test_the_limit_of_one_pull_request_binds_by_itself(world):
+    world.deploy(per_pr_usd=0.01, weekly_usd=20)          # both weekly limits have plenty of room
+    assert world.work(weekly=100.0)[REPO][0]["status"] == "a person decides (limit)" and world.models == []
+    world.deploy(per_pr_usd=3, weekly_usd=20)
+    world.at += 1
+    world.gh.pulls[3]["head"]["sha"] = "b" * 40           # at its limit it waits for a person, or a new version
+    world.work(weekly=100.0)
+    assert world.models
+
+
+def test_a_run_that_broke_off_after_it_paid_counts_what_it_had_reserved(world):
+    """The signed reservation is posted before the paid call, so what was spent is never lost."""
+    world.deploy(per_pr_usd=3, weekly_usd=20)
+    plain, died = world.gh.answer, []
+
+    def answer(method, path, query, data):
+        if world.models and method == "POST" and path.startswith(f"/repos/{REPO}"):
+            died.append(path)
+            raise KeyboardInterrupt                       # the machine is lost before any result is written
+        return plain(method, path, query, data)
+    world.gh.answer = answer
+    with pytest.raises(KeyboardInterrupt):
+        world.work()
+    world.gh.answer = plain
+    spent, _ = run.spent_this_week(world.app, world.orders().now().values(), "quadrahelm[bot]", SECRET, world.at)
+    assert died and spent[REPO] == 3.0
+
+
 @pytest.mark.parametrize("bad", [{"weekly_usd": 0}, {"weekly_usd": 1001}, {"per_pr_usd": 11}, {"per_pr_usd": 5, "weekly_usd": 4},
-                                 {"weekly_usd": float("nan")}, {"weekly_usd": True}, {"mode": "merge"}, {"base": "../x"},
+                                 {"weekly_usd": float("nan")}, {"per_pr_usd": 0.004}, {"weekly_usd": 20.001}, {"weekly_usd": True}, {"mode": "merge"}, {"base": "../x"},
                                  {"mode": "fix"}, {"only": 0}, {"test_command": "a\nb"}, {"check_app": "Bad App"}])
 def test_an_order_out_of_range_is_refused_and_nothing_is_sent(world, bad):
     with pytest.raises(qd.DeployError):
@@ -292,12 +353,33 @@ def test_a_pause_reaches_a_run_that_is_already_working(world):
     assert seen == [False, True]
 
 
+@pytest.mark.parametrize("meanwhile", ["nothing", "paused", "removed", "changed", "unreadable"])
+def test_the_very_next_paid_call_is_not_made_after_a_change(world, meanwhile):
+    """Through the runner and the real Layer client: the first model's answer can't be read, so
+    another would be asked at once. No time passes in between."""
+    world.deploy()
+
+    def layer(*call):
+        code, body = world.layer(*call)
+        if len(world.models) == 1:
+            if meanwhile in ("paused", "removed"):
+                world.host.set_state(REPO, meanwhile, "op")
+            elif meanwhile == "changed":
+                world.host.deploy([world.item(per_pr_usd=2)], 20, "op")
+            elif meanwhile == "unreadable":
+                world.gh.locked = False
+            return code, json.dumps({**json.loads(body), "text": "no review"}).encode()
+        return code, body
+    run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, world.orders(), world.app, policy=share(100.0), secret=SECRET,
+                state=str(world.tmp / "s.db"), halted=lambda: False, transport=layer)
+    assert (len(world.models) > 1) is (meanwhile == "nothing")
+
+
 def test_orders_that_cannot_be_read_stop_the_work(world):
     world.deploy()
     orders = world.orders()
     [rec] = orders.now().values()
     world.gh.down = True
-    world.at += 21                                       # older than the short cache
     assert not orders.unchanged(rec)
     world.gh.down = False
     assert orders.unchanged(rec)
@@ -316,6 +398,14 @@ def test_pausing_or_removing_the_project_pauses_qa_and_says_so_when_it_could_not
     world.gh.down = True
     with pytest.raises(MissionsError, match="may still be running"):
         world.missions.remove(7, REPO, "op")
+
+
+def test_a_host_that_lost_its_settings_never_says_qa_stopped(world):
+    lost = qd.QADeployments(world.missions, None, ["LEDGERSLAB_CONTROL_PUBLISH_TOKEN"])
+    with pytest.raises(MissionsError, match="may still be running.*PUBLISH_TOKEN"):
+        lost.project_off(REPO, "op")
+    never = qd.QADeployments(world.missions, None, qd.missing_settings({}))
+    assert never.project_off(REPO, "op") is None and never.cut_off() is None
 
 
 def test_resume_everything_is_never_one_press(world):
@@ -343,6 +433,68 @@ def test_orders_are_signed_private_and_the_newest_stands(world):
     world.at += 60
     with pytest.raises(qd.DeployError):
         world.host.status()
+
+
+def test_of_two_orders_with_the_same_time_the_one_that_stops_more_stands(world):
+    world.deploy()
+    [on] = world.orders().now().values()
+    body = [{"user": {"id": ADMIN}, "body": qd.comment({**on, "state": s}, KEY)} for s in ("on", "paused", "removed")]
+    for order in (body, body[::-1]):
+        assert qd.read(order, KEY, {ADMIN})[REPO]["state"] == "removed"
+        assert qd.read([c for c in order if c is not body[2]], KEY, {ADMIN})[REPO]["state"] == "paused"
+
+
+def test_a_pause_pressed_while_a_change_is_being_sent_stands_even_if_the_clock_went_back(world):
+    import threading
+    world.deploy()
+    world.at -= 3600
+    sending, go, plain = threading.Event(), threading.Event(), world.channel.publish
+
+    def slow(rec):
+        if rec["state"] == "on":
+            sending.set()
+            go.wait(5)
+        plain(rec)
+    world.channel.publish = slow
+    change = threading.Thread(target=lambda: world.host.deploy([world.item(per_pr_usd=2)], 20, "op"))
+    pause = threading.Thread(target=lambda: world.host.set_state(REPO, "paused", "op"))
+    change.start()
+    assert sending.wait(5)
+    pause.start()
+    pause.join(0.2)                                       # it waits for its turn, and then sees the change
+    go.set()
+    change.join(5)
+    pause.join(5)
+    [now] = world.orders().now().values()
+    assert now["state"] == "paused" and now["per_pr_usd"] == 2
+
+
+@pytest.mark.parametrize("page", [None, {}, "x"])
+def test_a_page_of_orders_that_is_not_a_list_is_never_the_end_of_them(world, page):
+    world.deploy()
+    first = world.gh.orders[0]
+    world.gh.orders += [{"id": n, "user": {"id": 1}, "body": "x"} for n in range(2, 101)]
+    world.at += 1
+    world.host.set_state(REPO, "paused", "op")            # on the second page
+    assert world.gh.orders[0] is first and len(world.gh.orders) == 101
+
+    class Reader:
+        def get(self, path):
+            if "comments" not in path:
+                return {"locked": True}
+            return world.gh.orders[:100] if path.endswith("page=1") else page
+    with pytest.raises(qd.RecordError, match="read whole"):
+        qd.comments_on(Reader(), LAB, 5)
+
+
+@pytest.mark.parametrize("sig", ["é" * 64, "a" * 63, 7, None, ["a"]])
+def test_a_malformed_signature_is_ignored_and_the_valid_orders_still_count(world, sig):
+    world.deploy()
+    good = world.gh.orders[0]
+    rec = json.loads(qd.MARKER.search(good["body"]).group(1))
+    bad = {"user": {"id": ADMIN}, "body": f"<!-- ledgerslab-qa-deploy {json.dumps({**rec, 'sig': sig})} -->"}
+    assert qd.read([bad], KEY, {ADMIN}) == {}
+    assert qd.read([bad, good], KEY, {ADMIN})[REPO]["state"] == "on"
 
 
 def test_a_mission_record_is_never_read_as_a_deployment_even_with_a_valid_key(world):
@@ -442,7 +594,10 @@ def test_the_workflow_never_uses_a_comments_text_and_builds_the_image_the_runner
     text = (ROOT / ".github/workflows/qa-deployments.yml").read_text()
     steps = text[text.index("    steps:"):]
     assert "github.event" not in steps and run.PYTHON_IMAGE in text
-    assert qd.WAKE.startswith("<!-- ledgerslab-qa-deploy") and "'<!-- ledgerslab-qa-deploy'" in text
+    assert "comment.body" not in text                     # not even to decide whether to run
+    head, job = text.split("jobs:", 1)
+    # A run that the job's conditions leave out must not take the one waiting place.
+    assert "concurrency:" not in head and job.index("    if:") < job.index("    concurrency:") < job.index("    steps:")
 
 
 def test_the_command_does_nothing_while_switched_off(monkeypatch, capsys, pem):
@@ -500,6 +655,7 @@ def site(world, tmp_path):
                            AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
     session = SessionAuth()
     j, _ = make_jarvis(tmp_path, writer=Writer(), centre=centre)
+    j.clock = time.time
     j.missions, j.qa_deploy = world.missions, world.host
     hosting = {"session": session, "auth": centre.auth, "secure": False, "importer": None, "ingest_secret": b""}
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(j.tower, {"127.0.0.1", HOST}, centre, hosting, j,
@@ -518,6 +674,7 @@ def site(world, tmp_path):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read() or b"{}")
+    ask.base, ask.cookie, ask.ledger = base, session.issue(), j.tower.path
     yield ask
     httpd.shutdown()
     httpd.server_close()
@@ -578,6 +735,64 @@ def test_fixing_gets_the_operators_commands_and_reviewing_gets_no_way_to_push(wo
     build(mode="fix", test_command="pytest -q", setup_command="pip install -r requirements.txt")
     [(repo, fix, base)] = made
     assert (repo, base) == (REPO, "main") and "pytest -q" in str(fix) and run.PYTHON_IMAGE in str(fix)
+
+
+def test_review_and_fix_runs_both_commands_and_pushes_only_to_the_pull_requests_branch(world, monkeypatch):
+    from types import SimpleNamespace
+    setups, cloned, tested, pushed = [], [], [], []
+
+    class Ws:
+        root = world.tmp
+
+        def __init__(self, branch):
+            self.branch = branch
+
+        def head(self):
+            return HEAD
+
+        def changed(self):
+            return ["app.py"]
+        changed_files = changed
+
+        def run(self, command):
+            tested.append((command, self.test_image))
+            return 0, ""
+
+        def commit_and_push(self, branch, message, expected_head=None):
+            pushed.append((branch, expected_head))
+            return "b" * 40
+
+        def remove(self):
+            pass
+
+    def clone(url, branch, header, secrets):
+        cloned.append((url, branch))
+        return Ws(branch)
+
+    class Fixer:
+        def __init__(self, provider, ws, test_command, **kw):
+            self.ws, self.test_command = ws, test_command
+
+        def run(self, *a):
+            self.ws.run(self.test_command)
+            return SimpleNamespace(status="finished", tests_passed=True, failure=None)
+    monkeypatch.setattr("runtime.agent.Agent", Fixer)
+    real = run.qa_repos.fix_tools
+    monkeypatch.setattr(run.qa_repos, "fix_tools", lambda *a, **kw: real(
+        *a, **kw, clone=clone, build=lambda image, setup, root: setups.append((image, setup)) or "sha256:built"))
+    world.deploy(mode="fix", test_command="pytest -q tests", setup_command="pip install -r requirements.txt")
+
+    def layer(*call):
+        code, body = world.layer(*call)
+        found = {"verdict": "changes", "summary": "One problem.", "previous": [], "criteria": [],
+                 "findings": [{"severity": "blocker", "file": "app.py", "line": 1, "problem": "Wrong", "fix": "Right"}]}
+        return code, json.dumps({**json.loads(body), "text": json.dumps(found)}).encode()
+    out = run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, world.orders(), world.app, policy=share(100.0), secret=SECRET,
+                      state=str(world.tmp / "x.db"), halted=lambda: False, transport=layer)
+    assert out[REPO][0]["status"] == "fix pushed", out
+    assert setups == [(run.PYTHON_IMAGE, "pip install -r requirements.txt")] and ("pytest -q tests", "sha256:built") in tested
+    assert pushed == [("feature-3", HEAD)] and {u for u, _ in cloned} == {f"https://github.com/{REPO}.git"}
+    assert {(m, p) for m, p in world.gh.sent if p.startswith(f"/repos/{REPO}")} == {("POST", f"/repos/{REPO}/issues/3/comments")}
 
 
 def moved(world, home="https://api.github.com/repositories/99/", token_ok=True):
@@ -701,6 +916,22 @@ def test_what_qa_spent_on_the_layer_must_fit_beside_the_deployments_share(world,
     monkeypatch.setattr(qa, "weekly_spent", lambda *a, **k: 11.0)
     with pytest.raises(ValueError):
         m.qa_layer_week_fits({}, budget, None, "q[bot]", SECRET)
+
+
+def test_shares_that_fill_the_week_exactly_fit_and_a_cent_more_does_not():
+    from runtime import autonomous
+    for deployed, fits in ((0.1, True), (0.11, False)):
+        shares = {"weekly_usd": 10, "agents_weekly_usd": 9.8, "missions_weekly_usd": 0.1, "deployments_weekly_usd": deployed}
+        env = {"LEDGERSLAB": json.dumps({"on": True, **shares})}
+        if fits:
+            assert autonomous.settings(env)["deployments_weekly_usd"] == deployed and BudgetPolicy(**shares)
+            continue
+        with pytest.raises(autonomous.SettingsError):
+            autonomous.settings(env)
+        with pytest.raises(ValueError):
+            BudgetPolicy(**shares)
+    with pytest.raises(autonomous.SettingsError):
+        autonomous.settings({"LEDGERSLAB": '{"weekly_usd": 10, "agents_weekly_usd": 1, "deployments_weekly_usd": NaN}'})
 
 
 @pytest.mark.parametrize("deployed, agents, ok", [(10, 60, True), (0, 60, True), (11, 60, False), (5, None, False),
