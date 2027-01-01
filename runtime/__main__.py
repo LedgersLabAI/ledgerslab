@@ -1292,8 +1292,7 @@ def cmd_qa(args) -> int:
         env, notice = dict(os.environ), []
         providers = qa_providers(env, budget, notice=notice)
         if notice:
-            # The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter.
-            env["LEDGERSLAB_QA_PROVIDER"] = "openrouter"
+            env = counted_as_backup(env)
             print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
         from . import qa_repos as _qr
         if _qr.provider_mode(env) == "ajllm":
@@ -1407,6 +1406,11 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
                                    gate=budget.control, **kw)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
+
+
+def counted_as_backup(env) -> dict:
+    """The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter."""
+    return {**env, "LEDGERSLAB_QA_PROVIDER": "openrouter"}
 
 
 def private_qa_budget(env, state, policy, gh, login, secret):

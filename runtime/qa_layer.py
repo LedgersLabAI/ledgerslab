@@ -44,7 +44,8 @@ EFFORT = "medium"
 MAKER_EFFORT = {"deepseek": "low", "moonshot": "low", "zai": "low"}
 # xAI bills thinking on top of ``max_tokens``, which limits only what it writes. Three
 # times the output price leaves room for it: a charge above the reservation stops the Layer.
-OUTPUT_ROOM = {"xai": 3}
+# Keyed by the maker: a resold Grok thinks as much.
+OUTPUT_ROOM = {"x-ai": 3}
 # The whole request, both tries included. A long review can take minutes.
 CALL_TIMEOUT_S = 482.0
 # A sleeping free instance needs about a minute to wake.
@@ -185,7 +186,7 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
             continue
         company, asked, price = found
         budget.prices[(AJLayerProvider.name, model)] = (
-            PINNED_ATTEMPTS * price[0], PINNED_ATTEMPTS * OUTPUT_ROOM.get(company, 1) * price[1])
+            PINNED_ATTEMPTS * price[0], PINNED_ATTEMPTS * OUTPUT_ROOM.get(model.partition("/")[0], 1) * price[1])
         # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA (27 Dec
         # 2026) and the agents, for Ledger's Lab's own code (31 Dec 2026), to send text the
         # firewall in front of the Layer can't inspect.
