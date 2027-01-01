@@ -221,7 +221,7 @@ def policy_for(rec: dict, policy):
         return BudgetPolicy(None, {}, None, None, cap)
     # The shares split Ledger's Lab's week, not this project's smaller one.
     return dataclasses.replace(policy, weekly_usd=cap, total_usd=None, agents_weekly_usd=None,
-                               missions_weekly_usd=None)
+                               missions_weekly_usd=None, deployments_weekly_usd=None)
 
 
 def uses_layer(gh) -> bool:

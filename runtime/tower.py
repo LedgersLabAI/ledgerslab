@@ -544,6 +544,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/ball.js": ("text/javascript; charset=utf-8", "ball.js"),
         "/look.js": ("text/javascript; charset=utf-8", "look.js"),
         "/talk.js": ("text/javascript; charset=utf-8", "talk.js"),
+        "/qa-deploy.js": ("text/javascript; charset=utf-8", "qa-deploy.js"),
+        "/qa-deploy.css": ("text/css; charset=utf-8", "qa-deploy.css"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
         "/jarvis-mark.svg": ("image/svg+xml", "jarvis-mark.svg"),
@@ -1083,6 +1085,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if wanted and wanted not in jarvis.tower.projects:
                     return self._json(404, {"error": "no such project"})
                 return self._json(200, jarvis.qa_board.board(wanted))
+            if parsed.path in ("/api/jarvis/qa/deployments", "/api/jarvis/qa/deployments/repository",
+                               "/api/jarvis/qa/deployments/results"):
+                # QA deployed from the Agents section (runtime/qa_deploy.py): GitHub reads only.
+                def read(qa):
+                    if parsed.path.endswith("results"):
+                        return qa.board()
+                    if parsed.path.endswith("repository"):
+                        return qa.inspect(int((query.get("installation") or ["0"])[0]),
+                                          (query.get("repository") or [""])[0])
+                    return qa.status()
+                return self._qa_deploy(read)
             if parsed.path in ("/api/jarvis/github/repositories", "/api/jarvis/projects/suggestions"):
                 # Connect GitHub and "Quadrahelm suggests": GitHub reads only, operator only.
                 if not self._operator():
@@ -1171,6 +1184,25 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 pass
             self.close_connection = True
             return None
+
+        def _qa_deploy(self, act):
+            """Operator only: what it reads names repositories, and what it sends spends money."""
+            from .jarvis_missions import TenantError
+            from .qa_deploy import DeployError
+            if not self._operator():
+                return self._json(401, {"error": "administrator sign-in required"})
+            if jarvis.qa_deploy is None:
+                return self._json(404, {"error": "connecting repositories is switched off on this host"})
+            try:
+                return self._json(200, act(jarvis.qa_deploy))
+            except DeployError as exc:
+                return self._json(exc.status, {"error": str(exc)})
+            except TenantError:
+                return self._json(403, {"error": "GitHub is no longer connected for that repository"})
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "installation and repository required"})
+            except Exception as exc:  # noqa: BLE001
+                return self._json(502, {"error": "GitHub read failed: " + type(exc).__name__})
 
         def _missions_post(self, path, body):
             from .jarvis_missions import MissionsError, TenantError
@@ -1278,6 +1310,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 except Exception as exc:
                     return self._json(getattr(exc, "status", 502), {"error": str(exc)[:200]})
                 return self._reply(200, "audio/mpeg", audio)
+            if path in ("/api/jarvis/qa/deploy", "/api/jarvis/qa/deployment", "/api/jarvis/qa/run-now"):
+                actor = "administrator via Quadrahelm"
+                if path.endswith("deploy"):
+                    return self._qa_deploy(lambda qa: qa.deploy(body.get("repositories"), body.get("confirm_weekly_usd"), actor))
+                if path.endswith("run-now"):
+                    return self._qa_deploy(lambda qa: qa.run_now())
+                if not body.get("repository"):
+                    return self._json(400, {"error": "repository required"})
+                return self._qa_deploy(lambda qa: qa.set_state(body["repository"], str(body.get("state")), actor))
             if path in ("/api/jarvis/missions/plan", "/api/jarvis/missions/sync",
                         "/api/jarvis/missions/start", "/api/jarvis/missions/stop",
                         "/api/jarvis/projects/settings", "/api/jarvis/projects/suggest",
