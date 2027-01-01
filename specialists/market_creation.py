@@ -58,6 +58,11 @@ def hour(day: date) -> int:
     return day.toordinal() * 24
 
 
+def _owners(run_by: Mapping[str, str]) -> int:
+    """How many different owners are named. A blank isn't one."""
+    return len({owner.strip() for owner in run_by.values()} - {""})
+
+
 def draft(s: Story, countries: tuple[str, ...], licences: tuple[str, ...], rulebook: Rulebook, today: date,
           topics_allowed: Mapping[str, frozenset[str]], open_questions: frozenset[str] = frozenset(),
           also_banned: Mapping[str, str] | None = None) -> Draft:
@@ -80,11 +85,11 @@ def draft(s: Story, countries: tuple[str, ...], licences: tuple[str, ...], ruleb
     vague = sorted(set(re.findall(VAGUE, f"{s.subject} {s.event}".lower())))
     if vague:
         out.append(("MC-3", "words that two people could read differently: " + ", ".join(vague)))
-    if len(set(s.sources.values())) < 2:
+    if _owners(s.sources) < 2:
         out.append(("MC-4", "fewer than two independent sources would decide it"))
     if not today < s.by <= s.result_by:
         out.append(("MC-5", "the dates are past or out of order"))
-    if len(set(s.outlets.values())) < 2:
+    if _owners(s.outlets) < 2:
         out.append(("MC-6", "only one independent outlet reports the story"))
     if not countries:
         out.append(("MC-7", "no country was chosen"))
@@ -155,6 +160,8 @@ def questions() -> list[Question]:
         bad("a vague question", "MC-3", event="win a major vote"),
         bad("one deciding source", "MC-4", sources={"news agency": "agency group"}),
         bad("two deciding sources, one owner", "MC-4", sources={"a": "group", "b": "group"}),
+        bad("a deciding source with no owner named", "MC-4", sources={"a": "group", "b": " "}),
+        bad("a second outlet with no owner named", "MC-6", outlets={"paper one": "group one", "paper two": ""}),
         bad("already happened", "MC-5", by=date(2026, 12, 1)),
         bad("a rumour from one outlet", "MC-6", outlets={"paper one": "group one"}),
         Question("a clear political question", (STORY, ("XX",)), (), False),

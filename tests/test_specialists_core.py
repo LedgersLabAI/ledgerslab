@@ -106,6 +106,18 @@ def test_a_change_or_a_lost_ending_shows_and_stops_the_store(tmp_path):
         ask(cases)
 
 
+def test_a_changed_order_shows(tmp_path):
+    path = str(tmp_path / "a.db")
+    cases = Cases("example-casino", path)
+    ask(cases), ask(cases), ask(cases)
+    raw = sqlite3.connect(path)
+    raw.execute("DROP TRIGGER entries_no_update")
+    # The order of the rows and every hash stay right: only the numbers have a gap.
+    raw.execute("UPDATE entries SET seq = 0 WHERE seq = 1")
+    raw.commit()
+    assert not cases.intact()
+
+
 def rule_set(name, checked=TODAY, excluded=(), **values):
     return RuleSet(name, "https://example.com/rules", checked, values, frozenset(excluded))
 
