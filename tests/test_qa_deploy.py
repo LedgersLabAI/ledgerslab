@@ -560,7 +560,8 @@ def test_resume_everything_is_never_one_press(world):
 def test_orders_are_signed_private_and_the_newest_stands(world):
     world.deploy()
     first = world.gh.orders[0]
-    assert "acme" not in first["body"] and "tok-secret" not in repr(world.channel)
+    shown = re.sub(r'"enc": "[\w=-]+"', '"enc": ""', first["body"])     # random text can hold four letters by chance
+    assert len(shown) < len(first["body"]) and "acme" not in shown and "tok-secret" not in repr(world.channel)
     world.at += 1
     world.host.set_state(REPO, "paused", "op")
     again = {**first, "id": 9}                            # the old order, posted again

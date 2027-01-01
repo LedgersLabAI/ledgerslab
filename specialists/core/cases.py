@@ -97,6 +97,7 @@ class Cases:
                  sign_in: SignIn = lambda proof: None, clock=time.time):
         if not operator.strip():
             raise ValueError("a case store belongs to one operator")
+        self.operator = operator
         self._db, self._clock = sqlite3.connect(path, isolation_level=None), clock
         self._mark, self._sign_in = mark or Mark(), sign_in
         self._db.executescript(SCHEMA)
