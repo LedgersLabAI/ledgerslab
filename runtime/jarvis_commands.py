@@ -779,7 +779,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     # it is free, and it works when no model answers. A new task's words and the emergency stop are never read as this.
     if not CARRIES_WORDS.match(text) and not ASKS_STOP.search(low):
         from . import jarvis_qa
-        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out)) is not None:
+        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out, owner=owner)) is not None:
             return asked
 
     # -- the brain: with a language model configured, it reads first and may

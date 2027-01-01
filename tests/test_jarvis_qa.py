@@ -67,6 +67,7 @@ def test_what_is_asked_for(text, do, name):
 @pytest.mark.parametrize("text", [
     "don't connect to Caliber", "why can't you connect to the Caliber repository?", "did you connect the repository?",
     "is the repository connected?", "what did QA find on 422?", "pause #12", "show the repositories", "what needs me?",
+    "yesterday we had to run QA on acme/app", "can you tell me if I need QA on acme/app", "QA results for acme/app",
     "merge acme/app once QA passes", "what is QA doing on acme/app?",
     "who connected the GitHub repository?", "I'd rather not run QA on acme/app", "no need to run QA on acme/app",
     "should I run QA on acme/app", "what happens if I run QA on acme/app", "add the app to my favourites", "link the app in the notes",
@@ -301,3 +302,77 @@ def test_github_not_answering_is_never_called_not_connected(jarvis, world, monke
         monkeypatch.setattr(jq, "_shared", lambda *_, known=known: known)
         res = ask(jarvis, "run QA on acme/app")
         assert "GitHub didn't answer" in res["reply"] and not res["proposal"] and not res["ui"]
+
+
+@pytest.fixture
+def two(monkeypatch):
+    def share(*names):
+        monkeypatch.setattr(jq, "_shared", lambda *_: [{"repository": n, "installation": 7, "private": None} for n in names])
+    return share
+
+
+def asked_which(text):
+    return [{"who": "you", "text": text}, {"who": "it", "text": f"I can see acme/app and other/app. {jq.WHICH}"}]
+
+
+def test_the_order_waits_here_and_not_in_what_the_page_remembers(jarvis, world, two):  # noqa: F811
+    two(REPO, "other/app")
+    world.gh.pulls[4] = pull(4)
+    # The model put "hold off on that app" into these words; the page only knows the person's own.
+    for command, said, then in (("pause QA on app", "hold off on checking that app for now", "isn't deployed"),
+                                ("run QA on pull request 4 of app, limit $0.50", "look over four, fifty cents tops", "number 4. It can spend at most $0.50."),
+                                ("run QA on every pull request of app " + "please " * 80 + "at most $1", "a long one", "at most $1 on each")):
+        assert ask(jarvis, command)["reply"].endswith(jq.WHICH)
+        for _ in range(6):
+            assert ask(jarvis, "the app one", recent=asked_which(said))["reply"].endswith(jq.WHICH)
+        assert then in ask(jarvis, "acme", recent=asked_which(said))["reply"]
+    jarvis._qa_waiting.clear()                                         # restarted, or asked too long ago
+    res = ask(jarvis, "acme", recent=asked_which("pause QA on app"))
+    assert "say it again in full" in res["reply"] and not res["proposal"]
+
+
+def test_a_repositorys_name_never_changes_the_order(jarvis, world, two):  # noqa: F811
+    two("acme/everything", "other/everything", "acme/skip", "acme/why")
+    world.gh.repo = "acme/everything"
+    seen = []
+    world.host.inspect = lambda iid, repo: seen.append(repo) or {"lacks": {"review": []}, "base": "main", "checks": [], "pulls": [{"number": 3, "base": "main"}]}
+    assert ask(jarvis, "run QA on everything")["reply"].endswith(jq.WHICH)
+    for res in (ask(jarvis, "acme", recent=asked_which("run QA on everything")), ask(jarvis, "run QA on acme/everything"),
+                ask(jarvis, "run QA on acme/skip pull request 3"), ask(jarvis, "run QA on why")):
+        assert "one pull request, number 3" in res["reply"] and res["proposal"]
+    assert seen == ["acme/everything", "acme/everything", "acme/skip", "acme/why"]
+    two("acme/app", "acme/other")
+    assert ask(jarvis, "run QA on app instead of acme/other")["reply"].startswith("acme/app is connected")
+
+
+def test_what_was_said_about_money_is_used_or_asked_about(jarvis, two):
+    two(REPO, "other/app")
+    for text, limits in (("run QA on every pull request of acme/app, at most $2 each and $5 a week", "$2 on each, and $5 a week"),
+                         ("run QA on every pull request of acme/app, $1.50 weekly", "$1.50 on each, and $1.50 a week"),
+                         ("run QA on acme/app for $1", "at most $1."), ("run QA on acme/app, keep it to $1", "at most $1."),
+                         ("run QA on acme/app, it wasn't under $7 last time, at most $1", "at most $1.")):
+        assert limits in ask(jarvis, text)["reply"], text
+    for text, why in (("run QA on acme/app, at most $2, no, $5 max", "two different limits"), ("run QA on every pull request of acme/app, $90000 a week", "for a week")):
+        res = ask(jarvis, text)
+        assert why in res["reply"] and not res["proposal"]
+    assert ask(jarvis, "run QA on app, at most $2")["reply"].endswith(jq.WHICH)
+    assert "two different limits" in ask(jarvis, "acme $5 max", recent=asked_which("run QA on app, at most $2"))["reply"]
+
+
+def test_which_pull_request_is_never_a_guess(jarvis, world):  # noqa: F811
+    world.gh.pulls[4] = pull(4)
+    assert "one pull request, number 4" in ask(jarvis, "run QA on acme/app for pull request four")["reply"]
+    for text in ("run QA on acme/app, not every pull request", "run QA on the latest pull request of acme/app"):
+        assert "one pull request" in ask(jarvis, text)["reply"], text
+    for text in ("for pull request 0", "for pull requests 3 and 4", "#3 and #4", ", not the latest one", "for pull request thirteen hundred"):
+        res = ask(jarvis, "run QA on acme/app " + text)
+        assert "nothing was started" in res["reply"] and not res["proposal"], text
+
+
+def test_resuming_with_another_limit_says_it_keeps_its_own(jarvis, world):  # noqa: F811
+    assert confirm(jarvis, ask(jarvis, "run QA on acme/app, at most $1"))["ok"]
+    world.at += 1
+    assert confirm(jarvis, ask(jarvis, "pause QA on acme/app"))["ok"]
+    world.at += 1
+    res = ask(jarvis, "resume QA on acme/app, at most $0.50")
+    assert "keeps the limits it has" in res["reply"] and not res["proposal"]
