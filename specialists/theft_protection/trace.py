@@ -21,6 +21,7 @@ from .records import Move, Place, place
 ONLY = "the wallet held nothing else of this kind"
 MIXED = "the wallet held other money too, so first in is taken as first out"
 SWAP = "one kind of money went out and another came in, in one transaction"
+MAYBE = "something else came back in the same transaction, so this may have been a swap"
 BRIDGE = "a bridge's record joins the two sides"
 
 STILL = "still in the wallet"
@@ -33,7 +34,8 @@ TOO_MANY = "the wallet has too many payments to read them all"
 TOO_FAR = "more steps than the limit"
 TOO_SMALL = "too small to follow"
 TOO_WIDE = "wallet limit reached"
-UNCLEAR = "swapped into several things at once"
+UNCLEAR = "something came back in the same transaction, and it isn't clear what for"
+PAYMENT = "a payment, not a swap"
 TANGLED = "payments in one block went round in a circle"
 NOT_SEEN = "the wallet's own history doesn't show it arriving"
 
@@ -122,8 +124,9 @@ class _Wallet:
 
 
 class _Run:
-    def __init__(self, history, label, bridge, max_hops, max_wallets, min_usd):
-        self.history, self.label, self.bridge = history, label, bridge
+    def __init__(self, history, prices, label, bridge, max_hops, max_wallets, min_usd):
+        self.history, self.prices, self.label, self.bridge = history, prices, label, bridge
+        self.swapped: set[tuple[Place, str]] = set()
         self.max_hops, self.max_wallets, self.min_usd = max_hops, max_wallets, min_usd
         self.trail, self.wallets, self.queue = Trail(), {}, []
         self.arriving: dict[tuple, list[_Lot]] = {}
@@ -229,8 +232,8 @@ class _Run:
                 if side == 0:  # money can't leave before the same kind has come in
                     return any(s == 1 and w == who and o.asset == m.asset and o.key != m.key for s, w, o in todo)
                 sender = place(m.chain, m.sender)  # nor arrive before it left, or before the swap that bought it
-                return any(s == 0 and (w == sender and o.key == m.key or w == who and o.tx == m.tx and o.asset != m.asset
-                                      and o.receiver)
+                return any(s == 0 and (w == sender and o.key == m.key
+                                      or w == who and o.tx == m.tx and o.asset != m.asset and o.receiver)
                            for s, w, o in todo)
 
             side, who, m = item = next((i for i in todo if not waits(i)), None) or min(
@@ -248,52 +251,86 @@ class _Run:
 
     def leave(self, who, wallet, m, todo) -> None:
         outs = [i for i in todo if i[0] == 0 and i[1] == who and i[2].receiver and i[2].tx == m.tx]
-        ins = [i for i in todo if i[0] == 1 and i[1] == who and i[2].tx == m.tx and i[2].asset not in {o[2].asset for o in outs}
-               and i[2].key not in self.arriving]
-        if not (m.receiver and ins):
+        ins = [i[2] for i in todo if i[0] == 1 and i[1] == who and i[2].tx == m.tx and i[2].receiver
+               and i[2].asset not in {o[2].asset for o in outs} and i[2].key not in self.arriving]
+        back = [i for i in ins if self.worth(i) is not None]
+        if not m.receiver or (who, m.tx) in self.swapped or not ins:
             todo.remove((0, who, m))
             return self.deliver(m, wallet.take(m.asset, Fraction(m.amount)))
-        # A swap: the stolen share of what went out becomes the same share of what came in.
-        parts = []
-        for out in outs:
-            todo.remove(out)
-            taken = wallet.take(out[2].asset, Fraction(out[2].amount))
-            parts += taken
-            stolen = sum((p.stolen for p in taken), Fraction())
+        legs, verdict = self.swap(outs, back)
+        if verdict == PAYMENT:
+            todo.remove((0, who, m))
+            return self.deliver(m, [_Lot(p.amount, p.stolen, p.basis | {MAYBE} if p.stolen else p.basis, p.hop, p.tx,
+                                         p.at) for p in wallet.take(m.asset, Fraction(m.amount))])
+        self.swapped.add((who, m.tx))  # what else left in this transaction is an ordinary payment
+        taken = []
+        for leg in legs:
+            todo.remove(leg)
+            parts = wallet.take(leg[2].asset, Fraction(leg[2].amount))
+            stolen = sum((p.stolen for p in parts), Fraction())
             if stolen:
-                basis = frozenset().union(*(p.basis for p in taken if p.stolen))
-                self.trail.steps.append(Step(out[2], stolen, basis, max(p.hop for p in taken) + 1))
-        stolen = sum((p.stolen for p in parts), Fraction())
+                basis, hop = frozenset().union(*(p.basis for p in parts if p.stolen)), max(p.hop for p in parts)
+                self.trail.steps.append(Step(leg[2], stolen, basis, hop + 1))
+                if verdict == UNCLEAR:
+                    self.end(leg[2], parts, UNCLEAR)
+            if verdict == SWAP:
+                value = self.worth(leg[2]) / Fraction(leg[2].amount)
+                taken += [(p, value * p.amount) for p in parts]
+        stolen = sum((p.stolen for p, _ in taken), Fraction())
         if not stolen:
             return
-        basis = frozenset().union(*(p.basis for p in parts if p.stolen)) | {SWAP}
-        hop = max(p.hop for p in parts)
-        if len({i[2].asset for i in ins}) > 1:
-            return self.end(m, [_Lot(Fraction(m.amount), stolen, basis, hop, m.tx, m.at)], UNCLEAR)
-        # Shares are only comparable by amount when one kind of money went out.
-        dirty = (sum(p.amount for p in parts if p.stolen) / sum(p.amount for p in parts)
-                 if len({o[2].asset for o in outs}) == 1 else Fraction(1))
-        total = sum(Fraction(i[2].amount) for i in ins)
-        for i in ins:
-            amount = Fraction(i[2].amount)
-            share = stolen * amount / total
-            lots = [_Lot(amount * dirty, share, basis, hop, i[2].tx, i[2].at)]
+        # A swap: the stolen share of what went out, by value, becomes the same share of what came in.
+        basis = frozenset().union(*(p.basis for p, _ in taken if p.stolen)) | {SWAP}
+        hop = max(p.hop for p, _ in taken)
+        dirty = sum(value for p, value in taken if p.stolen) / sum(value for _, value in taken)
+        total = sum(self.worth(i) for i in back)
+        for i in back:
+            amount, share = Fraction(i.amount), stolen * self.worth(i) / total
+            lots = [_Lot(amount * dirty, share, basis, hop, i.tx, i.at)]
             if dirty < 1:
-                lots.append(_Lot(amount * (1 - dirty), Fraction(), frozenset(), 0, i[2].tx, i[2].at))
-            self.arriving[i[2].key] = lots
-            self.trail.steps.append(Step(i[2], share, basis, hop))
+                lots.append(_Lot(amount * (1 - dirty), Fraction(), frozenset(), 0, i.tx, i.at))
+            self.arriving[i.key] = lots
+            self.trail.steps.append(Step(i, share, basis, hop))
+
+    def worth(self, m: Move) -> Fraction | None:
+        price = self.prices.get((m.chain, m.asset))
+        return None if price is None else Fraction(price) * Fraction(m.amount)
+
+    def swap(self, outs, back) -> tuple[list, str]:
+        """Which payments out bought what came back. Only the money's rough value can tell: anyone can
+        send a fake token, or a little real money, back in the same transaction."""
+        if not back:
+            return [], PAYMENT
+        if any(self.worth(o[2]) is None for o in outs):
+            return outs, UNCLEAR
+        got = sum(self.worth(i) for i in back)
+        senders = {i.sender for i in back}
+        direct = [o for o in outs if o[2].receiver in senders]
+        alike = [o for o in outs if abs(self.worth(o[2]) - got) * 10 <= got]
+        legs = (direct or (outs if len({o[2].receiver for o in outs}) == 1 else None)
+                or (alike if len(alike) == 1 else None))
+        if legs is None:
+            return outs, PAYMENT if got * 5 < min(self.worth(o[2]) for o in outs) else UNCLEAR
+        gave = sum(self.worth(o[2]) for o in legs)
+        if got * 5 < gave:
+            return [], PAYMENT
+        return legs, SWAP if gave * 4 <= got * 5 and got * 4 <= gave * 5 else UNCLEAR
 
 
-def trace(stolen: list[Move], history: History, label: Label = lambda chain, address: None,
+def trace(stolen: list[Move], history: History, prices: dict[tuple[str, str], Decimal],
+          label: Label = lambda chain, address: None,
           bridge: Bridge = lambda move: None, max_hops: int = 12, max_wallets: int = 60,
           min_usd: Decimal = Decimal(100)) -> Trail:
     """``stolen`` is the payments out of the operator's wallets that a person has confirmed as theft.
-    Each needs its value in US dollars, because the trail is measured against it."""
+    Each needs its value in US dollars, because the trail is measured against it.
+
+    ``prices`` holds a rough US dollar price for each real token, by chain and asset. It is how a swap is
+    told from a payment, so a token without a price never counts as what a swap bought."""
     if not stolen or len({m.key for m in stolen}) != len(stolen):
         raise ValueError("a trace needs the stolen payments, each of them once")
     if any(m.usd is None or not m.receiver for m in stolen):
         raise ValueError("each stolen payment needs a receiver and its value in US dollars")
-    run = _Run(history, label, bridge, max_hops, max_wallets, Fraction(min_usd))
+    run = _Run(history, prices, label, bridge, max_hops, max_wallets, Fraction(min_usd))
     run.trail.stolen = sum((Fraction(m.usd) for m in stolen), Fraction())
     for m in sorted(stolen, key=run.when):
         while run.queue and run.queue[0][0] < run.when(m):

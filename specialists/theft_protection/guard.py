@@ -3,7 +3,9 @@ withdrawal before it is paid. It alerts, and asks the operator's own system to h
 """
 from __future__ import annotations
 
+import math
 import time
+from bisect import insort
 from collections import defaultdict, deque
 from decimal import Decimal
 from typing import Callable, Protocol
@@ -18,6 +20,8 @@ from .records import (APPROVED, COLD, HOT, PAID, REFUSED, WAITING, Approval, Cal
                       Move, Withdrawal, place)
 
 HOUR = 3600.0
+KEEP = 48 * HOUR  # how long payments and balances are remembered, so that a late one still counts
+AHEAD = 120.0     # how far a feed's clock may run ahead of ours
 HOLD_TEXT = "Routine review. Please hold this withdrawal until it is finished."  # says nothing to tip anyone off
 # A change of who controls a contract or what it runs. Taking power away is reported too: a thief
 # who removes the real owners is as dangerous as one who adds a new one.
@@ -40,31 +44,39 @@ class Book(Protocol):
 class Guard:
     def __init__(self, estate: Estate, cases: Cases, book: Book, send: Send,
                  ask_hold: Callable[[str, str], bool], screen: Callable[[Payout], dict],
-                 planned: Callable[[object], bool] = lambda event: False, clock=time.time):
+                 planned: Callable[[object], bool] = lambda event: False, clock=time.time,
+                 closer: str = "incident_lead"):
         """``ask_hold(withdrawal id, neutral text)`` returns True once the operator's system confirms.
-        ``planned(event)`` says whether a person approved exactly this change or cold wallet payment."""
+        ``planned(event)`` says whether a person approved exactly this change or cold wallet payment.
+        ``closer`` is the role that may close an incident."""
         self.estate, self.cases, self.book = estate, cases, book
         self._ask_hold, self._screen, self._planned, self._clock = ask_hold, screen, planned, clock
-        self.desk = Desk(cases, send, clock, self._hold_everything)
+        self.desk = Desk(cases, send, clock, self._hold_everything, closer)
         self.known_theft: set[tuple[str, str]] = set()  # from the investigator's trace
         self._seen: set[tuple] = set()
-        self._out: dict[tuple, deque[Move]] = defaultdict(deque)
-        self._balance: dict[tuple, deque[tuple[float, Decimal]]] = defaultdict(deque)
+        self._out: dict[tuple, list[Move]] = defaultdict(list)  # by time
+        self._balance: dict[tuple, list[tuple[float, Decimal]]] = defaultdict(list)
         self._failed: dict[tuple, deque[float]] = defaultdict(deque)
-        self._matched: dict[str, tuple] = {}
+        self._matched: dict[str, str] = {}
         self._heard: dict[str, float] = {}
 
     # What the chain feed reports
 
     def alive(self, chain: str, at: float) -> None:
-        """The time of the newest block that the feed has read in full."""
+        """The time of the newest block that the feed has read in full. An impossible time is ignored,
+        so the chain soon counts as quiet."""
+        if not math.isfinite(at) or at > float(self._clock()) + AHEAD:
+            return
         self._heard[chain] = max(at, self._heard.get(chain, at))
 
     def balance(self, chain: str, address: str, usd: Decimal, at: float) -> None:
         where = place(chain, address)
-        if where not in self.estate.wallets or not usd.is_finite() or usd < 0:
+        if where not in self.estate.wallets or not usd.is_finite() or usd < 0 or not math.isfinite(at):
             raise ValueError("a balance needs one of the operator's wallets and a real value")
-        self._balance[where].append((at, usd))
+        known = self._balance[where]
+        insort(known, (at, usd))
+        while len(known) > 1 and known[1][0] < float(self._clock()) - KEEP:
+            known.pop(0)
 
     def move(self, m: Move) -> None:
         """A payment seen on a chain. Feeds overlap, so the same one twice counts once."""
@@ -157,46 +169,63 @@ class Guard:
         smallest that covers the payment is used, because a network fee may have been taken off.
         One already paid covers only the transaction its record names, so it can't hide a second."""
         try:
+            paid = "|".join(str(part) for part in m.key)
             behind = [w for w in self.book.to_address(m.chain, m.receiver)
-                      if (w.status == APPROVED or w.status == PAID and w.tx) and w.asset == m.asset and w.amount >= m.amount
-                      and place(w.chain, w.address) == (m.chain, m.receiver)
-                      and w.tx in ("", m.tx) and w.id not in self._matched]
+                      if (w.status == APPROVED or w.status == PAID and w.tx) and w.asset == m.asset
+                      and w.amount >= m.amount and place(w.chain, w.address) == (m.chain, m.receiver)
+                      and w.tx in ("", m.tx) and self._paid_by(w.id) in (None, paid)]
         except Exception:
             return False
         if not behind:
             return False
-        self._matched[min(behind, key=lambda w: (w.tx != m.tx, w.amount, w.at)).id] = m.key
+        # The payment it already covered comes first, so that hearing of one again uses nothing new.
+        used = min(behind, key=lambda w: (self._paid_by(w.id) is None, w.tx != m.tx, w.amount, w.at)).id
+        if self._paid_by(used) is None:
+            self._matched[used] = paid
+            self.desk.record(f"withdrawal:{used}", {"paid_by": paid})
         return True
 
+    def _paid_by(self, withdrawal: str) -> str | None:
+        """The payment this withdrawal has already covered, from the case file after a restart."""
+        if withdrawal not in self._matched:
+            for _, _, body in self.cases.history(f"withdrawal:{withdrawal}"):
+                if "paid_by" in body.get("found", {}):
+                    self._matched[withdrawal] = body["found"]["paid_by"]
+        return self._matched.get(withdrawal)
+
     def _drain(self, wallet, m: Move) -> None:
+        """Payments can arrive late or out of order, so this looks at every hour that ``m`` falls in."""
         where, limits = (m.chain, m.sender), self.estate.limits
         out = self._out[where]
-        out.append(m)
-        newest = max(x.at for x in out)
-        for old in [x for x in out if x.at <= newest - HOUR]:
-            out.remove(old)
-        total = sum((x.usd for x in out if x.usd is not None), Decimal(0))
-        if any(x.usd is None for x in out):
+        insort(out, m, key=lambda x: x.at)
+        near = [x for x in out if m.at - HOUR < x.at < m.at + HOUR]
+        hours = [[x for x in near if end - HOUR < x.at <= end] for end in sorted({x.at for x in near if x.at >= m.at})]
+        oldest = float(self._clock()) - KEEP
+        while out and out[0].at < oldest:
+            out.pop(0)
+        if m.usd is None:
             self.desk.raise_alert("TP-12", HIGH, wallet.name, "Payments with no known price left this wallet, "
                                   "so the hourly total is too low.", m.tx)
-        share = self._share(where, total, newest)
-        if total > limits.hour_usd or share is not None and share >= limits.drain_pct:
-            part = "" if share is None else f", {share:.0f}% of what it held"
-            self.desk.raise_alert("TP-2", CRITICAL, wallet.name, f"{total:,.0f} USD has left this wallet within "
-                                  f"an hour{part}. Stop payouts, and move what is left to cold storage.",
-                                  *dict.fromkeys(x.tx for x in out))
-        same = [x for x in out if x.receiver == m.receiver]
+        for hour in hours:
+            total = sum((x.usd for x in hour if x.usd is not None), Decimal(0))
+            share = self._share(where, total, hour[-1].at)
+            if total > limits.hour_usd or share is not None and share >= limits.drain_pct:
+                part = "" if share is None else f", {share:.0f}% of what it held"
+                self.desk.raise_alert("TP-2", CRITICAL, wallet.name, f"{total:,.0f} USD has left this wallet within "
+                                      f"an hour{part}. Stop payouts, and move what is left to cold storage.",
+                                      *dict.fromkeys(x.tx for x in hour))
+                break
+        same = max(([x for x in hour if x.receiver == m.receiver] for hour in hours), key=len)
         if len(same) >= limits.same_wallet_count:
             self.desk.raise_alert("TP-3", HIGH, wallet.name, f"{len(same)} payments went to {m.receiver} within "
                                   "an hour. A thief may be splitting the money to stay under a limit.",
                                   *dict.fromkeys(x.tx for x in same))
 
-    def _share(self, where, total: Decimal, now: float) -> Decimal | None:
+    def _share(self, where, total: Decimal, end: float) -> Decimal | None:
         """The hour's payments as a share of the most the wallet held in that time."""
-        known = self._balance[where]
-        while len(known) > 1 and known[1][0] <= now - HOUR:
-            known.popleft()
-        held = max((usd for _, usd in known), default=Decimal(0))
+        known = [(at, usd) for at, usd in self._balance[where] if at <= end]
+        before = [usd for at, usd in known if at <= end - HOUR][-1:]
+        held = max([usd for at, usd in known if at > end - HOUR] + before, default=Decimal(0))
         return total * 100 / held if held > 0 else None
 
     def _quiet(self, chain: str) -> bool:
@@ -215,6 +244,8 @@ class Guard:
         where = place(w.chain, w.address)
         if self.desk.open:
             add("TW-1", "a theft incident is open")
+        if self.desk.unsaved:
+            add("TW-14", "the case file can't be written")
         if self._quiet(w.chain):
             add("TW-2", "nothing current has been heard from this chain")
         if where in self.known_theft:
@@ -224,11 +255,11 @@ class Guard:
         people = len({a.strip().lower() for a in w.approvers if a.strip()})
         if w.usd >= limits.large_usd and people < limits.approvers:
             add("TW-5", f"{people} of the {limits.approvers} approvers it needs have agreed")
-        if w.supported_usd is None:
+        if w.supported_usd is None or not w.supported_usd.is_finite():
             add("TW-6", "the game and deposit records haven't confirmed the balance")
         elif w.usd > w.supported_usd:
             add("TW-6", "it is more than the game and deposit records support")
-        if w.security_changed_at is None:
+        if w.security_changed_at is None or not math.isfinite(w.security_changed_at):
             add("TW-7", "it isn't known when the customer's sign-in details last changed")
         elif now - w.security_changed_at < limits.security_change_hours * HOUR:
             add("TW-7", "the customer's sign-in details changed recently")
@@ -278,7 +309,7 @@ class Guard:
             confirmed = False
         if not confirmed:
             self.desk.raise_alert("TP-13", HIGH, "payout system", f"The payout system hasn't confirmed the hold on "
-                                  f"withdrawal {withdrawal}. Check it by hand now.")
+                                  f"withdrawal {plain(withdrawal)}. Check it by hand now.")
         return confirmed
 
     def _hold_everything(self) -> None:
