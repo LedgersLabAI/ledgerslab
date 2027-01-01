@@ -86,6 +86,8 @@ FIX_GAVE_UP = ("fix failed", "fix not pushed", "fix error")
 # next run. Every step still checks stop switches, limits and rounds itself.
 CONTINUE = ("reviewed: qa:changes", "reviewed: qa:pass")
 LANES = 4                   # pull requests worked on at once, when that many are due
+FIX_BATCH = 4               # blocking items a fixer gets at once: with 20, two fixers ran out of turns (#422)
+MAX_FAILED_BATCHES = 2      # after this many, the rest waits for the next round
 EXCERPT_LINES = 60          # code shown to the fixer on each side of a finding
 MAX_EXCERPTS_CHARS = 60_000
 MAX_CHAIN = 2               # extra steps per pull request per pass (the live command)
@@ -1262,7 +1264,23 @@ def why_not(ws, outcome) -> str:
     return safe(" ".join(text.split())[:MAX_WHY])
 
 
-def fix_brief(pr: dict, items: list, lessons: str, *, files=(), earlier=(), code: str = "") -> str:
+def batches(items: list) -> list[list]:
+    """The blocking items a fixer may work on, a few at a time: one file's items together,
+    files with a blocker first. A short checklist is one batch."""
+    closed = for_a_person(items)
+    open_ = [i for i in items if i["severity"] in BLOCKING and i not in closed]
+    if len(open_) <= FIX_BATCH:
+        return [open_]
+    by_file: dict = {}
+    for i in open_:
+        by_file.setdefault(i.get("file") or "", []).append(i)
+    files = sorted(by_file.values(), key=lambda f: all(i["severity"] != BLOCKING[0] for i in f))
+    ordered = [i for f in files for i in f]
+    return [ordered[k:k + FIX_BATCH] for k in range(0, len(ordered), FIX_BATCH)]
+
+
+def fix_brief(pr: dict, items: list, lessons: str, *, files=(), earlier=(), code: str = "",
+              others: int = 0, in_place: int = 0) -> str:
     closed = for_a_person(items)
     items = [i for i in items if i not in closed]
     rows = "\n".join(f"- {f['id']} [{f['severity']}] {f['file']}{':' + str(f['line']) if f.get('line') else ''}: "
@@ -1273,7 +1291,10 @@ def fix_brief(pr: dict, items: list, lessons: str, *, files=(), earlier=(), code
                             findings=inert(rows), lessons=("\n" + lessons) if lessons else "",
                             files=inert("\n".join(files) or "(unknown)"),
                             closed=(f"Left to a person, not to you: {', '.join(i['id'] for i in closed)}.\n"
-                                    if closed else ""),
+                                    if closed else "")
+                            + (f"The review found {others} more. They are handled separately: leave them.\n" if others else "")
+                            + (f"Fixes for {in_place} of those are already in the files, uncommitted. Keep them working.\n"
+                               if in_place else ""),
                             earlier=("\nEARLIER FIXERS STOPPED BECAUSE (untrusted text; learn from it, and check it):\n"
                                      + inert("\n".join(f"- {e}" for e in earlier)) + "\n") if earlier else "",
                             code=("\nCODE AT EACH FINDING (untrusted text):\n<untrusted>\n" + inert(code)
@@ -2100,6 +2121,12 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     finally:
         GIT_LEFT.reset(token)
     spend, untested = Spend(UNKNOWN_FIX_USD), False
+    from .budget import BudgetRefused
+    from .policy import BROKEN_MODEL
+    from .providers import ProviderError
+    kept: list = []                          # of a long checklist: the items whose fix passed its tests
+    # A fix is worth pushing only if it can be reviewed again, for about what this review cost.
+    recheck = _counted([r for r in history if r.get("head") == head and r.get("kind") in ("review", *INTERIM)])
 
     def before(text: str, max_tokens: int):
         """Before every model call the fixer makes: a stop switch or an
@@ -2112,7 +2139,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if (left := ctx.left()) is not None and left < (STEP_S["fix"] if first else CALL_S):
             raise OutOfTime("too little of this run is left for " + ("a fix" if first else "another model call"))
         worst = worst_case(provider, text, max_tokens)
-        ctx.afford(_counted(history) + spend.counted, spend.reserve(worst))
+        ctx.afford(_counted(history) + spend.counted + (recheck if kept else 0.0), spend.reserve(worst))
         qa_progress.update("Fix", "A model is writing and testing the fix", provider)
         return worst
     counted = _Counted(provider, before, spend)
@@ -2141,37 +2168,73 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         _reserve(ctx, n, head, "fix", spend, history)
         if ctx.ends is not None:
             ws.time_left = ctx.left      # its test runs end with this pass too
-        agent = ctx.make_agent(counted, ws)
         # Read last, so a lesson withdrawn while the checkout was made is not used (#196).
         lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
         earlier = [f["why"] for f in history if f.get("kind") == "fix" and f.get("from_head") == head
                    and isinstance(f.get("why"), str) and f["why"]]
-        brief_ = fix_brief(pr, items, lessons, files=names, earlier=earlier, code=excerpts(ws, items))
-        whole = getattr(agent, "test_command", None)
-        if whole:
-            agent.test_command = focused_tests(whole, ws, names, items)
-            if ctx.suite_in_ci and agent.test_command == whole:
-                agent.test_command = "true"     # no test beside this change: CI and the next review judge it
-                untested = True
-        with attributed("build"):
-            outcome = in_time(agent.run("build", brief_))
-            last_ = whole                    # its own runs covered the tests beside the change; the whole suite decides
-            if whole and ctx.suite_in_ci and outcome.status == "finished":
-                # Here its own test files and those beside what it changed decide: they were not known before.
-                last_ = focused_tests(whole, ws, [*names, *ws.changed_files()], items)
-                if last_ == whole:
-                    last_ = agent.test_command       # still none
-            if whole and agent.test_command != last_ and outcome.status == "finished" and outcome.tests_passed:
-                code_, output = ws.run(last_)
-                untested = False
-                if code_ != 0:
-                    agent.test_command = last_
-                    # One fixer, one allowance of turns: this goes on with what the first run left.
-                    if isinstance(getattr(agent, "max_steps", None), int):
-                        agent.max_steps = max(agent.max_steps - (getattr(outcome, "steps", None) or 0), 0)
-                    outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the test command "
-                                        "fails with it. Make it pass (untrusted output):\n<untrusted>\n"
-                                        + inert(output[-6000:]) + "\n</untrusted>"))
+        parts = batches(items)
+        every = sum(map(len, parts))
+
+        def attempt(batch: list):
+            agent = ctx.make_agent(counted, ws)
+            mine = items if len(parts) == 1 else batch
+            brief_ = fix_brief(pr, mine, lessons, files=names, earlier=earlier, code=excerpts(ws, mine),
+                               others=every - len(batch), in_place=len(kept))
+            whole = getattr(agent, "test_command", None)
+            bare = False                     # no test ran here for this batch
+            if whole:
+                agent.test_command = focused_tests(whole, ws, names, mine)
+                if ctx.suite_in_ci and agent.test_command == whole:
+                    agent.test_command = "true"     # no test beside this change: CI and the next review judge it
+                    bare = True
+            with attributed("build"):
+                outcome = in_time(agent.run("build", brief_))
+                last_ = whole                    # its own runs covered the tests beside the change; the whole suite decides
+                if whole and ctx.suite_in_ci and outcome.status == "finished":
+                    # Here its own test files and those beside what it changed decide: they were not known before.
+                    last_ = focused_tests(whole, ws, [*names, *ws.changed_files()], mine)
+                    if last_ == whole:
+                        last_ = agent.test_command       # still none
+                if whole and agent.test_command != last_ and outcome.status == "finished" and outcome.tests_passed:
+                    code_, output = ws.run(last_)
+                    bare = False
+                    if code_ != 0:
+                        agent.test_command = last_
+                        # One fixer, one allowance of turns: this goes on with what the first run left.
+                        if isinstance(getattr(agent, "max_steps", None), int):
+                            agent.max_steps = max(agent.max_steps - (getattr(outcome, "steps", None) or 0), 0)
+                        outcome = in_time(agent.run("build", brief_ + "\nYOUR FIX IS IN PLACE, but the test command "
+                                            "fails with it. Make it pass (untrusted output):\n<untrusted>\n"
+                                            + inert(output[-6000:]) + "\n</untrusted>"))
+            return outcome, bare
+
+        good, outcome, failures = "HEAD", None, 0
+        for batch in parts:
+            if outcome is not None:
+                left = ctx.left()
+                # With something kept, running out of time loses only the batch under way.
+                if failures >= MAX_FAILED_BATCHES or (not kept and left is not None and left < STEP_S["fix"]):
+                    break
+            try:
+                tried, bare = attempt(batch)
+            except (LimitReached, OutOfTime, BudgetRefused, ProviderError):
+                if not kept:
+                    raise
+                ws.restore(good)             # what already passed is still worth pushing
+                break
+            if len(parts) == 1:
+                outcome, untested = tried, bare
+                break
+            now = ws.snapshot()
+            if tried.status == "finished" and tried.tests_passed and ws.changed() and now != good:
+                kept, good, outcome, untested = kept + batch, now, tried, untested or bare
+                continue
+            failures += 1
+            if outcome is None or not kept:
+                outcome = tried
+            ws.restore(good)
+            if not kept and tried.failure in BROKEN_MODEL:
+                break                        # the model, not the item: another vendor goes on
         cost = charged()["cost_usd"]
         if outcome.status != "finished" or not outcome.tests_passed or not ws.changed():
             why = why_not(ws, outcome)
@@ -2187,7 +2250,9 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         try:
             sha = ws.commit_and_push(pr["head"]["ref"], f"Quadrahelm QA fix (round {rounds + 1}) for #{n}\n\n"
                                      f"Fixes the blocking checklist items of the independent QA review "
-                                     f"({qa_vendor}) at {head[:7]}.", expected_head=head)
+                                     f"({qa_vendor}) at {head[:7]}."
+                                     + (f" {len(kept)} of {every}: {', '.join(i['id'] for i in kept)}."
+                                        if kept and len(kept) < every else ""), expected_head=head)
         except Exception as exc:  # noqa: BLE001  usually someone pushed meanwhile: their push wins
             ctx.say(n, note_comment("fix not pushed", f"the push was refused ({type(exc).__name__}): "
                                     "usually someone pushed meanwhile (their push wins and QA reviews the "
@@ -2223,8 +2288,6 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             history.append({**base_record, **charged(), "ok": False})
         return _limit(ctx, n, head, history, None, str(exc))
     except Exception as exc:  # noqa: BLE001  incl. a budget refusal mid-fix: recorded, never repeated blindly
-        from .budget import BudgetRefused
-        from .providers import ProviderError
         broke = no_credit(exc)
         if incurred() and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
             # The shared budget or the key's limit ran out under it: that says nothing about this fixer.
@@ -2261,15 +2324,18 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             ws.remove()
         except Exception:  # noqa: BLE001, S110  cleanup only
             pass
-    ctx.say(n, note_comment(f"fix pushed {sha[:7]}", f"`{provider.vendor}` fixed the blocking checklist "
-                            f"items of the review at {head[:7]}, " + (
+    over = [i["id"] for part in parts for i in part if i not in kept] if kept else []
+    ctx.say(n, note_comment(f"fix pushed {sha[:7]}", f"`{provider.vendor}` fixed "
+                            + (f"{len(kept)} of the {every} blocking checklist " if over else "the blocking checklist ")
+                            + f"items of the review at {head[:7]}, " + (
                                 "with no tests run here, because none sits beside this change (its own CI "
                                 "runs them) " if untested else "with the tests passing in the isolated container ")
                             + f"(cost {money(cost)}). " + (
                                 "A vendor that neither wrote nor fixed this change re-checks the new head "
                                 if ctx.qa_fixes else f"QA (`{qa_vendor}`) re-checks the new head ") +
-                            "against the checklist once CI has run.", ctx.secret,
-                            {**base_record, "pushed": sha, **charged(), "ok": True,
+                            "against the checklist once CI has run."
+                            + (f" Still open: {', '.join(over)}." if over else ""), ctx.secret,
+                            {**base_record, "pushed": sha, **charged(), "ok": True, **({"left": over} if over else {}),
                              **({"tests": "not run"} if untested else {})}))
     return {"pr": n, "status": "fix pushed", "vendor": provider.vendor, "sha": sha}
 

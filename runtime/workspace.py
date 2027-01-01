@@ -469,6 +469,19 @@ class Workspace:
     def changed(self) -> bool:
         return bool(self._git("status", "--porcelain").strip())
 
+    def snapshot(self) -> str:
+        """The files as they are now, uncommitted work included, for ``restore``. Nothing is committed."""
+        self._git("add", "-A")
+        tree = self._git("write-tree").strip()
+        self._git("reset", "-q")
+        return tree
+
+    def restore(self, tree: str) -> None:
+        """Every file as it was at ``tree`` (a snapshot, or HEAD); files added since are gone."""
+        self._git("add", "-A")
+        self._git("read-tree", "--reset", "-u", tree)
+        self._git("reset", "-q")
+
     def commit_and_push(self, branch: str, message: str, force: bool = False, *,
                         expected_head: str | None = None, before_push=None) -> str:
         self._git("checkout", "-B", branch)
