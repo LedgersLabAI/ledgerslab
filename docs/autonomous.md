@@ -503,6 +503,64 @@ confirmation is the control. Duplicate lessons are recorded once.
 Lessons live as HMAC-signed comments by the runtime's App on one issue labelled
 `ll-memory`, which the runtime opens (in staging mode only) the first time it
 learns something. Unsigned, edited or third-party comments on that issue are
-ignored, and lessons cannot change rules, permissions or budgets. To retire a
-validated lesson, remove the :+1: reaction. For private repositories onboarded
-later, lessons must stay in that tenant's own repository.
+ignored, and lessons cannot change rules, permissions or budgets. For private
+repositories onboarded later, lessons must stay in that tenant's own repository.
+
+### Replacing or withdrawing a lesson
+
+Every lesson has a stable reference such as `L-0123456789ab`, taken from its
+signed content, so lessons recorded before references existed have one too.
+Nothing is ever edited or deleted.
+
+- **Add a correction:** run the `lessons` workflow with `add`, the text, and the
+  issue or pull request it came from. It is a candidate like any other. A standing
+  rule ("always", "never") is refused: it belongs in the rule files.
+- **Withdraw:** give the lesson a :-1:, or remove your :+1:.
+- **Replace:** run the `lessons` workflow with `replace`, the reference and the
+  new text. It posts a new signed candidate that names the one it replaces. The
+  current lesson stays in use until a trusted maintainer gives the new one a
+  :+1:. From then on only the new one is given to agents.
+- **Go back:** give the replacement a :-1:. The earlier lesson is used again.
+- **Two confirmed replacements of the same lesson:** neither is used until a
+  maintainer gives one of them a :-1:.
+
+Lessons are read from GitHub, with their reactions, just before each brief is
+sent, and QA reads them again for every request. If they can't be read, none are
+given. The build's signed record names the exact versions the builder was given
+(`lesson_refs`) and any that were withdrawn while it worked
+(`lessons_withdrawn`; `null` means that this could not be read).
+
+### What a lesson did
+
+The build's signed record also says whether lessons could be read
+(`lesson_state`: `supplied`, `empty` or `unavailable`), which ones matched, and
+which name a file the build changed. `python -m runtime lessons outcomes
+--issue N` turns a task's journal into one state per lesson:
+
+| State | Meaning |
+| --- | --- |
+| `not supplied` | It matched, but stronger lessons filled the brief |
+| `withdrawn` | It was withdrawn while the builder worked |
+| `supplied` | The builder had it. The change is not verified yet |
+| `evidenced` | The builder had it, changed a file the lesson is about, and independent reviewers verified the change |
+| `not evidenced` | The change was verified, but touched no file the lesson is about |
+
+Nothing a model says about a lesson counts. `evidenced` shows that a lesson was
+relevant to verified work, not that it caused it. Only paired runs, the same
+held-out task with and without the lesson, can show that. `python -m runtime
+lessons judge --results FILE` judges those: at least 10 pairs with a known
+result, and a lesson is `worse` when fewer runs were accepted with it or more
+defects were missed. `--flag` then tells the maintainers on the memory issue,
+naming the earlier version. A person decides: a :-1: withdraws the lesson, and
+removing it undoes that. No lesson is withdrawn or promoted by itself.
+
+`runtime/lesson_trial.py` makes those pairs. It retrieves lessons as a live build
+does, then gives each held-out task they match to the same builder and reviewer
+twice, with the lessons and without. Only the builder's brief differs. It reports
+accepted work, defects the reviewer missed, retries and cost including the
+review. A task no lesson matches is not run. It says memory `helps` or `harms`
+only when at least 10 pairs are known and luck alone would split the pairs that
+differ this unevenly at most 5% of the time, so at least five must differ, all the
+same way. With three held-out tasks, runs of one task are not fully independent:
+read a narrow result with care. No command or workflow calls it yet, so it cannot
+spend anything.

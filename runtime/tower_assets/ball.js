@@ -73,7 +73,7 @@ Q.scene = (canvas) => {
   }, end() { film = null; c = home; g = home.getContext("2d"); burst = 0; keep.forEach((x, i) => { v[i] = x; }); last = performance.now(); }};
 };
 function draw(now) {
-  requestAnimationFrame(draw); if (document.hidden || film) { last = now; return; }
+  requestAnimationFrame(draw); if (document.hidden || film || (window.QuadrahelmRestart && window.QuadrahelmRestart.incomplete)) { last = now; return; }
   const gap = Math.min(.1, (now - last) / 1000) || 0; last = now; const box = c.getBoundingClientRect(); if (box.width < 2 || box.height < 2) return; const start = performance.now();
   const dpr = Math.min(window.devicePixelRatio || 1, 2), W = Math.round(box.width * dpr), H = Math.round(box.height * dpr); if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
   let heard = {who: null, bands: [0, 0, 0]}; try { if (Q.voice) heard = Q.voice(); } catch (_) { /* keep drawing */ }

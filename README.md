@@ -30,6 +30,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Quadrahelm's UI Bible](docs/quadrahelm-ui/README.md): how Quadrahelm looks, moves and speaks
 - [Wallet screening](docs/wallet-screening.md): checks a crypto withdrawal before it is paid (made-up data only so far)
 - [Proposed architecture](docs/architecture.md)
+- [Market flows](docs/market-flows.md): estimates crypto moving in and out of publicly labelled companies
 - [Roadmap](docs/roadmap.md)
 
 Status: founding stage; capabilities described above are goals, not shipped features.

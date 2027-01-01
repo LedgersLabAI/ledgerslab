@@ -188,7 +188,7 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **It follows the conversation.** The page keeps the last ten turns for half an hour and sends them with each question, so “why?” and “the other one” work. They are shown to the model as what was said, never as instructions. An answer can bring one of the dashboard's own pages, or a task, to the front.
 - **It says what it is, not more than it can show.** Asked who it is, it gives its full name: a recursive self-learning, elastic, autonomous, multi-agent orchestration layer. It may not say that a part of that is running unless something it has just read shows it.
 - One controller owns the microphone, the wake word and Quadrahelm's voice, so they never fight; the wake word pauses while you talk. Quadrahelm's own voice is kept out of the microphone (echo cancellation, and its audio is never routed into the microphone's level meter), and a turn ends when you stop talking, measured against the room's own noise level.
-- If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated, and no second model call is made. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
+- If the language model is configured but a call to it fails, or it answers with nothing usable, the reply says so first, in fixed words (for example "HTTP 401: it rejected my key"), and then answers from the built-in commands. The provider's own message is never repeated. Only a reply with nothing usable in it is asked for once more, within the same spend controls, and the LLM Layer is told that it was no use; no other failure is tried again. A dropped file is the exception: only the model reads files, so the reply gives the reason and stops, with no built-in answer.
 - The spend meter's "AI answers today" adds up only the costs that were reported. An answer with no reported cost, or a call that failed after it was sent, is shown as cost unknown, never as $0. A request that was never sent (no key on the host, or a connection that never opened) is not counted.
 - What it says stays under the globe. **Conversation** (`#/command`) holds everything said.
 - **Deploy (the live map):** drag or tap an agent onto a task or pull request to send it there. Quadrahelm asks you to confirm, then adds an `agent:<vendor>` (build and fix) or `reviewer:<vendor>` (review) label, replacing any earlier choice for that role. The writer may add or remove only these eight labels (`agent:` and `reviewer:` with `anthropic`, `openai`, `google` or `xai`). The runtime treats it as an order preference only, and only for the first build: a fix round, a failover or a recruited builder is never redirected, and a vendor already involved in the change is still excluded, so no model reviews its own work, and the red team is never chosen by hand. Ledger's Lab tasks only, and only when writes are configured.
@@ -311,6 +311,14 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   can be private. It needs no GitHub App connection: *Connect GitHub* is for agents
   that build, not for QA. Administrators only: as elsewhere in Quadrahelm, each one sees
   every project this host reads, and nobody else sees the page.
+  Above that table, **QA runs** (`runtime/qa_progress.py`) shows what each QA process last
+  reported: its stage, last heartbeat and limits, and each pull request it is working on, side by
+  side. A run reports at least every 15 seconds, so after 60 seconds of silence it is shown as
+  stale, and after an hour it moves to the earlier runs. “Process finished” means only that the job
+  ended, with what it did; it is never shown as a QA pass. **QA activity** lists the latest steps,
+  newest first, and a run's own page lists all of its steps. An older server, one that isn't set up to
+  receive reports, a record that can't be read, a lost connection and no reports each have
+  their own message. See [the QA guide](quadrahelm-qa.md#what-a-run-reports-while-it-works).
 - The emergency stop also stops every planned or active mission.
 - Repository names and plans are shown only to the signed-in administrator;
   the shared event stream records counts only.

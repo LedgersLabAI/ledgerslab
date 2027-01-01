@@ -234,3 +234,33 @@ def test_the_stop_names_the_rule_that_applies():
     from types import SimpleNamespace as NS
     assert "neither wrote nor judged" in qa._nobody_fixes(NS(qa_fixes=True))
     assert "other than the reviewer" in qa._nobody_fixes(NS(qa_fixes=False))
+
+
+def test_an_older_review_that_does_not_say_who_wrote_it_is_never_fixed():
+    """Only a record that says the authorship is known lets a fixer start (Grok on #362, N1)."""
+    for known in ({}, {"authors_known": None}, {"authors_known": False}):
+        gh = GH([pr()])
+        c = ctx(gh, [Model("anthropic"), Model("x-ai"), Model("openai")])
+        last = {"kind": "review", "head": HEAD1, "qa_vendor": "x-ai", "authors": ["anthropic"], "items": [], **known}
+        assert "authorship unknown" in str(qa._fix(c, gh.prs[7], last, 0, set(), [last])["status"])
+        assert "agent" not in c.made
+
+
+def test_the_earlier_flow_prefers_the_author_as_fixer():
+    gh = GH([pr()])
+    c = test_qa_loop.ctx(gh, [Model("openai"), Model("anthropic"), Model("x-ai", [CHANGES])])
+    c.providers.sort(key=lambda p: p.vendor != "x-ai")      # x-ai reviews, openai is next, anthropic wrote it
+    qa.run(c)
+    assert c.made["fixer_vendor"] == "anthropic"
+
+
+def test_the_stop_and_the_push_say_which_rule_was_used():
+    for qa_fixes, stop, check in ((True, "neither wrote nor judged", "A vendor that neither wrote nor fixed"),
+                                  (False, "other than the reviewer", "QA (`x-ai`) re-checks")):
+        gh = GH([pr()])
+        c = test_qa_loop.ctx(gh, [Model("x-ai", [CHANGES])], qa_fixes=qa_fixes)
+        assert qa.run(c)[0]["status"] == "a person decides (no fixer)"
+        assert stop in "".join(x["body"] for x in gh.comments[7])
+        gh = GH([pr()])
+        qa.run(test_qa_loop.ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES]), Model("openai")], qa_fixes=qa_fixes))
+        assert check in "".join(x["body"] for x in gh.comments[7])

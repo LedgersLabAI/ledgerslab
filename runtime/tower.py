@@ -535,6 +535,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower": ("text/html; charset=utf-8", "index.html"),
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
+        "/restart.js": ("text/javascript; charset=utf-8", "restart.js"),
         "/bugs.js": ("text/javascript; charset=utf-8", "bugs.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
@@ -1005,6 +1006,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/jarvis/state":
                 state = jarvis.state()
                 state["operator"] = self._operator()
+                # What QA is doing now. It names repositories, which may be private: operator only, like /api/jarvis/qa.
+                from .qa_progress import recent, recent_steps
+                heard = {"receiving": bool(hosting and hosting.get("importer"))}
+                hidden = {"status": "sign_in"}
+                state["qa_progress"] = {**heard, **(recent(tower.path) if state["operator"] else hidden)}
+                state["qa_events"] = {**heard, **(recent_steps(tower.path) if state["operator"] else hidden)}
                 # Display name only (for the greeting); never a credential.
                 state["operator_name"] = ((os.environ.get("JARVIS_OPERATOR_NAME") or "")[:40] or None) if state["operator"] else None
                 state["voice"] = voice.status() if voice else {"provider": "browser"}
@@ -1052,6 +1059,14 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa/run":
+                from .qa_progress import RUN_ID, one_run
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("id") or [""])[0]
+                if not RUN_ID.fullmatch(wanted):
+                    return self._json(400, {"error": "bad run id"})
+                return self._json(200, one_run(tower.path, wanted))
             if parsed.path == "/api/jarvis/qa":
                 # QA's results on open pull requests: GitHub reads only, operator
                 # only, because a reviewed repository may be private. As on every
@@ -1358,6 +1373,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(401, {"error": "signature"})
             try:
                 data = json.loads(body)
+                if isinstance(data, dict) and data.get("kind") == "qa_progress":
+                    from .qa_progress import MAX_BODY, store
+                    if len(body) > MAX_BODY:
+                        return self._json(413, {"error": "payload size"})
+                    store(tower.path, data)
+                    return self._json(200, {"ok": True})
                 result = importer.import_export(data, str(data.get("source") or "")[:200])
             except (ValueError, TypeError, KeyError, sqlite3.Error):
                 return self._json(400, {"error": "malformed ledger export"})
