@@ -349,7 +349,7 @@ def cmd_dispatch(args) -> int:
     from .live_pilot import STAGING, advance_pilot, ensure_staging
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .budget import WEEK_SECONDS
-    from .agent_layer import agent_providers, agent_team, tell, week_used
+    from .agent_layer import agent_providers, week_used
     from .projects import dispatch_project
 
     if _env_stop():
@@ -475,11 +475,7 @@ def cmd_dispatch(args) -> int:
         def load_providers(*, workforce):
             if budget.spent(since=store.clock() - WEEK_SECONDS) >= policy.weekly_cap:
                 raise ValueError("weekly budget exhausted")
-            team = agent_team(os.environ, budget, workforce=workforce)
-            loaded[:] = team.providers
-            if team.notice:
-                billing["backup"] = team.notice
-                tell(gh, args.issue, team.notice, login)
+            loaded[:] = agent_providers(os.environ, budget, workforce=workforce)
             billing["provider_weekly_usage_before_usd"] = weekly_usage()
             return loaded
 
@@ -1305,11 +1301,8 @@ def cmd_qa(args) -> int:
         if args.state == ":memory:":
             raise ValueError("paid QA requires a filesystem ledger")
         budget = qa_budget(args.state, policy)
-        env, notice = dict(os.environ), []
-        providers = qa_providers(env, budget, notice=notice)
-        if notice:
-            env = counted_as_backup(env)
-            print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
+        env = dict(os.environ)
+        providers = qa_providers(env, budget)
         from . import qa_repos as _qr
         if _qr.provider_mode(env) == "ajllm":
             # The durable weekly ledger, not this runner's fresh qa.db (QA on #247, R3-F1),
@@ -1353,7 +1346,6 @@ def cmd_qa(args) -> int:
                          chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
                          check_findings=os.environ.get("LEDGERSLAB_QA_CHECK", "").strip().lower() == "on",
                          line_comments=os.environ.get("LEDGERSLAB_QA_LINES", "").strip().lower() == "on",
-                         notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1426,11 +1418,6 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
 
 
-def counted_as_backup(env) -> dict:
-    """The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter."""
-    return {**env, "LEDGERSLAB_QA_PROVIDER": "openrouter"}
-
-
 def private_qa_budget(env, state, policy, gh, login, secret):
     """The budget for AJ's other repositories when Ledger's Lab itself is on
     OpenRouter: a ledger of its own, held to Layer QA's share of the week. What
@@ -1459,14 +1446,19 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     private repositories have one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
     neither share, and the two together never pass the weekly budget. Without a
-    stated share Layer QA spends nothing. The week is the key's when it resets
-    weekly (Monday 00:00 UTC), otherwise the last 7 days."""
+    stated share Layer QA spends nothing. Once the agents are on the Layer too,
+    nothing uses that key, so it isn't read; its share stays set aside until AJ
+    lowers it. The week is the key's when it resets weekly (Monday 00:00 UTC),
+    otherwise the last 7 days."""
     import time as _time
 
     from . import qa
+    from .agent_layer import on_layer
     from .pilot_spend import PilotOpenRouter, masked_key_matches, urllib_transport
     now = _time.time() if now is None else now
     key, label = env.get("LEDGERSLAB_PILOT_OPENROUTER_KEY"), env.get("LEDGERSLAB_PILOT_KEY_LABEL")
+    if on_layer(env):
+        key = None
     agents, data = budget.policy.agents_weekly_usd, None
     if agents is None:
         raise ValueError("QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB: the agents' fixed "
@@ -1560,15 +1552,12 @@ def layer_week_start(reset, now: float) -> float | None:
     return monday.timestamp()
 
 
-def qa_providers(env, budget, transport=None, notice: list | None = None):
+def qa_providers(env, budget, transport=None):
     """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer.
-    ``notice`` gets one line when the Layer was down and its backup is used."""
+    Never both: while the Layer is down this raises, and QA waits for a later pass."""
     from . import qa_layer, qa_repos
     if qa_layer.uses_exact_models(env):
-        team = qa_layer.team_or_backup(env, budget, transport)
-        if team.notice and notice is not None:
-            notice.append(team.notice)
-        return team.providers
+        return qa_layer.layer_team(env, budget, transport).providers
     if qa_repos.provider_mode(env) == "ajllm":
         return qa_repos.layer_providers(env, budget, "non_personal", transport=transport)
     from .pilot_spend import pilot_providers
