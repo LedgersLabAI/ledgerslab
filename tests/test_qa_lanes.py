@@ -222,6 +222,18 @@ def test_a_waiting_pass_is_never_replaced_by_a_newer_one():
     assert "cancel-in-progress: false" in block      # GitHub refuses queue: max with true
 
 
+def test_a_pass_that_waited_uses_the_code_main_has_when_its_turn_comes():
+    """A run queued before a release kept the old code when its turn came an hour later (#453)."""
+    from pathlib import Path
+    text = (Path(__file__).parents[1] / ".github/workflows/ledgerslab.yml").read_text()
+    job = text.split("\n  qa:\n", 1)[1]
+    gate, steps = job.split("    steps:\n", 1)
+    assert "github.ref == 'refs/heads/main'" in gate            # never another branch's code
+    first = steps.split("      - uses: ")[1]
+    assert first.startswith("actions/checkout@")
+    assert "\n          ref: main\n" in first and "\n          persist-credentials: false\n" in first
+
+
 def test_a_model_that_would_think_its_reply_away_is_asked_for_less(monkeypatch):
     """Kimi and GLM default to thinking for about 95% of a reply, DeepSeek for 80%:
     bigger reviews came back cut off or empty. Through the real client's requests."""

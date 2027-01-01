@@ -119,6 +119,15 @@ def test_two_people_and_the_shared_password_over_http(tmp_path):
                 _call(base, "/api/jarvis/command", "POST", json.dumps({"text": name, "context": {"about": ["forged"]}}).encode(),
                       {**who, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})
         assert given == {"ann": ["Likes tea"], "bob": []}
+
+        # The page is told whether any AI company may be shown the answer again later.
+        def opened(models, **answer):
+            with mock.patch("runtime.jarvis_commands.respond", lambda *a, **k: {"reply": "ok", "ui": [], **answer}):
+                return json.loads(_call(base, "/api/jarvis/command", "POST", json.dumps({"text": "hm", "models": models}).encode(),
+                                        {**ann, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})[1])["open"]
+        assert opened("all", assistant=True) is True and opened("open", assistant=True) is True
+        assert opened("private", assistant=True) is False and opened(None, assistant=True) is False
+        assert opened("all") is False and opened("all", assistant=True, understood_as="status") is False
         assert "ann@example.com" not in "\n".join(j.events.db.iterdump())
     finally:
         httpd.shutdown()

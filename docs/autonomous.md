@@ -326,6 +326,11 @@ task's journal on the issue:
   each one uses a step. Every call is still charged to the task budget.
   Autonomous code tasks get 40 steps per agent run; spend stays capped by the
   task budget and the weekly ceiling.
+- **Only one action in a reply counts.** It is the first one in a code fence, or
+  else the first one. Any other action, and whatever a model writes after the one
+  that counts (such as made-up results), is not carried out and not kept in the
+  conversation, where every later call would pay for it again. If another action
+  was left out, the model is told.
 - **Reasons are signed and shown in Quadrahelm.** Each `passed`, `rejected` and
   `failed` record carries the counts of unreadable replies (`unreadable`), of
   actions the runtime refused (`refused`: `safeguard`, `protected`,
