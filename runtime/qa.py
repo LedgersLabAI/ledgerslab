@@ -1916,7 +1916,7 @@ def step(ctx: Context, pr: dict) -> dict:
               "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
     if checked_:
         record["check"] = checked_
-        if checked_["outcome"] == "checked":      # it judged this change too, so it never fixes it
+        if checked_["outcome"] in ("checked", "unreadable"):      # it answered, so it never fixes this change
             record["qa_vendors"] = sorted({*(record.get("qa_vendors") or []), result.vendor, checked_["vendor"]})
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)

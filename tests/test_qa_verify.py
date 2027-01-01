@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from runtime import qa, qa_lines, qa_verify
+from runtime import qa, qa_code, qa_lines, qa_verify
 from runtime.budget import BudgetRefused
 from runtime.providers import ProviderError, ReplyTimeout
 from tests import test_qa_loop
@@ -104,6 +104,89 @@ def test_anything_short_of_proof_leaves_the_finding_standing(reply):
     assert [i["problem"] for i in r["items"]] == [MAJOR["problem"]] and r["check"]["dropped"] == [] and r["fixable"]
 
 
+PY = '''def total(rows):
+    """Rows is never None because callers validate it first."""
+    x = compute(rows)  # safe: rows is never None here, checked
+    note = "rows is never None, the caller checks it"
+    log(f"rows is never None for {rows.owner.name} and it is checked")
+    query = """
+select rows_never_none from checked
+"""
+    return x
+'''
+JS = """/* block
+   rows is never null here, checked
+*/
+const x = compute(rows); // rows is never null, checked
+const quote = /["'`]/g, half = (a + b) / 2; // rows is never null, either
+const note = 'rows is never null, the caller checks';
+const t = `rows is never null ${rows.map((r) => { return `inner text never null`; })} for sure, checked`;
+return x;
+"""
+CSS = "/* never\n   hidden on small screens */\n.a { background: url(//x.y/z); color: red; }\n"
+
+
+@pytest.mark.parametrize("name,text,quote,counts", [
+    ("a.py", PY, "Rows is never None because callers validate it first.", False),
+    ("a.py", PY, '    """Rows is never None because callers validate it first."""', False),
+    ("a.py", PY, "# safe: rows is never None here, checked", False),
+    ("a.py", PY, "safe: rows is never None here, checked", False),
+    ("a.py", PY, "rows is never None, the caller checks it", False),
+    ("a.py", PY, "and it is checked", False),
+    ("a.py", PY, "select rows_never_none from checked", False),
+    ("a.py", PY, "x = compute(rows)", True),
+    ("a.py", PY, "x = compute(rows)  # safe: rows is never None here, checked", True),   # by its code alone
+    ("a.py", PY, "def total(rows):\n    x = compute(rows)", True),                       # leaves the docstring out
+    ("a.py", 'def broken(:\n  """', "def broken(:", False),                              # can't be read for certain
+    ("a.js", JS, "rows is never null here, checked", False),
+    ("a.js", JS, "rows is never null, checked", False),
+    ("a.js", JS, "rows is never null, either", False),
+    ("a.js", JS, "rows is never null, the caller checks", False),
+    ("a.js", JS, "for sure, checked`", False),
+    ("a.js", JS, "inner text never null", False),
+    ("a.js", JS, "const x = compute(rows);", True),
+    ("a.js", JS, "half = (a + b) / 2;", True),
+    ("a.js", JS, "rows.map((r) => { return", True),
+    ("a.js", "let total = 1; /* never closed", "let total = 1; /*", False),
+    ("a.css", CSS, "hidden on small screens", False),
+    ("a.css", CSS, ".a { background: url(//x.y/z);", True),
+    ("a.yml", "run: python3 -m pytest -q", "run: python3 -m pytest -q", False)])
+def test_only_code_is_proof(name, text, quote, counts):
+    code = qa_code.code_only(name, text)
+    assert len(code) == len(text) and code.count("\n") == text.count("\n")
+    assert qa_verify.proven(quote, {name: (text, code)}) is counts
+
+
+def test_a_docstring_offered_as_proof_drops_nothing():
+    class Documented(Repo):
+        def get(self, url):
+            if "/contents/runtime/x.py" in url:
+                import base64
+                return {"encoding": "base64", "content": base64.b64encode(PY.encode()).decode()}
+            return super().get(url)
+    for quote, left in (("Rows is never None because callers validate it first.", 1), ("x = compute(rows)", 0)):
+        gh, c, _ = setup([MAJOR], checks(("false", quote)), gh=Documented([pr()]))
+        qa.run(c)
+        assert len(review(gh)["items"]) == left and len(review(gh)["check"]["dropped"]) == 1 - left
+
+
+def test_a_part_of_a_long_file_keeps_what_is_text():
+    """The part shown starts inside a docstring; its words, and our own markers, prove nothing."""
+    rows = ['"""', *(f"words that are never code, number {i}" for i in range(1, 1500)), '"""', "total = compute(rows)"]
+    found = [{"file": "a.py", "line": 1400}, {"file": "a.py", "line": 1502}]
+    shown, _ = qa_verify.evidence(lambda name: "\n".join(rows), found, {"files": [{"filename": "a.py", "patch": ""}]})
+    assert "[from line 1320]" in shown["a.py"][0]
+    assert not qa_verify.proven("words that are never code, number 1390", shown)
+    assert not qa_verify.proven("[from line 1320]", shown)
+    assert qa_verify.proven("total = compute(rows)", shown)
+
+
+def test_a_finding_in_a_file_that_cannot_be_proved_is_not_asked():
+    flow = {**FILE, "filename": "a.yml"}
+    gh, c, models = setup([{**MAJOR, "file": "a.yml"}], checks(("false", QUOTE)), gh=Repo([pr()], files=[flow]))
+    assert qa.run(c)[0]["status"] == "reviewed: qa:changes" and models["x-ai"].calls == []
+
+
 def test_a_quote_from_code_the_change_removed_is_no_proof():
     gone = {**FILE, "patch": FILE["patch"] + "\n-    return sum(rows, start=0)"}
     gh, c, _ = setup([MAJOR], checks(("false", "    return sum(rows, start=0)")), gh=Repo([pr()], files=[gone]))
@@ -140,7 +223,7 @@ def test_the_rest_of_a_verdict_is_never_softened():
                                    ("passed", [], [{"status": "not met"}])):
         r = qa.Review("changes", "s", [dict(MAJOR)], previous, criteria, vendor="openai")
         found = qa_verify.checkable(r.findings, m, qa.BLOCKING)
-        out = qa_verify.apply(r, found, {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
+        out = qa_verify.apply(r, found, {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": (CODE, CODE)},
                               qa.BLOCKING, ci)
         assert len(out["dropped"]) == 1 and r.verdict == "changes"
     # A team: a part that asked for changes without a finding still blocks, and so does not knowing.
@@ -150,7 +233,7 @@ def test_the_rest_of_a_verdict_is_never_softened():
                             vendor="openai", team=team)
         if unexplained is not None:
             r.unexplained = unexplained
-        qa_verify.apply(r, r.findings[:], {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": CODE},
+        qa_verify.apply(r, r.findings[:], {1: {"status": "false", "quote": QUOTE}}, {"runtime/x.py": (CODE, CODE)},
                         qa.BLOCKING, "passed")
         assert r.verdict == verdict
 
@@ -227,7 +310,28 @@ def test_an_answer_from_another_companys_model_does_not_count():
     models["x-ai"].chat = Model("anthropic", [checks(("false", QUOTE))]).chat      # the author's own
     assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
     r = review(gh)
-    assert r["check"]["outcome"] == "unreadable" and r["items"] and "qa_vendors" not in r
+    assert r["check"]["outcome"] == "unreadable" and r["items"] and r["qa_vendors"] == ["anthropic", "openai"]
+
+
+def test_a_checker_that_answered_unreadably_never_fixes():
+    gh, c, models = setup([MAJOR], "no idea", chain=2)
+    assert qa.run(c)[0]["status"] == "fix pushed" and c.made["fixer_vendor"] == "deepseek"
+    assert review(gh)["check"]["outcome"] == "unreadable" and review(gh)["qa_vendors"] == ["openai", "x-ai"]
+
+
+def test_an_unmeasured_answer_counts_at_its_worst_case():
+    gh, c, models = setup([MAJOR], checks(("real", "")))
+    real = models["x-ai"].chat
+
+    def chat(*a):
+        reply = real(*a)
+        reply.measured = False
+        return reply
+    models["x-ai"].chat = chat
+    qa.run(c)
+    r = review(gh)
+    assert r["check"]["outcome"] == "checked" and r["check"]["cost_usd"] is None and r["cost_usd"] is None
+    assert r["counted_usd"] == pytest.approx(0.2 + qa.UNKNOWN_USD)
 
 
 def test_a_team_reviews_findings_are_checked_too():
@@ -304,7 +408,12 @@ def test_the_check_is_skipped_and_the_review_kept(why):
 
 def test_a_file_the_change_does_not_touch_is_never_fetched_or_checked():
     gh, c, models = setup([{**MAJOR, "file": "../../secrets"}, {**MAJOR, "file": ""}], checks(("false", QUOTE)))
+    read, get = [], gh.get
+    gh.get = lambda url: (read.append(url), get(url))[1]
     assert qa.run(c)[0]["status"] == "reviewed: qa:changes" and models["x-ai"].calls == []
+    assert read and not [u for u in read if "secrets" in u]
+    other = {**MAJOR, "file": "runtime/other.py"}
+    assert qa_verify.checkable([other, MAJOR], {"files": [FILE]}, qa.BLOCKING) == [MAJOR]
 
 
 def test_a_long_file_is_shown_around_its_findings():
@@ -337,6 +446,14 @@ def test_blocking_findings_go_on_their_lines_as_a_plain_comment():
     assert [(x["path"], x["line"], x["side"]) for x in posted["comments"]] == [("runtime/x.py", 3, "RIGHT")]
     assert "R1-F1" in posted["comments"][0]["body"] and "@" not in posted["comments"][0]["body"]
     assert len(review(gh)["items"]) == 3              # the table and the record keep them all
+
+
+def test_a_line_comment_cannot_mention_or_link():
+    rude = {**MAJOR, "id": "R1-F1", "problem": "ping @octocat <img src=x> [here](https://evil.example)",
+            "fix": "ask @octocat", "disputed": "@octocat"}
+    posted, = qa_lines.comments([rude], [FILE], qa.safe, qa.BLOCKING)
+    assert "@octocat" not in posted["body"] and "<img" not in posted["body"]
+    assert "](https://evil.example)" not in posted["body"]
 
 
 def test_a_refused_line_comment_loses_nothing():
