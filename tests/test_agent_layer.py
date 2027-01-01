@@ -1,5 +1,8 @@
 """Ledger's Lab's agents on the AJ LLM Layer: a stand-in Layer, nothing on the network."""
+import http.client
+import io
 import json
+from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 
 import pytest
@@ -210,3 +213,40 @@ def test_no_workflow_hands_an_agent_a_model_companys_own_key():
         assert "secrets.OPENAI_API_KEY" not in text and "secrets.ANTHROPIC_API_KEY" not in text, path.name
         if "secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY" in text:
             assert "secrets.AJ_LLM_LAYER_KEY" in text and "vars.LEDGERSLAB_AGENTS_PROVIDER" in text, path.name
+
+
+@pytest.mark.parametrize("command", ["fanout", "lane"])
+@pytest.mark.parametrize("answer, reason", [((503, b"private"), "HTTP 503"),
+                                            (http.client.IncompleteRead(b"private"), "IncompleteRead"),
+                                            (KeyError("a bug"), None)])
+def test_big_teams_say_why_when_the_layer_is_down(tmp_path, command, answer, reason):
+    """As the elastic workflow runs them: with stdout hidden, the reason must still be in the log."""
+    asked = []
+
+    def layer(method, *_):
+        asked.append(method)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    job = {"job": "j", "sids": "s1", "usd": 5.0}
+    signed = SimpleNamespace(plan=SimpleNamespace(nodes=[], budget_usd=5.0), jobs=[job], attempt=1, number=1, digest="d")
+    args = SimpleNamespace(elastic_cmd=command, issue=1, out=str(tmp_path / "out"), plan="plan.json", job="j",
+                           sids="s1", state=":memory:")
+    log = io.StringIO()
+    with pytest.MonkeyPatch.context() as m, redirect_stdout(io.StringIO()), redirect_stderr(log):
+        for name, value in {**ENV, "LEDGERSLAB_PAID_CALLS": "enabled"}.items():
+            m.setenv(name, value)
+        m.setattr("runtime.providers.no_redirect_transport", layer)
+        m.setattr(elastic_cli, "setup", lambda env: SimpleNamespace(
+            policy=BudgetPolicy(weekly_usd=300.0, agents_weekly_usd=50.0)))
+        for name, value in {"_dispatch": ("run", 1), "_issue": {"number": 1}, "_signed_plan": signed,
+                            "_live": None, "_reserve": 1.0}.items():
+            m.setattr(elastic_cli, name, lambda *a, value=value: value)
+        if reason is None:              # a bug is not an outage: it must not pass for one
+            with pytest.raises(KeyError):
+                elastic_cli.cli(args)
+            return
+        assert elastic_cli.cli(args) == 2
+    assert list(json.loads(log.getvalue())) == ["error"]
+    assert f"not answering ({reason})" in log.getvalue() and "private" not in log.getvalue()
+    assert set(asked) == {"GET"} and not (tmp_path / "out").exists()

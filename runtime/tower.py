@@ -1186,6 +1186,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
         def _qa_deploy(self, act):
             """Operator only: what it reads names repositories, and what it sends spends money."""
+            from .github_app import AppAuthError
             from .jarvis_missions import TenantError
             from .qa_deploy import DeployError
             if not self._operator():
@@ -1200,6 +1201,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(403, {"error": "GitHub is no longer connected for that repository"})
             except (ValueError, TypeError):
                 return self._json(400, {"error": "installation and repository required"})
+            except AppAuthError as exc:          # its own words: GitHub's status or the refused permission, never a token
+                if exc.status in (401, 403):
+                    return self._json(502, {"error": f"GitHub refused this (HTTP {exc.status}). Check what the Quadrahelm app is "
+                                                     "allowed to do there, then try again."})
+                return self._json(502, {"error": f"GitHub couldn't be read: {str(exc)[:160]}. Try again in a moment."})
             except Exception as exc:  # noqa: BLE001
                 return self._json(502, {"error": "GitHub read failed: " + type(exc).__name__})
 

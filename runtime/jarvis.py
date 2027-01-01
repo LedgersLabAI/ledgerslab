@@ -1472,6 +1472,11 @@ class Jarvis:
                 self.events.put(DISMISSED_KEY, dismissed)
             self._log_action(action, "done")
             return {"ok": True, "message": "Dismissed. That suggestion won't be shown again."}
+        if kind in ("qa_deploy", "qa_state"):
+            from . import jarvis_qa
+            result = jarvis_qa.carry_out(self, action)
+            self._log_action(action, "done" if result["ok"] else "failed")
+            return result
         if self.writer is None:
             raise PermissionError("GitHub writes are not configured on this host")
         number = action.get("number")

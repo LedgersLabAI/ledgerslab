@@ -3086,6 +3086,7 @@
       else if (d.id.startsWith("agent:")) go(agentHref(peerOf(d.id)));
     } else if (d.do === "filter") { project = d.project; $("project").value = project; sessionStorage.setItem("jarvis.project", project); mount(); }
     else if (d.do === "section") go(link(SECTION_ROUTES[d.section] || d.section));
+    else if (d.do === "qa") go(link("agents/qa", {step: d.step || "", repo: d.repo}));       // one step of it, with the repository chosen
     else if (d.do === "mission") { go(link("missions")); setTimeout(() => PAGES.missions.open && PAGES.missions.open(d.installation, d.id), 300); }
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
