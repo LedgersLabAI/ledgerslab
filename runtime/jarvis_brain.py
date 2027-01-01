@@ -42,7 +42,9 @@ from datetime import datetime, timezone
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
-MAX_TOKENS = 600          # a budget policy may cap max_output_tokens: a higher figure here could be refused outright
+# Room for one reply. A model that thinks first spends this on thinking too: with 600, two of them were cut off
+# before they had said anything (1 January 2027). Short replies cost no more, because only what is written is paid for.
+MAX_TOKENS = 2000
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
@@ -343,7 +345,7 @@ class Brain:
             token = CALL_ATTRIBUTION.set((getattr(assistant, "AGENT", "jarvis-assistant"), None))
             try:
                 done = assistant.provider.complete(system, "\n\n".join(transcript)[:MAX_PROMPT],
-                                                   max_tokens=MAX_TOKENS)
+                                                   max_tokens=room(assistant.provider))
             finally:
                 CALL_ATTRIBUTION.reset(token)
             assistant._count(done)
@@ -351,7 +353,7 @@ class Brain:
             move = _parse(done.text)
             if move is None:
                 reply = (done.text or "").strip()
-                cut_off = getattr(done, "truncated", False) and re.match(r"(```\w*\s*)?\{", reply)
+                cut_off = getattr(done, "truncated", False) and half_json(reply)
                 if cut_off or unusable(reply) or blank(reply[:1200]):
                     nothing(step)
                     continue
@@ -359,7 +361,7 @@ class Brain:
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
                 ui = changes(move.get("do")) + opened(move.get("open"), state)
-                if ui and (empty_value(move["answer"]) or blank(reply[:1200])):
+                if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
                     prose = (done.text or "").strip()
@@ -393,6 +395,21 @@ class Brain:
             observation = self.tool(jarvis, state, name, move.get("args"))
             transcript.append(f"YOU: {json.dumps(move)[:400]}\nRESULT: {observation[:MAX_OBSERVATION]}")
         return {"reply": "I couldn't get to an answer in the steps I'm allowed. Could you narrow it down?"}
+
+
+def room(provider) -> int:
+    """How long one reply may be: MAX_TOKENS, or the administrator's own limit when that is lower.
+    Asking for more than that limit would have every call refused."""
+    limit = getattr(getattr(getattr(provider, "budget", None), "policy", None), "max_output_tokens", None)
+    return MAX_TOKENS if limit is None else min(MAX_TOKENS, limit)
+
+
+_HALF_JSON = re.compile(r'\{\s*"(?:tool|args|command|answer|open|do|ability)"|^\W*(?:json\w*)?\W*\{\s*"?\w*$', re.I)
+
+
+def half_json(text: str) -> bool:
+    """Whether a reply that was cut off is one of our objects, not prose that has a brace in it."""
+    return bool(_HALF_JSON.search(text))
 
 
 def turns(recent) -> list[str]:

@@ -1472,3 +1472,37 @@ def test_when_github_was_never_read_no_answer_says_nothing_is_waiting(tmp_path):
     j.poll()
     for asked in ("brief me", "status", "what needs me?", "which agents are working?"):
         assert respond(j, asked)["reply"].startswith("I can't read GitHub just now"), asked
+
+
+def test_a_change_follows_a_moved_repository_one_step_on_github_only():
+    """The repository moved on 24 Dec 2026: GitHub answers a change at the old address with a 307 and the new one."""
+    import json as _json
+
+    import pytest
+
+    from runtime.jarvis import IssueWriter
+    new = "https://api.github.com/repositories/42"
+
+    def writer(where, after=(200, b'{"id": 1}')):
+        calls = []
+
+        def transport(method, url, headers, body, timeout):
+            calls.append((method, url, body))
+            return (307, _json.dumps({"url": where}).encode()) if len(calls) == 1 else after
+        return IssueWriter("secret-token", REPO, transport), calls
+    w, calls = writer(new + "/issues/7/labels")
+    w.add_label(7, "ready")
+    assert [c[:2] for c in calls][1] == ("POST", new + "/issues/7/labels") and calls[0][2] == calls[1][2]
+    w, calls = writer(new + "/issues/7/labels/needs-human")
+    w.remove_label(7, "needs-human")
+    assert calls[1][0] == "DELETE"
+    # Anywhere else, another item, or a second move: refused, and never read as done.
+    for where in ("https://example.com/repositories/42/issues/7/labels", new + "/issues/8/labels", "", new + "/issues/7/labels?x=1"):
+        w, calls = writer(where)
+        with pytest.raises(RuntimeError, match="HTTP 307"):
+            w.add_label(7, "ready")
+        assert len(calls) == 1, where
+    w, calls = writer(new + "/issues/7/labels", after=(307, b"{}"))
+    with pytest.raises(RuntimeError, match="HTTP 307"):
+        w.add_label(7, "ready")
+    assert len(calls) == 2

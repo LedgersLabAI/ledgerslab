@@ -697,3 +697,44 @@ def test_a_page_change_with_no_words_is_done_not_failed(tmp_path):
     j, model, _ = brainy(tmp_path, {"answer": "", "open": page})
     r = respond(j, "hello there")
     assert r["reply"] == "Done." and r["ui"] == [{"do": "section", "section": page}] and len(model.prompts) == 1
+
+
+def test_a_cut_off_reply_is_json_only_when_it_is_one_of_ours(tmp_path):
+    """Grok on #417, N1, N2 and N4."""
+    def ask(*replies, cut=(0,)):
+        j, _, _ = brainy(tmp_path)
+        j.assistant.provider = model = Graded(*replies, {"answer": "Good."}, cut=cut)
+        return respond(j, "hello there")["reply"], len(model.prompts)
+    half = '{"answer": "The screen is'
+    for bad in (half, "~~~json\n" + half, "Here it is: " + half, "json\n" + half, "[" + half, "{", '```json\n{"ans'):
+        assert ask(bad) == ("Good.", 2), bad
+    for prose in ("{see note 3} The build is green and all", "Use {name} in the template and", "The build is green and"):
+        assert ask(prose) == (prose, 1), prose
+    assert ask(half, cut=()) == (half, 1)                  # not marked as cut off: shown, as before
+
+
+def test_an_unusable_reply_on_the_last_step_is_a_failure(tmp_path):
+    look = {"tool": "overview", "args": {}}
+    j, model, _ = brainy(tmp_path, look, look, look, look, "", {"answer": "not reached"})
+    assert respond(j, "hello there")["assistant_failed"] is True and len(model.prompts) == 5
+
+
+def test_done_is_said_only_for_a_change_and_never_over_words(tmp_path):
+    from runtime.jarvis_brain import PAGES
+    r = respond(brainy(tmp_path, {"answer": "Opening it.", "open": sorted(PAGES)[0]})[0], "hello there")
+    assert r["reply"] == "Opening it." and r["ui"]
+    # The page may not be able to play a briefing, so that alone is not "Done.".
+    j, model, _ = brainy(tmp_path, {"answer": "", "do": [{"act": "brief"}]}, {"answer": "Here it is."})
+    assert respond(j, "hello there")["reply"] == "Here it is." and len(model.prompts) == 2
+
+
+@pytest.mark.parametrize("limit, asked", [(None, 2000), (5000, 2000), (700, 700)])
+def test_a_reply_has_room_but_never_more_than_the_administrators_limit(tmp_path, limit, asked):
+    """1 Jan 2027: two models were cut off at 600 tokens before they had said anything."""
+    from runtime.budget import BudgetPolicy
+    from tests.test_ajllm_provider import LAYER_OK, FakeTransport, budget, layer
+    sent = FakeTransport(body=dict(LAYER_OK, text='{"answer": "All quiet."}'))
+    j, _, _ = brainy(tmp_path)
+    j.assistant = Assistant(layer(sent, budget=budget(BudgetPolicy(total_usd=10.0, max_output_tokens=limit))))
+    assert respond(j, "what's up?")["reply"] == "All quiet."
+    assert sent.calls[0][3]["max_tokens"] == asked

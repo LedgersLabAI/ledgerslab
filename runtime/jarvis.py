@@ -223,7 +223,16 @@ class IssueWriter:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body).encode()
         status, raw = self.transport(method, API + self.base + rel, headers, data, 30.0)
-        if status >= 400 and not (method == "DELETE" and status == 404):
+        if status in (307, 308):
+            # A moved repository answers a change with its new address, which urllib doesn't follow:
+            # one step, to the same item on GitHub's own API only.
+            try:
+                moved = str(json.loads(raw).get("url", ""))
+            except (ValueError, AttributeError, TypeError):
+                moved = ""
+            if re.fullmatch(re.escape(API) + r"/repositories/[0-9]+" + re.escape(rel), moved):
+                status, raw = self.transport(method, moved, headers, data, 30.0)
+        if status >= 300 and not (method == "DELETE" and status == 404):
             raise RuntimeError(f"GitHub {method} returned HTTP {status}")
         return json.loads(raw) if raw else {}
 

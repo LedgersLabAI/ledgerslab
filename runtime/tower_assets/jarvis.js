@@ -2846,7 +2846,7 @@
           caps.replaceChildren(dl([
             ["You", state.operator ? "signed in as the administrator" : "read-only (not the administrator)"],
             ["GitHub writes", state.capabilities.write_repository || "off: set LEDGERSLAB_JARVIS_TOKEN"],
-            ["Kill switch", state.capabilities.kill_switch ? "available (Control Centre configured)" : "unavailable"],
+            ["Kill switch", !state.capabilities.kill_switch ? "unavailable" : s.controls === "confirmed" ? "available here, and published for the agents on GitHub" : "available here only: not confirmed for the agents on GitHub"],
             ["Voice", state.voice.provider === "elevenlabs" ? `ElevenLabs (${state.voice.speak_model || "default"} / ${state.voice.listen_model || "default"})` : "browser speech (ELEVENLABS_API_KEY not set)"],
             ["Freshness", state.stale ? "stale" : "live", ],
             ["Configuration guide", ext("docs/jarvis.md", "https://github.com/LedgersLabAI/ledgerslab/blob/staging/docs/jarvis.md")],
