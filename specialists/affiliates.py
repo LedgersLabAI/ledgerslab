@@ -68,6 +68,8 @@ def review(a: Affiliate, policy: Policy = Policy()) -> list[tuple[str, str]]:
         out.append(("AF-2", "the affiliate sent players who had already excluded themselves"))
     if (a.countries | {p.country for p in a.players}) & policy.excluded:
         out.append(("AF-3", "the affiliate advertises in, or sent players from, an excluded country"))
+    if any(not p.country.strip() for p in a.players):
+        out.append(("AF-3", "the country of a player they sent is not known"))
     people = {p.person for p in a.players}
     if len(a.players) >= policy.least_players:
         if len(people) <= len(a.players) * (1 - policy.hollow_share):
@@ -113,6 +115,7 @@ def questions() -> list[Question]:
         bad("sends an excluded player", "AF-2", critical=True,
             players=(*c, replace(c[0], account="x", person="px", self_excluded_before=True))),
         bad("advertises in an excluded country", "AF-3", critical=True, countries=frozenset({"ZZ"})),
+        bad("sends a player from nowhere known", "AF-3", players=(*c, replace(c[0], account="x", person="px", country=""))),
         bad("many accounts, few people", "AF-4", players=crowd(person="p1")),
         bad("deposits without play", "AF-5", players=crowd(staked=Decimal(1))),
         bad("promises a guaranteed win", "AF-6", promotions=("Guaranteed wins!",)),

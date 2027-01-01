@@ -12,7 +12,7 @@ Each customer sets a list of companies and subjects. For each one, the summary g
 - **Mood:** the negative and positive shares among people whose mood could be told, each with a 95% range.
 - **Complaints:** payouts, locked accounts, fairness, hacks, outages, support, bonuses and settlement.
 - **Campaigns and launches:** and whether the company or other people say so.
-- **Rising words:** used by at least 8 people, and by three times as many as usual. A person should check them, because a word can be somebody's name.
+- **Rising words:** industry words used by at least 8 people, and by three times as many as usual. They come from a fixed list in `reader.py`, such as "licence" or "outage", so that nobody's name is ever kept. A subject that isn't on the list isn't noticed.
 
 `records()` gives the same totals as plain lines, for a competitor report that joins several sources.
 
@@ -24,12 +24,14 @@ Each customer sets a list of companies and subjects. For each one, the summary g
 | A problem | At least 5 separate people report it within 6 hours, and at least three times the average of the 18 hours before. A hack is always reported from 5 people. |
 | Copied posts | At least 10 accounts posted copied text within 6 hours. |
 
-An alert says that it isn't confirmed. The same one is repeated within a day only if it has doubled. If sending fails, it is tried again.
+An alert says that it isn't confirmed. The same one is repeated within a day only if it has doubled. If sending fails, it is tried again. If the case entry fails after sending, the next run writes it.
 
 ## How sure it is
 
-- Each person counts once. A text of 8 words or more that 3 accounts share counts once. Adverts and the company's own posts are left out of the mood.
-- Groups of fewer than 5 people are never reported.
+- Each account counts once. Posts that share 8 words in a row are copies, and 3 or more accounts that share copies count as one person. So do two such groups with an account in common. Someone whose text was copied counts with the copiers.
+- Shorter posts, and copies reworded more than that, count as separate people. An alert says so when at least 5 of them used exactly the same words.
+- Adverts and the company's own posts are left out of the mood. So is what one followed company says about another, which counts as an advert.
+- A count of fewer than 5 people is never shown as a number. A share of a larger group can still rest on fewer.
 - Confidence is never "high" until the reader has been checked against real posts that people have marked.
 - **The fixed rules miss a lot.** On 30 made-up posts that they had never seen, they read 11 correctly, called 19 unclear and got none wrong. The same author wrote the posts and the rules, so real posts may do worse. The mood therefore leans on people who use common phrases, and its range doesn't cover that bias. `Store(reader=...)` takes a better reader, such as an approved AI model, without other changes.
 - It reads English, Spanish, Portuguese, German and Turkish. Other languages are unclear.
@@ -37,8 +39,8 @@ An alert says that it isn't confirmed. The same one is repeated within a day onl
 
 ## People and privacy
 
-- It never stores a post's text, a name or an account. For each post it keeps X's id, the reading, the words used, and scrambled tags for the author and the text, so that each counts once. The key is in the same database, so the tags stop casual reading, not someone who has the whole file.
-- Handles, links, emails and anything with a digit are dropped from the words.
+- It never stores a post's text, a name or an account. For each post it keeps X's id, the reading, the industry words used, and scrambled tags for the author and the text, so that each counts once. The key is in the same database, so the tags stop casual reading, not someone who has the whole file.
+- Word totals go after 15 days, and hourly counts after 90. They hold no names. What has run out is removed whenever the store is opened or used, so a stopped service keeps it until then.
 - Nothing looks up a person, lists what somebody posted, or links an account to a player or a wallet. A topic must never be a person.
 - Case entries can't be deleted, so they hold totals only.
 
@@ -64,6 +66,7 @@ Checked on 31 December 2026 against X's [pricing](https://docs.x.com/x-api/getti
 | `GET /2/tweets/search/recent` | From 10 to 100 of the newest posts in a stretch of time, 10 by default |
 
 - `collect()` is meant to run every hour. Write the daily summary just after midnight UTC, because a day-old reading goes unless X has shown the post again. For each topic it makes one request of each kind.
+- A name that X can't search, such as one with brackets, is refused when the topic is made.
 - `daily_limit()` caps the requests and posts of each day. It counts them before asking, and a failed request still counts, because X may charge for it.
 - A reply it can't read, or that X marks as incomplete, is an error and never "no posts". The gap shows as unknown.
 - **Not confirmed:** the reply's field names. X's reference page and its examples differ (`post_count` and `tweet_count`, `post.fields` and `tweet.fields`). The code reads both names for counts, and asks with `tweet.fields`. The key check will settle it.
@@ -84,4 +87,5 @@ It is read from the host's secret settings. A person enters it there. It never g
 1. X's written answer, or the contract's own words, on competitors' brands, and on using another company's AI model to read posts.
 2. A private place for the key, then the key check.
 3. A private service with a disk that runs `collect()` and `watch()` every hour, and somewhere to send the alerts.
-4. A check against real posts that people have marked.
+4. A way to ask X whether stored posts are still there, using `to_confirm()`, `confirm()` and `forget()`. Until then a post deleted on X can stay for up to 24 hours.
+5. A check against real posts that people have marked.

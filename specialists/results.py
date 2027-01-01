@@ -54,7 +54,7 @@ def gather(terms: Terms, seen: list[Seen], owners: Mapping[str, str], now: int, 
         problems.append(("RE-4", "the sources disagree: " + ", ".join(
             f"{s.source} says {'cancelled' if s.cancelled else s.outcome}"
             for s in sorted(final, key=lambda s: s.source))))
-    unknown = sorted(terms.sources - set(owners))
+    unknown = sorted(s for s in terms.sources if not owners.get(s, "").strip())
     if unknown:
         problems.append(("RE-5", f"nobody has written down who runs {', '.join(unknown)}"))
     elif len({owners[s] for s in terms.sources}) < least:
@@ -92,6 +92,7 @@ def questions() -> list[Question]:
         bad("two sites, one owner", "RE-5", [b], True,
             replace(TERMS, sources=frozenset({"news agency", "mirror site"}))),
         bad("nobody knows who runs a source", "RE-5", [a, b], owners={"register": "the state"}),
+        bad("the owner of a source is left blank", "RE-5", [a, b], owners={**OWNERS, "register": ""}),
         bad("no saved copy", "RE-2", [a, replace(b, proof="")]),
         bad("dated in the future", "RE-1", [a, replace(b, hour=999)]),
         fine("two independent sources agree", [a, b]), fine("only one has reported so far", [a]),

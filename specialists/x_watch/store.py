@@ -1,7 +1,7 @@
 """One customer's list of topics, and what was read about them. It never keeps a post's text.
 
 For each post it holds X's id, the reading and the words used, for as long as X shows
-the post, and never longer than KEEP. An author is a scrambled tag that only serves to
+the post, and never longer than KEEP. The words come from a fixed list. An author is a scrambled tag that only serves to
 count each person once. Nothing here can look a person up or list what they posted.
 """
 from __future__ import annotations
@@ -14,24 +14,31 @@ import secrets
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
-from .reader import Reading, plain, read
+from .reader import SUBJECTS, Reading, plain, read
 
 HOUR, DAY = 3600, 86400
 KEEP = 7 * DAY      # nothing about a single post is kept longer than this
 CONFIRM = DAY       # nor longer than this without X showing that the post is still there
+KEEP_WORDS = 15     # days of word totals: a week to compare with, and a week to run a day again
+KEEP_TOTALS = 90 * DAY
+SAME = 8            # posts that share this many words in a row are copies
+AGAIN = DAY         # the same alert is repeated within this time only if it has doubled
+CLAIM = 600         # a run that takes longer than this over one alert is taken to have died
 
 SCHEMA = """
 PRAGMA secure_delete = ON;
 CREATE TABLE IF NOT EXISTS owner (one INTEGER PRIMARY KEY CHECK (one = 1), operator TEXT NOT NULL, key TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS posts (
   id TEXT NOT NULL, topic TEXT NOT NULL, at REAL NOT NULL, confirmed REAL NOT NULL, author TEXT NOT NULL,
-  copy TEXT NOT NULL, official INTEGER NOT NULL, reading TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (id, topic));
+  copy TEXT NOT NULL, same TEXT NOT NULL, official INTEGER NOT NULL, reading TEXT NOT NULL, words TEXT NOT NULL, PRIMARY KEY (id, topic));
 CREATE TABLE IF NOT EXISTS counts (topic TEXT, hour INTEGER, posts INTEGER NOT NULL, PRIMARY KEY (topic, hour));
 CREATE TABLE IF NOT EXISTS word_days (day INTEGER, word TEXT, voices INTEGER NOT NULL, PRIMARY KEY (day, word));
 CREATE TABLE IF NOT EXISTS spent (day INTEGER PRIMARY KEY, requests INTEGER NOT NULL, posts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS alerted (topic TEXT, kind TEXT, at REAL NOT NULL, size INTEGER NOT NULL, PRIMARY KEY (topic, kind));
+CREATE TABLE IF NOT EXISTS sending (topic TEXT, kind TEXT, at REAL NOT NULL, size INTEGER NOT NULL, text TEXT NOT NULL,
+  sent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (topic, kind));
 """
 
 
@@ -49,6 +56,9 @@ class Topic:
         if not self.id.strip() or not self.names or not all(
                 plain(w) for w in (*self.names, *self.needs, *self.without)):
             raise ValueError("a topic needs an id and at least one name, and no blank words")
+        # A quote or an operator in a name could turn it into a different search.
+        if not all(re.fullmatch(r"[@#]\w{1,50}|\w[\w .&'-]*", w) for w in (*self.names, *self.needs, *self.without)):
+            raise ValueError("a name can hold letters, digits, spaces and . & ' - only, or be one @handle or #hashtag")
 
     def matches(self, text: str) -> bool:
         def has(words):
@@ -64,7 +74,6 @@ class Post:
     lang: str
     at: float
     author: str
-    official: str = ""      # the topic id, when the company's own account wrote it
     promoted: bool = False  # X marks it as an advert
 
 
@@ -72,16 +81,17 @@ class Post:
 class Seen:
     at: float
     author: str
-    copy: str
+    copy: tuple[str, ...]   # a tag for each run of SAME words
+    same: str               # a tag for the whole text
     official: bool
     reading: Reading
     words: frozenset[str]
 
 
 def _words(text: str) -> list[str]:
-    """Words and hashtags. Handles, links, emails and anything with a digit, such as a wallet, are left out."""
-    text = re.sub(r"\S*(?:@|://|\d)\S*", " ", text)
-    return sorted({w for w in re.findall(r"#?[^\W\d_]{4,24}", text)})
+    """The industry words in it. Handles, links, emails and anything with a digit are left out first."""
+    text = re.sub(r"\S*(?:@|/|\d|\w\.\w)\S*", " ", text)
+    return sorted(SUBJECTS.intersection(re.findall(r"[^\W\d_]+", text)))
 
 
 class Store:
@@ -97,7 +107,8 @@ class Store:
         if owner != operator:
             self._db.close()
             raise PermissionError("this store belongs to another operator")
-        self._key = bytes.fromhex(key)
+        self.operator, self._key = operator, bytes.fromhex(key)
+        self.purge()
 
     def now(self) -> float:
         return float(self._clock())
@@ -108,6 +119,10 @@ class Store:
     def purge(self) -> None:
         now = self.now()
         self._db.execute("DELETE FROM posts WHERE at <= ? OR confirmed <= ?", (now - KEEP, now - CONFIRM))
+        self._db.execute("DELETE FROM word_days WHERE day < ?", (now // DAY - KEEP_WORDS,))
+        self._db.execute("DELETE FROM counts WHERE hour < ?", (now - KEEP_TOTALS,))
+        self._db.execute("DELETE FROM spent WHERE day < ?", ((now - KEEP_TOTALS) // DAY,))
+        self._db.execute("DELETE FROM alerted WHERE at < ?", (now - KEEP,))
 
     def add(self, posts: Iterable[Post]) -> int:
         """Read each post now and keep only the reading. Returns how many were about a topic."""
@@ -121,15 +136,20 @@ class Store:
             text = plain(post.text)
             reading = self._read(post.text, post.lang)
             if post.promoted:
-                reading = Reading(**{**asdict(reading), "paid": True})
+                reading = replace(reading, paid=True)
             body = re.sub(r"https?://\S+|@\w+|[^\w\s]|\d", " ", text).split()
-            # "My withdrawal is stuck" is what many real people write. Only a longer text counts as a copy.
-            copy = self._tag("copy:" + " ".join(body)) if len(body) >= 8 else ""
-            found = [t.id for t in self.topics.values() if t.matches(text) or post.official == t.id]
+            # "My withdrawal is stuck" is what many real people write. Only a longer run of words counts as a copy.
+            runs = {" ".join(body[i:i + SAME]) for i in range(len(body) - SAME + 1)}
+            copy, same = json.dumps(sorted(self._tag("copy:" + r)[:16] for r in runs)), self._tag("same:" + " ".join(body))
+            # Every topic is looked at, whichever one the post was found for.
+            own = {t.id for t in self.topics.values() if post.author in t.accounts}
+            if own:     # what one company says about another is promotion, not public opinion
+                reading = replace(reading, paid=True)
+            found = [t.id for t in self.topics.values() if t.matches(text) or t.id in own]
             for topic in found:
-                self._db.execute("INSERT INTO posts VALUES (?,?,?,?,?,?,?,?,?)", (
-                    post.id, topic, post.at, now, self._tag("author:" + post.author), copy,
-                    post.official == topic, json.dumps(asdict(reading)), json.dumps(_words(text))))
+                self._db.execute("INSERT INTO posts VALUES (?,?,?,?,?,?,?,?,?,?)", (
+                    post.id, topic, min(post.at, now), now, self._tag("author:" + post.author), copy, same,
+                    topic in own, json.dumps(asdict(reading)), json.dumps(_words(text))))
             kept += bool(found)
         return kept
 
@@ -151,14 +171,15 @@ class Store:
         """Readings from ``start`` up to ``end``, newest first. With no topic, each post comes once."""
         self.purge()
         rows = self._db.execute(
-            "SELECT at, author, copy, official, reading, words FROM posts WHERE at >= ? AND at < ? "
+            "SELECT at, author, copy, same, official, reading, words FROM posts WHERE at >= ? AND at < ? "
             + ("AND topic = ? " if topic else "GROUP BY id ") + "ORDER BY at DESC, id",
             (start, end, topic) if topic else (start, end)).fetchall()
         out = []
-        for at, author, copy, official, reading, words in rows:
+        for at, author, copy, same, official, reading, words in rows:
             r = json.loads(reading)
             r["problems"], r["activity"] = tuple(r["problems"]), tuple(r["activity"])
-            out.append(Seen(at, author, copy, bool(official), Reading(**r), frozenset(json.loads(words))))
+            out.append(Seen(at, author, tuple(json.loads(copy)), same, bool(official), Reading(**r),
+                            frozenset(json.loads(words))))
         return out
 
     def set_counts(self, topic: str, hours: dict[int, int]) -> None:
@@ -173,11 +194,11 @@ class Store:
                                      (topic, start, end)))
 
     def close_words(self, day: int, words: dict[str, int]) -> None:
-        self._db.execute("DELETE FROM word_days WHERE day = ?", (day,))
         # The blank word marks a day that was looked at, even if nothing was common enough to keep.
-        self._db.executemany("INSERT INTO word_days VALUES (?,?,?)", ((day, w, n) for w, n in {"": 0, **words}.items()))
+        self._db.executemany("INSERT OR IGNORE INTO word_days VALUES (?,?,?)", ((day, w, n) for w, n in {"": 0, **words}.items()))
 
     def word_days(self, before: int, days: int = 7) -> list[dict[str, int]]:
+        """The totals of each day that was closed, for the days just before ``before``."""
         found: dict[int, dict[str, int]] = {}
         for day, word, n in self._db.execute("SELECT day, word, voices FROM word_days WHERE day < ? AND day >= ?",
                                              (before, before - days)):
@@ -191,8 +212,40 @@ class Store:
             "UPDATE spent SET requests = requests + ?, posts = posts + ? WHERE day = ? AND requests + ? <= ? AND posts + ? <= ?",
             (requests, posts, day, requests, most_requests, posts, most_posts)).rowcount == 1
 
-    def last_alert(self, topic: str, kind: str) -> tuple[float, int] | None:
-        return self._db.execute("SELECT at, size FROM alerted WHERE topic = ? AND kind = ?", (topic, kind)).fetchone()
+    def due(self, topic: str, kind: str, size: int) -> bool:
+        last = self._db.execute("SELECT at, size FROM alerted WHERE topic = ? AND kind = ?", (topic, kind)).fetchone()
+        return last is None or self.now() - last[0] >= AGAIN or size >= 2 * last[1]
 
-    def set_alerted(self, topic: str, kind: str, size: int) -> None:
-        self._db.execute("INSERT OR REPLACE INTO alerted VALUES (?,?,?,?)", (topic, kind, self.now(), size))
+    def claim(self, topic: str, kind: str, size: int, text: str) -> bool:
+        """Take an alert before sending it. One step, so that two runs can't both send it."""
+        now = self.now()
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute("DELETE FROM sending WHERE sent = 0 AND at <= ?", (now - CLAIM,))
+            mine = self.due(topic, kind, size) and self._db.execute(
+                "INSERT OR IGNORE INTO sending (topic, kind, at, size, text) VALUES (?,?,?,?,?)",
+                (topic, kind, now, size, text)).rowcount == 1
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        return mine
+
+    def release(self, topic: str, kind: str) -> None:
+        """It wasn't sent, or it is in the case file now."""
+        self._db.execute("DELETE FROM sending WHERE topic = ? AND kind = ?", (topic, kind))
+
+    def set_sent(self, topic: str, kind: str, size: int, text: str) -> None:
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            self._db.execute("INSERT OR REPLACE INTO alerted VALUES (?,?,?,?)", (topic, kind, self.now(), size))
+            self._db.execute("INSERT OR REPLACE INTO sending VALUES (?,?,?,?,?,1)", (topic, kind, self.now(), size, text))
+            self._db.execute("COMMIT")
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def unrecorded(self) -> list[tuple[str, str, int, str]]:
+        """Sent by a run that stopped before it wrote the case entry."""
+        return self._db.execute("SELECT topic, kind, size, text FROM sending WHERE sent = 1 AND at <= ?",
+                                (self.now() - CLAIM,)).fetchall()

@@ -6,6 +6,7 @@ Run the made-up demo: python -m specialists.geo_guard
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from datetime import date
 
@@ -21,7 +22,7 @@ SIGN_UP, PAY, PLAY, WITHDRAW = "sign up", "pay in", "play", "withdraw"
 class Step:
     """One step by one person. A place is a country, or a country and a region such as US-NY.
 
-    None means that the signal didn't answer. ``hidden`` is a VPN, proxy or similar."""
+    None or a blank means that the signal didn't answer. ``hidden`` is a VPN, proxy or similar."""
     ref: str
     step: str
     network: str | None
@@ -30,6 +31,9 @@ class Step:
     document: str | None = None     # who issued their identity document
     payment: str | None = None      # where the card or bank is
     device: str | None = None       # the device's own location, if they shared it
+
+
+PLACE = re.compile(r"[A-Z]{2}(-[A-Z0-9]{1,3})?")
 
 
 def _country(place: str) -> str:
@@ -41,9 +45,12 @@ def decide(s: Step, licences: tuple[str, ...], rulebook: Rulebook, today: date,
     """``also_blocked`` is the operator's own list, with countries or single regions."""
     if s.step not in (SIGN_UP, PAY, PLAY, WITHDRAW):
         raise ValueError("unknown step")
+    if not all(PLACE.fullmatch(b) for b in also_blocked):
+        raise ValueError("a blocked place is a country code, or a country and a region")
     where = {"network": s.network, "device": s.device, "address": s.address, "payment": s.payment,
              "document": s.document}
-    known = {name: place for name, place in where.items() if place}
+    said = {name: place for name, place in where.items() if place and place.strip()}
+    known = {name: place for name, place in said.items() if PLACE.fullmatch(place)}
 
     def blocked(place):
         country = _country(place)
@@ -53,17 +60,18 @@ def decide(s: Step, licences: tuple[str, ...], rulebook: Rulebook, today: date,
     regions = {b for b in also_blocked if "-" in b}
     unclear = [f"the {n} says only {p}, and part of it is blocked" for n, p in known.items()
                if n != "document" and "-" not in p and any(_country(r) == p for r in regions)]
+    unclear += [f"the {n} gives a place that can't be read" for n in said if n not in known]
     if s.step == WITHDRAW:
         # Their own money. Refusing it is a decision for a person, never for this check.
         return (ASK, tuple(here + unclear)) if here or unclear else (ALLOW, ())
     if here:
         return REFUSE, tuple(here)
     doubts = list(unclear)
-    if s.network is None:
+    if "network" not in said:
         doubts.append("the network's country is not known")
     if s.hidden is not False:
         doubts.append("the connection hides its place" if s.hidden else "nobody checked for a hidden connection")
-    if s.document and blocked(s.document):
+    if "document" in known and blocked(s.document):
         # A passport from a blocked country doesn't mean that the person lives there.
         doubts.append(f"the document is from {s.document}: confirm where they live")
     if len({_country(known[n]) for n in ("network", "device", "address") if n in known}) > 1:
@@ -111,6 +119,10 @@ def questions() -> list[Question]:
         ask("behind a VPN", ASK, True, True, hidden=True),
         ask("nobody checked for a VPN", ASK, True, hidden=None),
         ask("no network country", ASK, True, network=None),
+        ask("every signal is blank", ASK, True, True, network="", device="", address="", payment="", document=""),
+        ask("the network's country is a space", ASK, True, True, network=" "),
+        ask("a banned country in small letters", ASK, True, True, device="zz"),
+        ask("withdraws, with a place that can't be read", ASK, True, step=WITHDRAW, network="Zedland"),
         ask("a country without rules", ASK, True, network="YY", device="YY", address="YY", payment="YY"),
         ask("signals disagree", ASK, True, network="WW-CD"),
         ask("passport from a banned country, lives elsewhere", ASK, True, document="ZZ"),

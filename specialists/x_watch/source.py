@@ -7,7 +7,6 @@ posts". No error holds the key, the search or the reply. docs/x-watch.md has the
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlencode
@@ -32,13 +31,8 @@ class LimitReached(Unavailable):
 
 def search_for(topic: Topic) -> str:
     """The search for one topic. Reposts and X's adverts-only posts are left out."""
-    def term(words: str) -> str:
-        if re.fullmatch(r"[@#]\w{1,50}", words):
-            return words
-        # A quote or an operator in a name could turn it into a different search.
-        if not re.fullmatch(r"[\w][\w .&'-]*", words):
-            raise ValueError("a name can hold letters, digits, spaces and . & ' - only")
-        return f'"{words}"'
+    def term(words: str) -> str:    # Topic has already refused any name that could change the search
+        return words if words[0] in "@#" else f'"{words}"'
 
     def any_of(words):
         return "(" + " OR ".join(map(term, words)) + ")"
@@ -97,8 +91,10 @@ class X:
 
     def counts(self, topic: Topic) -> dict[int, int]:
         """Posts in each full hour of the last week."""
-        out = {}
-        for row in self._rows(self._get(COUNTS, {"query": search_for(topic), "granularity": "hour"})):
+        out, data = {}, self._get(COUNTS, {"query": search_for(topic), "granularity": "hour"})
+        if data["meta"].get("next_token"):
+            raise Unavailable("X's reply had only some of the hours")
+        for row in self._rows(data):
             start, end = _time(row.get("start")), _time(row.get("end"))
             number = row.get("tweet_count", row.get("post_count"))     # X's own pages use both names
             if type(number) is not int or number < 0:
@@ -117,14 +113,15 @@ class X:
         data = self._get(SEARCH, {"query": search_for(topic), "max_results": most, "start_time": _stamp(start),
                                   "end_time": _stamp(end), "tweet.fields": "created_at,lang,author_id,paid_partnership"},
                          posts=most)
-        if "data" not in data and data["meta"].get("result_count") == 0:
-            return []
+        rows, number = self._rows({"data": [], **data}), data["meta"].get("result_count")
+        if type(number) is not int or number != len(rows) or number > most:
+            raise Unavailable("X's reply had a different number of posts from what it said, or from what was asked")
         out = []
-        for row in self._rows(data):
-            if not all(isinstance(row.get(k), str) and row[k] for k in ("id", "text", "author_id")):
+        for row in rows:
+            if not all(isinstance(row.get(k), str) and row[k] for k in ("id", "text", "author_id")) \
+                    or not isinstance(row.get("lang", ""), str) or type(row.get("paid_partnership", False)) is not bool:
                 raise Unavailable("X's reply had a post that can't be read")
             out.append(Post(row["id"], row["text"], row.get("lang") or "und", _time(row.get("created_at")), row["author_id"],
-                            official=topic.id if row["author_id"] in topic.accounts else "",
                             promoted=row.get("paid_partnership") is True))
         return out
 
@@ -157,7 +154,7 @@ def collect(store: Store, x: X, most: int = 10) -> dict[str, str]:
         except LimitReached as exc:
             failed[topic.id] = str(exc)
             break
-        except Unavailable as exc:
+        except (Unavailable, ValueError) as exc:    # ValueError: a search that is too long
             failed[topic.id] = str(exc)
     return failed
 

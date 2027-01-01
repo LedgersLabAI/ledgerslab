@@ -40,6 +40,7 @@ The last column is our judgement. None of these companies has confirmed that it 
 | TP-10 | high | A chain's feed has gone quiet, so its withdrawals are held |
 | TP-11, TP-12 | warn, high | A balance or a price is missing |
 | TP-13 | high | The payout system didn't confirm a hold |
+| TP-14 | critical | The case file can't be written |
 
 `Guard.check` looks at one withdrawal before it is paid:
 
@@ -56,10 +57,11 @@ The last column is our judgement. None of these companies has confirmed that it 
 | TW-10, TW-11 | other customers use the address, or this customer has never been paid there |
 | TW-12 | the [wallet screener](wallet-screening.md) doesn't say clear |
 | TW-13 | it would take the hot wallets past their hourly limit |
+| TW-14 | the case file can't be written |
 
 An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn't an approval. The hold request carries a neutral reason, so that staff can't tip off a customer. When a check says `escalate`, the host passes the reasons to the money laundering reporting officer's agent (`Desk.raise_suspicion`) and to nobody else. Ordinary staff see only the hold.
 
-**The alarms.** The host supplies `send(alert)`, which returns `True` once its alarms accept the alert. Anything else means that the alert is kept and offered again.
+**The alarms.** The host supplies `send(alert)`, which returns `True` once its alarms accept the alert. Anything else means that the alert is kept and offered again, after a restart too.
 
 **Advice.** `advice.py` asks nine questions drawn from the thefts above, and suggests how much each hot wallet needs from its own payout records.
 
@@ -76,14 +78,16 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 
 **What providers said.** The pack holds only public chain data and the operator's own records. A tracing provider's owner labels are kept apart, in `internal_notes`, and stay out of the case file, apart from the name of the exchange that a draft is for. Each has a list of who may see it, which is empty until a person has checked that provider's contract. An operator needs its own contract with each provider.
 
-**No names.** A wallet isn't a person. A provider's label for a private person is left out everywhere.
+**No names.** A wallet isn't a person. A provider's label is shown only when its kind is exactly one of a short list of organisations, such as an exchange. Any other label may be a private person, so its name is left out everywhere.
 
 ## What the host must supply
 
-- **A chain feed** that calls `alive`, `balance`, `move`, `approval`, `change` and `call`, and `tick` every minute. After a restart, it replays the last hour.
+- **A chain feed** that calls `alive`, `balance`, `move`, `approval`, `change` and `call`, and `tick` every minute. It saves its place only while `desk.unsaved` is empty. After a restart, it replays the last hour. A payment it hears of again isn't counted twice.
 - **The withdrawal records**, read only. Once a withdrawal is marked paid, its record must name the transaction.
 - **`ask_hold`**, which returns `True` once the payout system confirms.
 - **`planned`**, which says whether a person approved exactly that change.
+- **`closer`**, the one role that may close an incident, set when the guard is created.
+- **Rough prices** for the real tokens, so that a trace can tell a swap from a payment.
 - **Sign-in** for the people who close incidents and approve drafts, and storage for the case file. The operator's wallets and limits are private and never go in this repository.
 
 `chaindata.py` reads Etherscan's format. It is off unless `THEFT_PROTECTION_LIVE=on` and `THEFT_PROTECTION_ETHERSCAN_KEY` are set where the agent runs.
@@ -93,6 +97,7 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 - It sees a payment only once it is on the chain. Stopping the first one needs `Guard.check` and limits inside the signing system.
 - Live histories cover seven Ethereum-style chains. Bitcoin, Solana and Tron need another source, although the rules accept their payments.
 - Etherscan's terms limit its cheaper plans to personal and research use, so a sold product needs a higher one or another source.
+- A swap is recognised when about the same value comes back in the same transaction. If that isn't clear, the trail says so instead of guessing.
 - No live bridge records or owner labels are connected, so a live trace stops at a bridge or a large service and says so.
 - A signed permission that isn't on the chain yet (a "permit") can't be seen.
 - The fees that some second-layer chains add aren't counted, so a balance there can look slightly high.

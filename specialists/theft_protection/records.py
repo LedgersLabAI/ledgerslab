@@ -1,6 +1,8 @@
 """What the watcher and the investigator read: public chain data and the operator's own setup."""
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -47,8 +49,10 @@ class Move:
         _positive(self.amount, "a payment")
         if self.usd is not None:
             _positive(self.usd, "a payment's value")
-        if not self.tx:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", self.tx):
             raise ValueError("a payment needs its transaction")
+        if not math.isfinite(self.at):
+            raise ValueError("a payment needs its time")
         object.__setattr__(self, "sender", place(self.chain, self.sender)[1])
         if self.receiver:
             object.__setattr__(self, "receiver", place(self.chain, self.receiver)[1])

@@ -2,6 +2,8 @@
 import ast
 import json
 import pathlib
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -131,6 +133,10 @@ def test_the_reader_can_be_replaced(clock):
     store = Store("operator-a", [COMET], clock=clock, reader=lambda text, lang: Reading(NEG, True, ("payouts",)))
     store.add([post(n) for n in range(5)])
     assert summarise(store, "Lucky Comet", NOW - DAY, NOW).problems == (("payouts", 5),)
+    store = Store("operator-a", [COMET], clock=clock, reader=lambda text, lang: Reading(NEG, True, ("queues",)))
+    store.add([post(n) for n in range(5)])
+    assert "another problem" in alerts(store)[0].text
+    assert "another problem (5 people)" in report.text([summarise(store, "Lucky Comet", NOW - DAY, NOW)], None)
 
 
 def test_sarcasm_counts_as_unsure_and_paid_posts_are_marked():
@@ -159,6 +165,27 @@ def test_no_text_handle_wallet_or_author_is_stored(tmp_path, clock):
     raw = path.read_bytes().lower()
     for secret in (b"janedoe", b"jane@", b"example.com", b"0x5290", b"author-secret", b"lucky comet owes"):
         assert secret not in raw
+
+
+def test_only_listed_industry_words_are_kept(store):
+    store.add([post(1, "Lucky Comet: Jane Smith of www.example.org/janedoe and bets.example/jackpot, @poker, jane@example.com, "
+                       "told #regulators her #withdrawal failed")])
+    [seen] = store.seen("Lucky Comet", NOW - DAY, NOW)
+    assert seen.words == {"regulators", "withdrawal"}
+
+
+def test_opening_a_store_removes_what_has_run_out(tmp_path, clock):
+    path = str(tmp_path / "x.db")
+    store = Store("operator-a", [COMET], path, clock=clock)
+    store.add([post(1), post(2, ago=-50)])      # X's clock may be a little ahead
+    assert max(s.at for s in store.seen(None, 0, NOW + 1)) == NOW
+    store.set_counts("Lucky Comet", {NOW: 5})
+    store.spend(NOW // DAY, 1, 1, 9, 9)
+    store.set_sent("Lucky Comet", "hack", 5, "text")
+    clock.now += 100 * DAY
+    Store("operator-a", [COMET], path, clock=clock)
+    db = sqlite3.connect(path)
+    assert [db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("posts", "counts", "spent", "alerted")] == [0] * 4
 
 
 def test_deleted_edited_unconfirmed_and_old_posts_go(store, clock):
@@ -203,6 +230,41 @@ def test_copies_adverts_and_repeat_posters_do_not_sway_the_mood(store):
     assert s.negative.value == pytest.approx(2 / 20)
 
 
+def test_nearly_the_same_text_counts_as_copied_and_short_ones_are_pointed_out():
+    def found(texts):
+        s = Store("operator-a", [COMET], clock=lambda: NOW)
+        s.add([post(n, t) for n, t in enumerate(texts)])
+        return alerts(s)
+    ends = "now today tonight quickly please friends everybody immediately fast soon".split()
+    nearly = [f"warning Lucky Comet got hacked take your money out {e}" for e in ends]
+    assert [a.kind for a in found(nearly)] == ["copied"]
+    assert found(nearly[:9]) == []      # a copied alert needs 10 accounts
+    [short] = found(["Lucky Comet got hacked"] * 12)
+    assert short.kind == "hack" and "12 of them used exactly the same words" in short.text
+    [varied] = found([f"Lucky Comet got hacked {e}" for e in ends])
+    assert varied.kind == "hack" and "same words" not in varied.text
+
+
+def test_an_account_counts_once_across_copies_and_its_own_posts(store):
+    def long(k):
+        return f"{k} warning Lucky Comet got hacked so take all of your {k} money out {k}"
+    store.add([post(f"{k}{n}", long(k), author="same-person" if n == 0 else f"{k}{n}")
+               for k in ("red", "green", "blue", "white", "black") for n in range(3)]
+              + [post("own", "Lucky Comet is awful", author="same-person")])
+    v = voices(store.seen("Lucky Comet", NOW - DAY, NOW))
+    assert (len(v.people), v.copied) == (1, 11)
+    assert [a.kind for a in alerts(store)] == ["copied"]
+
+
+def test_counts_below_five_are_not_printed(store):
+    same = "Lucky Comet is a scam and everyone should leave today"
+    store.add([post(n, same) for n in range(3)] + [post(9)])
+    s = summarise(store, "Lucky Comet", NOW - DAY, NOW)
+    said = report.text([s], None)
+    assert "fewer than 5 people read" in said and "from fewer than 5 accounts" in said
+    assert records(s)[1]["note"] == "fewer than 5 people"
+
+
 def test_unknown_is_never_zero_and_small_numbers_are_not_reported(store):
     s = summarise(store, "Lucky Comet", NOW - DAY, NOW)
     assert s.mentions is None and s.negative is None and s.confidence == "not enough"
@@ -222,8 +284,9 @@ def test_confidence_is_capped_until_real_posts_have_been_checked(store, monkeypa
     assert summarise(store, "Lucky Comet", NOW - DAY, NOW).confidence == "high"
 
 
-def test_a_campaign_says_who_claims_it(store):
-    store.add([post(1, "free spins for everyone at Lucky Comet", official="Lucky Comet")]
+def test_a_campaign_says_who_claims_it():
+    store = Store("operator-a", [Topic("Lucky Comet", ("Lucky Comet",), accounts=("own",))], clock=lambda: NOW)
+    store.add([post(1, "free spins for everyone at Lucky Comet", author="own")]
               + [post(10 + n, f"Lucky Comet is launching a poker room {'!' * n}") for n in range(2)])
     assert summarise(store, "Lucky Comet", NOW - DAY, NOW).activity == (("campaign", "the company's own account"),)
 
@@ -281,11 +344,49 @@ def test_watch_does_not_repeat_and_retries_a_failed_send(store, clock):
     assert "stuck" not in noted and "author" not in noted and "post" not in noted.lower()
 
 
+def test_a_sent_alert_always_reaches_the_case_file(store, clock):
+    class Full(Cases):
+        def note(self, *_):
+            raise OSError("disk full")
+    cases, sent = Cases("operator-a", clock=clock), []
+    store.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(6)])
+    with pytest.raises(OSError):
+        watch(store, Full("operator-a", clock=clock), sent.append)
+    clock.now += HOUR
+    assert watch(store, cases, sent.append) == 0 and len(sent) == 1
+    assert [e[2]["found"]["size"] for e in cases.history("x:Lucky Comet")] == [6]
+    clock.now += HOUR
+    watch(store, cases, sent.append)
+    assert len(cases.history("x:Lucky Comet")) == 1
+
+
+def test_two_runs_at_once_send_an_alert_once(tmp_path, clock):
+    path, cases, sent = str(tmp_path / "x.db"), Cases("operator-a", clock=clock), []
+    one, two = (Store("operator-a", [COMET], path, clock=clock) for _ in range(2))
+    one.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(6)])
+
+    def tell(said):
+        sent.append(said)
+        assert watch(two, cases, sent.append) == 0      # the other run, while this one is sending
+    assert watch(one, cases, tell) == 1 and len(sent) == 1
+    assert one.claim("Lucky Comet", "hack", 5, "x") and not two.claim("Lucky Comet", "hack", 5, "x")
+    clock.now += 601        # the first run died before sending
+    assert two.claim("Lucky Comet", "hack", 5, "x")
+
+
+def test_watch_refuses_another_customers_case_file(store):
+    store.add([post(n, f"Lucky Comet withdrawal stuck for {n} days") for n in range(6)])
+    cases, sent = Cases("operator-b"), []
+    with pytest.raises(PermissionError):
+        watch(store, cases, sent.append)
+    assert sent == [] and cases.subjects() == []
+
+
 def test_rising_words(clock):
     store = Store("operator-a", [COMET], clock=clock)
     for day in range(4):
         clock.now = NOW + (day + 1) * DAY
-        said = ["Lucky Comet jackpot talk"] * 10 + (["Lucky Comet and what the #newlicence rules will mean for all of us"] * 12 if day == 3 else [])
+        said = ["Lucky Comet jackpot talk"] * 10 + (["Lucky Comet and what the #licence rules will mean for all of us"] * 12 if day == 3 else [])
         store.add([Post(f"{day}-{n}", f"{t} {'!' * n}", "en", clock.now - HOUR, f"p{day}-{n}")
                    for n, t in enumerate(said)])
         got = rising(store, clock.now - DAY)
@@ -293,9 +394,15 @@ def test_rising_words(clock):
         assert got is None if day < 3 else got == []
     clock.now += DAY
     tails = "alpha bravo charlie delta echoes foxtrot golfing hotels indigo juliet".split()
-    store.add([Post(f"z{n}", f"Lucky Comet jackpot #newlicence {t}", "en", clock.now - HOUR, f"z{n}")
+    store.add([Post(f"z{n}", f"Lucky Comet jackpot #licence {t}", "en", clock.now - HOUR, f"z{n}")
                for n, t in enumerate(tails)])
-    assert [w for w, _ in rising(store, clock.now - DAY)] == ["#newlicence"]     # "jackpot" is common every day
+    assert [w for w, _ in rising(store, clock.now - DAY)] == ["licence"]     # "jackpot" is common every day
+    assert store.word_days(int(NOW // DAY) + 5, 1) == [{"": 0, "jackpot": 10, "licence": 10}]   # no other word is kept
+    clock.now += DAY    # its posts have gone, and the saved day still gives the same answer
+    assert store.seen(None, 0, clock.now) == [] and rising(store, clock.now - 2 * DAY) == [("licence", 10)]
+    clock.now += 16 * DAY
+    store.purge()
+    assert store.word_days(10**6, 10**6) == []
     with pytest.raises(ValueError):
         rising(store, clock.now)    # that day hasn't ended
 
@@ -381,7 +488,9 @@ def test_a_search_is_built_from_names_and_cannot_be_changed_by_one():
     assert search_for(river) == '("River Bets" OR @river) ("casino") -"fishing" -is:retweet -is:nullcast'
     for bad in ('x" OR from:someone', "from:someone", "a) OR (b", "back\\slash"):
         with pytest.raises(ValueError):
-            search_for(Topic("t", (bad,)))
+            Topic("t", (bad,))
+        with pytest.raises(ValueError):
+            Topic("t", ("fine",), needs=(bad,))
     with pytest.raises(ValueError):
         search_for(Topic("t", tuple(f"quite a long name {n}" for n in range(40))))
 
@@ -402,7 +511,28 @@ def test_a_pass_reads_counts_and_posts_and_drops_part_hours(clock):
     assert connect(store, renamed).counts(own)[NOW - HOUR] == 30
 
 
+def test_a_companys_own_post_stays_its_own_when_another_topic_finds_it_too(clock):
+    comet, harbour = Topic("Lucky Comet", ("Lucky Comet",), accounts=("92",)), Topic("Harbour Bets", ("Harbour Bets",))
+    both = raw(2, "Lucky Comet launched a poker room, better than Harbour Bets")
+    for topics in ((comet, harbour), (harbour, comet)):
+        store = Store("operator-a", topics, clock=clock)
+        assert collect(store, connect(store, FakeX([both]))) == {}
+        mine, theirs = (voices(store.seen(t, NOW - HOUR, NOW)) for t in ("Lucky Comet", "Harbour Bets"))
+        assert len(mine.official) == 1 and mine.people == []
+        assert theirs.people == [] and theirs.paid == 1     # promotion, not public opinion about the other
+
+
+def test_a_topic_that_cannot_be_searched_does_not_stop_the_others(clock):
+    long = Topic("Long", tuple(f"quite a long name {n}" for n in range(40)))
+    store = Store("operator-a", [long, COMET], clock=clock)
+    assert list(collect(store, connect(store, FakeX([raw(1)])))) == ["Long"]
+    assert len(store.seen("Lucky Comet", NOW - HOUR, NOW)) == 1
+
+
 @pytest.mark.parametrize("change", [
+    lambda path, r: {**r, "data": [], "meta": {"result_count": 5}}, lambda path, r: {**r, "meta": {"next_token": "x"}},
+    lambda path, r: {**r, "data": [raw(n) for n in range(20)], "meta": {"result_count": 20}},
+    lambda path, r: {**r, "data": [raw(1, lang=["en"])]}, lambda path, r: {**r, "data": [raw(1, paid_partnership="yes")]},
     lambda path, r: [], lambda path, r: {"meta": {}}, lambda path, r: {**r, "errors": [{"title": "x"}]},
     lambda path, r: {**r, "data": [{"id": 5}]}, lambda path, r: {**r, "data": [{**raw(1), "created_at": "soon"}]},
     lambda path, r: {**r, "data": None}])
@@ -438,6 +568,18 @@ def test_the_daily_limit_is_checked_first_counts_failures_and_resets(store, cloc
     clock.now += DAY
     fake.status = 200
     assert x.counts(COMET)
+
+
+def test_two_connections_share_one_daily_limit(tmp_path, clock):
+    path = str(tmp_path / "x.db")
+    Store("operator-a", [COMET], path, clock=clock)
+    today = NOW // DAY
+
+    def run(_):
+        store = Store("operator-a", [COMET], path, clock=clock)
+        return sum(store.spend(today, 1, 1, 25, 100) for _ in range(20))
+    with ThreadPoolExecutor(2) as pool:
+        assert sum(pool.map(run, range(2))) == 25
 
 
 def test_nothing_is_sent_unless_a_person_switched_it_on(store):

@@ -33,6 +33,9 @@ USDT, DAI = address("USDT"), address("DAI")
 ASSETS = {(c, a): s for c in ("ethereum", "bsc") for a, s in ((NATIVE, "ETH"), (USDT, "USDT"), (DAI, "DAI"))}
 
 
+PRICES = {key: PRICE[symbol] for key, symbol in ASSETS.items()}
+
+
 def pay(label, sender, receiver, amount, asset=USDT, at=NOW, chain="ethereum", usd=True):
     return Move(tx(label), chain, asset, sender, receiver, D(amount), at,
                 D(amount) * PRICE[ASSETS[(chain, asset)]] if usd else None)
@@ -205,7 +208,7 @@ def spoke(act) -> frozenset[str]:
     said = {r["rule"] for r in result.get("reasons", [])}
     for subject in casino.cases.subjects():
         if subject.startswith("withdrawal:"):
-            said |= {r["rule"] for _, _, b in casino.cases.history(subject) for r in b["found"]["reasons"]}
+            said |= {r["rule"] for _, _, b in casino.cases.history(subject) for r in b["found"].get("reasons", [])}
     return casino.rules() | frozenset(said)
 
 
@@ -226,7 +229,7 @@ def theft():
     owners = {exchange: Owner("Example Exchange", "exchange", "Example Tracing"),
               mixer: Owner("Example Mixer", "mixer", "Example Tracing", frozenset({"police"}))}
     return (stolen, lambda c, a: ([m for m in every if m.chain == c and a in (m.sender, m.receiver)], True),
-            lambda c, a: owners.get(a), lambda m: arrival if m.tx == tx("b1") else None)
+            PRICES, lambda c, a: owners.get(a), lambda m: arrival if m.tx == tx("b1") else None)
 
 
 def main() -> None:
