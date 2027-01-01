@@ -253,6 +253,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          # A pass can wait over an hour for its turn. Without this it would run the code main
+          # had when it was queued, not what AJ has released since (#453, 1 Jan 2027).
+          ref: main
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
