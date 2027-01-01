@@ -151,7 +151,7 @@
   // Home, however it is put: "take me home", "go to home screen", "open the main page", "close this and go home".
   const HOME = /^(?:(?:close|hide|leave) (?:it|this|that|everything|(?:the|this) (?:screen|page|window)) and )?(?:(?:go|navigate|take me|bring me|get me|send me|head|return|come|jump|switch|move)(?: back| over)?(?: to)?|back(?: to)?|open(?: up)?|show(?: me)?|see|view)? ?(?:the |my |your )?(?:home ?(?:screen|page|view)?|(?:main|start|front) ?(?:screen|page|view))$/;
   // "Don't go to admin, go to home screen", "home screen, not the admin page": only the home half is the order.
-  const ADMIN = "(?:the )?(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?", NOT_ADMIN = new RegExp(`^(?:not|don't|do not|never)(?: (?:go|open|show|take me))?(?: me)?(?: to)? ${ADMIN} |(?: and)? (?:not|instead of|rather than)(?: to)? ${ADMIN}$`, "g");
+  const ADMIN = "(?:the )?(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?", NOT_ADMIN = new RegExp(`^(?:not|don't|do not|never)(?: (?:go|open|show|take me))?(?: me)?(?: to)? ${ADMIN} |^(?:close|leave|exit|quit) ${ADMIN} (?:and )?|(?: and)? (?:not|instead of|rather than|from|out of)(?: to)? ${ADMIN}$`, "g");
   function place(text, screens) {
     const t = plain(text).replace(new RegExp("^(?:(?:hey|no|" + NAME + "|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i want you to|i need to|i'd like to|i said|just|can we|could we) )+"), "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};

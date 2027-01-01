@@ -506,22 +506,23 @@ def changes(asked) -> list[dict]:
 
 
 _ADMIN = r"(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?"
-_NOT_ADMIN = re.compile(r"\b(?:not|don't|do not|never|instead of|rather than)(?: (?:go|going|open|opening|show|take me))?(?: me)?(?: to)?(?: the)? " + _ADMIN + r"\b")
+_NOT_ADMIN = re.compile(r"\b(?:not|don't|do not|never|instead of|rather than|close|leave|exit|quit|from|out of)(?: (?:go|going|open|opening|show|take me))?(?: me)?(?: to)?(?: the)? " + _ADMIN + r"\b")
 _GO_HOME = re.compile(r"\b(?:go|navigate|head|take me|bring me|get me|send me|back|return|switch|jump|open|show(?: me)?)(?: (?:back|over|up|to|the|my|your))* "
-                      r"(?:home|(?:main|start) screen)\b(?! ?(?:insur|loan|office))")
+                      r"(?:home(?: ?(?:screen|page|view))?|(?:main|start) screen)\b(?! ?(?:insur\w*|loans?|offices?|screen|page|view|settings?|options?|buttons?|layout|design|colou?rs?)\b)")
 _JUST_HOME = re.compile(r"\bhome ?screen\W*$")
 
 
 def wants_home(text) -> bool:
     """An order to go home. A refusal ("don't go home"), a question about it, or an order for another page too is not one."""
-    low = _NOT_ADMIN.sub(" ", text.lower().replace("\u2019", "'")).replace("never mind", " ")
+    low = _NOT_ADMIN.sub(" ", text.lower().replace("\u2019", "'"))
+    low = re.sub(r"\s+", " ", re.sub(r"\bnever mind\b|\bnot (?:it|that|this|right|what i (?:asked|said|meant|wanted)(?: for)?)\b", " ", low))
     m, bare = _GO_HOME.search(low), False
     if not m:
         m, bare = _JUST_HOME.search(low), True
     if not m or re.search(r"\b(?:admin|control cent(?:re|er)|classic|tables?|tower)\b|\b(?:and|then)\b.*\b(?:open|show)\b", low):
         return False
     before = low[:m.start()]
-    return not (re.search(r"\b(?:not|never|without|stop|\w+n't)(?: [\w']+){0,2} ?$", before) or re.search(r"\b(?:how|why|what|when|where|who|which|whether|did|does)\b", before)
+    return not (re.search(r"\b(?:no need|no reason|not|never|without|stop|\w+n't)(?: [\w']+){0,6} ?$", before) or re.search(r"\b(?:how|why|what|when|where|who|which|whether|did|does|remember|remind|note|forget|that i|if i)\b", before)
                 or bare and re.search(r"\b(?:is|are|was|do|put|add|change|make|on|about)\b", before))
 
 

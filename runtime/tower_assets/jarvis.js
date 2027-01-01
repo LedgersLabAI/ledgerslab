@@ -3323,7 +3323,7 @@
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
     if (live) leaveOut(live);
-    say("you", text);
+    const typed = say("you", text); if (live && !opts.voice) live.typed = {clip: live.clip, said: typed};
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
@@ -3627,7 +3627,7 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = new Promise((done) => { clip.done = done; }); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = Promise.all([me.line, new Promise((done) => { clip.done = done; })]); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
@@ -3652,7 +3652,7 @@
     const n = ++me.clip; let text = "";
     if (!me.quiet && !speaking) voiceLabel("Working on it");
     try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
-    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
+    catch (err) { await clip.before; if (live === me) leaveOut(me); if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
     // Words are taken in the order they were said, however long each takes to read. Only "stop" and "bye" never wait.
     const what = Talk.order(text);
     if (!what) await clip.before;
@@ -3674,6 +3674,11 @@
       if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
+    // You typed something after saying this: that is the later order, so these words are shown, above it, and not sent.
+    if (me.typed && n <= me.typed.clip) {
+      const at = messages.indexOf(me.typed.said); messages.splice(Math.max(0, at), 0, {who: "you", text, at: Date.now()}, {who: "jarvis", text: "You typed something else, so I left that out.", at: Date.now()}); renderConvo();
+      if (n === me.clip) carryOn(); if (!speaking) voiceLabel(restLabel()); return;
+    }
     stopSpeaking();
     const before = restOf(me); if (before) text = before + " " + text;
     const last = messages[messages.length - 1], leaving = !pending && last && last.leave;
@@ -3687,7 +3692,7 @@
     // Clearly unfinished, or cut by the length of one recording: give you time to go on, and take it all as one.
     if (clip.cut || Talk.unfinished(text) && !Talk.reply(text) && !atOnce(text)) {
       askTurn++; const part = me.part = {text, shown: [say("you", text), say("jarvis", "Go on", {busy: true})]}; voiceLabel("Go on"); clip.done();
-      for (let left = GO_ON; left > 0;) { await new Promise((r) => setTimeout(r, 50)); if (me.part !== part) return; if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= 50; }
+      for (let left = GO_ON, was = performance.now(); left > 0;) { await new Promise((r) => setTimeout(r, 50)); const now = performance.now(), passed = now - was; was = now; if (me.part !== part) return; if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= passed; }
       restOf(me);
     }
     ask(text, {voice: true});

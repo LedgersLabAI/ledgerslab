@@ -307,7 +307,7 @@ def test_home_however_it_is_put():
     screens = {"dashboard": "Overview", "admin": "Admin", "ledger": "Spend"}
     place = lambda *said: node(f"console.log(JSON.stringify({json.dumps(said)}.map((t) => T.place(t, {json.dumps(screens)}))))")  # noqa: E731
     said = ["go to home screen", "Go to the home screen.", "Quadraham, go to home screen", "take me home", "open the home screen", "back to home", "show me the home page",
-            "okay, go to homepage", "close this and go home", "I want to go to the main screen", "home"]
+            "okay, go to homepage", "close this and go home", "navigate home", "don't go to admin, go to home screen", "close admin and go home", "go back home from admin", "I want to go to the main screen", "home"]
     assert place(*said) == [{"do": "home", "say": "Here's everything."}] * len(said)
     assert place("open home insurance", "home loans", "start", "build a home screen", "what is on the home screen") == [None] * 5
     admin = ["open Admin", "go to the admin page", "open the Control Centre", "take me to the control center"]

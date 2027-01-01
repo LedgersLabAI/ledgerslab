@@ -713,6 +713,84 @@ def test_words_are_taken_in_the_order_they_were_said(page):
     assert asked == [whole]
 
 
+def clips_read_by_hand(page, *read):
+    """Says one thing for each of `read`; each is transcribed as that text at once, or by the test later where it is None."""
+    clips = []
+    def take(route):
+        clips.append(route)
+        text = read[len(clips) - 1]
+        if text is False:
+            route.fulfill(status=503, json={"error": "no transcriber"})
+        elif text is not None:
+            route.fulfill(json={"text": text})
+    talks(page, [])
+    page.route("**/api/jarvis/voice/transcribe", take)
+    page.click("#mic")
+    return clips
+
+
+def say_it(page, clips, n):
+    page.evaluate("() => { window.say = 1; }")
+    for _ in range(200):
+        if len(clips) == n:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"only {len(clips)} of {n} recorded")
+
+
+def sent(page):
+    asked = []
+    page.on("request", lambda q: asked.append(q.post_data_json["text"]) if q.url.endswith("/api/jarvis/command") else None)
+    return asked
+
+
+def whole_conversation(page):
+    page.evaluate("() => { location.hash = '#/command'; }")
+    return page.locator("#convo-full").inner_text()
+
+
+def test_a_stop_in_between_keeps_the_order_of_what_follows(page):
+    asked = sent(page)
+    answers(page, {"what needs me": {"reply": "Nothing needs you."}})
+    clips = clips_read_by_hand(page, None, "stop", "Quadrahelm, what needs me")
+    for n in (1, 2, 3):
+        say_it(page, clips, n)
+    page.wait_for_timeout(300)
+    assert asked == []
+    clips[0].fulfill(json={"text": "tell me about the tasks"})
+    page.wait_for_function(SAID, arg="Nothing needs you.")
+    page.wait_for_timeout(300)
+    assert asked == ["what needs me"]                                      # you said stop after the first
+
+
+def test_typing_while_earlier_words_are_still_being_read_leaves_them_out(page):
+    asked = sent(page)
+    answers(page, {"what needs me": {"reply": "Nothing needs you."}})
+    clips = clips_read_by_hand(page, None)
+    say_it(page, clips, 1)
+    type_in(page, "what needs me")
+    page.wait_for_function(SAID, arg="Nothing needs you.")
+    clips[0].fulfill(json={"text": "improvements I want to do, my"})
+    page.wait_for_function("() => document.getElementById('voice-state').textContent === 'Listening'")
+    page.wait_for_timeout(300)
+    assert asked == ["what needs me"] and page.evaluate(SAID, "Nothing needs you.")
+    said = whole_conversation(page)
+    assert said.index("improvements I want to do, my") < said.index("You typed something else, so I left that out.") < said.index("what needs me")
+
+
+def test_a_failed_piece_never_joins_the_words_around_it(page):
+    asked = sent(page)
+    answers(page, {"patterns and how I talk": {"reply": "Understood."}})
+    clips = clips_read_by_hand(page, "improvements I want to do, my", False, "patterns and how I talk")
+    say_it(page, clips, 1)
+    page.wait_for_function(SAID, arg="Go on")
+    say_it(page, clips, 2)
+    page.wait_for_function(SAID, arg="Transcription failed")
+    say_it(page, clips, 3)
+    page.wait_for_function(SAID, arg="Understood.")
+    assert asked == ["patterns and how I talk"] and "You didn't finish that, so I left it out." in whole_conversation(page)
+
+
 def test_shut_up_never_waits_for_earlier_words_to_be_read(page):
     clips = []
     talks(page, [])
@@ -740,6 +818,8 @@ def test_an_unfinished_sentence_you_leave_is_marked_and_never_sent(page, how):
     if how == "type":
         type_in(page, "what needs me")
         page.wait_for_function(SAID, arg="Nothing needs you.")
+        said = whole_conversation(page)                                    # marked at once, not only when the wait would have ended
+        assert "You didn't finish that, so I left it out." in said and "Go on" not in said
     else:
         page.click("#mic")
         page.wait_for_function(SAID, arg="You didn't finish that, so I left it out.")

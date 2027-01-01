@@ -612,7 +612,7 @@ def test_asked_for_home_it_never_opens_another_page(tmp_path):
     assert respond(j, "where do I invite people")["ui"] == [{"do": "section", "section": "admin"}]
 
 
-@pytest.mark.parametrize("said", ["navigate home", "don't go to admin, go to home screen", "go to home screen instead of admin", "never mind, go home"])
+@pytest.mark.parametrize("said", ["navigate home", "don't go to admin, go to home screen", "go to home screen instead of admin", "never mind, go home", "close admin and go home", "go back home from admin", "exit admin, go to home screen"])
 def test_a_command_from_the_model_cannot_open_admin_instead_of_home(tmp_path, said):
     j, _, _ = brainy(tmp_path, {"command": "open admin"})
     out = respond(j, said)
@@ -620,7 +620,8 @@ def test_a_command_from_the_model_cannot_open_admin_instead_of_home(tmp_path, sa
 
 
 def test_refusing_or_asking_about_home_is_not_an_order_to_go_there(tmp_path):
-    said = ["don't go home", "do not go home", "never take me home", "please don't go to the home screen", "how do I go home", "why did it go to the home screen", "open the tasks, not the home screen"]
+    said = ["don't go home", "do not go home", "never take me home", "please don't go to the home screen", "how do I go home", "why did it go to the home screen", "open the tasks, not the home screen",
+            "no need to go home", "I do not really want you to go home", "show me the home screen settings", "remember that I go home at five", "show me home insurance"]
     j, _, _ = brainy(tmp_path, *[{"answer": "All right."}] * len(said))
     assert [respond(j, t)["ui"] for t in said] == [[]] * len(said)
 
