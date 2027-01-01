@@ -310,7 +310,7 @@ class ControlCentre:
             errors = sum(1 for r in subset if r["istatus"] not in (None, "success"))
             models.append({"model": model_id, **money(subset),
                            "error_rate": round(errors / len(subset), 4) if subset else None,
-                           "p50_seconds": durs[len(durs) // 2] if durs else None})
+                           "p50_seconds": round(durs[len(durs) // 2], 1) if durs else None})
         hourly = []
         for h in range(47, -1, -1):
             start = window_start("hour", now) - h * 3600

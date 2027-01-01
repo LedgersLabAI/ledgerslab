@@ -617,16 +617,23 @@
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
   // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
   const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
+  // Every pull request on GitHub, linked to a task or not. Null when any project's couldn't be counted.
+  const pullTotals = () => {
+    const read = state.projects.filter((p) => (!project || p.name === project) && p.fetched_at);
+    return read.length && read.every((p) => p.pulls) ? {open: read.reduce((n, p) => n + p.pulls.open, 0), merged: read.flatMap((p) => p.pulls.merged)} : null;
+  };
+  // What part of a spend figure is a worst case for calls that never reported a cost.
+  const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");
   const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
     const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
-    const pulls = prs().filter((p) => p.state === "open"), merged = prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400);
+    const pulls = prs().filter((p) => p.state === "open"), totals = pullTotals(), merged = totals ? totals.merged.map(isoTs).filter((t) => t >= nowS() - 7 * 86400) : [];
     const row = (t) => ({text: `${t.number} ${t.title}`}), team = agents(), on = team.filter((a) => a.availability === "working");
     const reads = qaBoard ? qaBoard.projects.filter((v) => v.status === "connected" && !v.waiting) : [], checks = reads.flatMap((v) => v.pulls), person = checks.filter((p) => p.state === "person" || p.state === "unfinished"), now = checks.filter((p) => p.state === "reviewing"), fix = checks.filter((p) => p.state === "changes");
     const led = control && control.ledger, week = led && led.status === "connected" ? led.windows.week : null, cap = week && led.budgets.find((b) => b.window === "week" && b.scope === "overall");
-    const days = Array.from({length: 7}, (_, i) => merged.filter((p) => { const ago = Math.floor((nowS() - isoTs(p.merged)) / 86400); return ago === 6 - i; }).length), most = Math.max(1, ...days);
+    const days = Array.from({length: 7}, (_, i) => merged.filter((t) => Math.floor((nowS() - t) / 86400) === 6 - i).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
-    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised");
+    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised"), dark = unreadProjects();
     const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
       {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
@@ -634,10 +641,10 @@
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
       {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
       {page: "qa", name: "QA reviews", big: reads.length ? String(checks.length) : "Unknown", small: !reads.length ? "not read yet" : person.length ? `${person.length} for you to decide` : now.length ? `${now.length} being checked` : fix.length ? `${fix.length} need changes` : checks.length ? "none being checked" : "nothing to check", rows: [...person, ...now, ...fix].slice(0, 3).map((p) => ({text: `${p.number} ${(QA_STATE[p.state] || [p.state])[0].toLowerCase()}`})), loud: person.length ? 2 : 1},
-      {page: "prs", name: "Pull requests", big: count(pulls.length), small: about("open now"), rows: pulls.slice(0, 4).map(row), loud: 1},
-      {page: "replay", name: "History", big: count(merged.length), small: about("merged in 7 days"), bars: unread ? null : days.map((n) => n / most), loud: 0},
-      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
-      {page: "projects", name: "Projects", big: String(linked.length), small: unread && linked.length ? "can’t be read" : "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
+      {page: "prs", name: "Pull requests", big: totals ? count(totals.open) : "Unknown", small: about(totals ? `open now, ${pulls.length} linked to a task` : "couldn’t be counted"), rows: pulls.slice(0, 4).map(row), loud: 1},
+      {page: "replay", name: "History", big: totals ? count(merged.length) : "Unknown", small: about(totals ? "merged in 7 days" : "merges couldn’t be counted"), bars: unread || !totals ? null : days.map((n) => n / most), loud: 0},
+      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}${guessed(week)}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
+      {page: "projects", name: "Projects", big: String(linked.length - dark.length), small: dark.length ? `read from GitHub, ${dark.length} can’t be` : "read from GitHub", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
       {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
       {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
@@ -1304,7 +1311,7 @@
     mount(root, r) {
       let q = (r.q.get("q") || "").toLowerCase(), gone = false;
       const body = h("div", {class: "stack"});
-      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task). Review and merging happen on GitHub; merges to main stay with you."}));
+      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task); QA reviews lists every open one. Review and merging happen on GitHub; merges to main stay with you."}));
       function row(p) {
         const task = state.tasks.find((t) => t.project === p.project && t.prs.some((x) => x.number === p.number)), qa = qaRow(p.project + "#" + p.number);
         const yours = p.state === "open" && !p.draft && ((task && needsYou(task)) || (qa && ["passed", "advisory", "person"].includes(qa.state)));
@@ -1663,12 +1670,12 @@
     const week = !ok ? null : project ? {committed_usd: pRow ? pRow.committed_usd || 0 : 0} : led.windows.week;
     const capRow = ok ? led.budgets.find((b) => b.window === "week" && b.scope === (project ? "project:" + project : "overall")) : null;
     const since = nowS() - 7 * 86400;
-    const merged = state ? state.prs.filter(inProject).filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= since).length : null;
+    const totals = state && pullTotals(), merged = totals ? totals.merged.filter((t) => isoTs(t) >= since).length : null;
     const redone = state ? journal().filter((r) => (r.action === "rejected" || r.action === "failed") && (r.ts || 0) >= since).length : null;
     const tile = (label, value, note, href) => h(href ? "a" : "article", {class: "glass stat", href}, h("h3", {text: label}), h("div", {class: "big mono", text: value}), h("small", {text: note}));
     return h("div", {class: "card-grid"},
-      tile("This week", week ? usd(week.committed_usd) : "unknown", !week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`),
-      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "work not loaded yet" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
+      tile("This week", week ? usd(week.committed_usd) : "unknown", (!week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`) + guessed(week)),
+      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "merges couldn’t be counted" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
       tile("Failed or redone", redone == null ? "unknown" : String(redone), redone == null ? "work not loaded yet" : "rejected or failed attempts in 7 days, counted, never hidden", link("journal", {f: "rejected"})),
       tile("Key limit left", "unknown", "set at OpenRouter, unchanged; not read here"));
   }
@@ -2859,6 +2866,7 @@
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
             row("Controls", s.controls === "confirmed" ? "ok" : "warn", s.controls || "unknown", why.controls || "Whether Control Centre changes reach the hosted runners."),
+            ...(why.storage ? [row("Storage", "warn", "at risk", why.storage)] : []),
             row("Writes", s.writes === "enabled" ? "ok" : "warn", s.writes || "unknown", why.writes || "Task creation, labels and replies on GitHub."),
             row("Assistant", state.capabilities.assistant ? "ok" : "warn", s.assistant || "unknown", why.assistant || "Free-form questions beyond the built-in commands."));
           caps.replaceChildren(dl([

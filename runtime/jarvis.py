@@ -539,6 +539,8 @@ class Jarvis:
                 self.configured.setdefault({"x-ai": "xai"}.get(vendor, vendor), model)
         self._journal_cache: dict[tuple, tuple] = {}
         self._jobs: list = []
+        self._pulls_cache: dict[str, tuple] = {}
+        self.forgets: list[str] = []  # settings whose files a release may delete, set by the host
         self._state = None
         self._state_lock = threading.Lock()
         self._poll_lock = threading.Lock()
@@ -683,6 +685,37 @@ class Jarvis:
                     })
         return jobs
 
+    PULLS_S, PULLS_DAYS, PULLS_PAGES = 300, 7, 10
+
+    def _pull_counts(self, project, now):
+        """Every open pull request and every merge of the last seven days, whether or not
+        it is linked to a task. None when they can't all be read: never a partial count."""
+        cached = self._pulls_cache.get(project)
+        if cached and now < cached[0]:
+            return cached[1]
+        since = now - self.PULLS_DAYS * 86400
+
+        def read(query, done):
+            rows = []
+            for page in range(1, self.PULLS_PAGES + 1):
+                batch = self._repo_get(project, f"/pulls?{query}&per_page=100&page={page}")
+                rows += batch
+                if len(batch) < 100 or done(batch[-1]):
+                    return rows
+            raise LookupError("more pull requests than are read")
+        try:
+            opened = {p["number"] for p in read("state=open", lambda last: False)}
+            merged = {p["number"]: p["merged_at"] for p in read(
+                "state=closed&sort=updated&direction=desc",
+                lambda last: (_iso(last.get("updated_at")) or 0) < since)
+                if (_iso(p.get("merged_at")) or 0) >= since}
+            found = {"open": len(opened), "merged": sorted(merged.values())}
+        except Exception as exc:  # noqa: BLE001  the page says unknown instead
+            log.warning("pull request counts for %s not read: %s", project, type(exc).__name__)
+            found = None
+        self._pulls_cache[project] = (now + (self.PULLS_S if found else 60), found)
+        return found
+
     def poll(self):
         with self._poll_lock:
             now = self.clock()
@@ -694,6 +727,8 @@ class Jarvis:
                 journals[view["name"]] = self._journals(view["name"], view["tasks"])
                 jobs[view["name"]] = self._actions(view["name"])
             state = self._build(snapshot, journals, jobs, now)
+            for row in state["projects"]:
+                row["pulls"] = self._pull_counts(row["name"], now) if row["name"] in jobs else None
             self._record_events(state, snapshot, journals, jobs)
             with self._state_lock:
                 self._state = state
@@ -1231,6 +1266,10 @@ class Jarvis:
         only (never a value), so Settings says what to fix instead of a bare
         status. Unknown stays unknown: nothing here invents a figure."""
         why = {}
+        forgets = getattr(self, "forgets", None)
+        if forgets:
+            why["storage"] = (f"{' and '.join(forgets)} point away from the ledger's disk, so what is "
+                              "kept there may be lost at the next release. Put them in the ledger's folder.")
         until = getattr(self.reader, "limited", lambda: None)()
         if until:
             why["github"] = ("GitHub’s hourly allowance is used up. It answers again at "

@@ -55,7 +55,7 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 
 | Where | Name | Kind | Purpose |
 |---|---|---|---|
-| Host | `LEDGERSLAB_CONTROL_DB` | setting | control store path |
+| Host | `LEDGERSLAB_CONTROL_DB` | setting | control store path. Keep it on the ledger's disk (such as `/var/data/control.db`), or the history of control changes is lost at each release |
 | Host | `LEDGERSLAB_ADMIN_TOKEN` | secret | administrator password |
 | Host | `LEDGERSLAB_TOWER_INGEST_SECRET` | secret | 32+ random characters; same value as on GitHub |
 | Host | `LEDGERSLAB_TOWER_TOKEN` | secret | fine-grained read-only GitHub token for live PR, CI and review data |
