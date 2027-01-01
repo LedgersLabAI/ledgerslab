@@ -163,9 +163,11 @@ class GitHubApp:
         while True:
             batch = self._call("GET", f"/app/installations?per_page=100&page={page}", self._jwt())
             out.extend(batch)
-            if len(batch) < 100 or page >= 100:
+            if len(batch) < 100:
                 return out
             page += 1
+            if page > 1000:      # never a part of the list as if it were all of it
+                raise AppAuthError("GitHub listed more installations than can be read")
 
     def installation_repositories(self, installation: dict) -> list[dict]:
         """Repositories the customer authorised for one installation, read

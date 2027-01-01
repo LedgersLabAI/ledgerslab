@@ -141,3 +141,18 @@ def test_our_installation_is_found_after_the_first_hundred_accounts():
     assert report.installations_visible == 150 and report.read_only_verified and client is not None
     with pytest.raises(AppAuthError, match="exactly one"):
         select_installation(app, None)
+
+
+def test_a_list_of_installations_is_whole_or_refused():
+    app, ends = GitHubApp(APP_ID, PEM, transport=None), [10_250]
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        return [{"id": i} for i in range((n - 1) * 100, min(n * 100, ends[0]))]
+    app._call = page
+    assert len(app.installations()) == 10_250
+    ends[0] = 10_000                                     # the last page is full
+    assert len(app.installations()) == 10_000
+    ends[0] = 10 ** 9
+    with pytest.raises(AppAuthError, match="more installations"):
+        app.installations()

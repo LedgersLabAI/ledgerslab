@@ -180,6 +180,32 @@ def test_a_late_answer_leaves_nothing_for_the_next_installation(tmp_path, monkey
     with pytest.raises(LookupError, match="changed"):
         r.get("/repos/acme/app/issues")
     assert r.get("/repos/acme/app/issues") == "client"
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", "new")      # its own answer, not the late one
+
+
+def test_a_late_answer_cant_be_used_while_it_is_being_refused(tmp_path, monkeypatch):
+    r, _, _, _, _, _, _ = setup(tmp_path)
+    connection, sent, now, late = r._connections[CLIENT], [], [7], []
+    monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client(f"app-{iid}"))
+
+    def where():
+        if late:                                                    # the old read has its answer and looks again: the next one reads now
+            late.clear()
+            assert r.get("/repos/acme/app/issues") == "client"
+        return now[0], CLIENT
+    monkeypatch.setattr(connection, "where", where)
+
+    def opener(url, headers):
+        sent.append((url, headers["Authorization"], headers.get("If-None-Match")))
+        if len(sent) == 1:
+            now[0] = 8
+            assert r.get("/repos/acme/app/pulls") == "client"       # the next one is connected before the late answer is in
+            late.append(True)
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
     assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", None)
 
 
@@ -287,9 +313,9 @@ def test_a_read_keeps_the_token_it_was_given(tmp_path, monkeypatch):
     r, _, _, _, seen, _, _ = setup(tmp_path)
     real = PublicReader.get
 
-    def get(self, path, auth=None):
+    def get(self, path, auth=None, kept=None):
         self._minted = None
-        return real(self, path, auth)
+        return real(self, path, auth, kept)
     monkeypatch.setattr(PublicReader, "get", get)
     assert r.get("/repos/acme/app/issues") == "client" and seen[0][1] == "token app-1"
 
@@ -381,3 +407,12 @@ def test_a_short_colour_is_one_of_the_pages_settings_too():
     from runtime.jarvis_brain import page_look
     assert page_look("colour #0af; theme dark") == "colour #0af; theme dark"
     assert page_look("colour #0af1; theme dark") == page_look("colour #0a; theme dark") == "theme dark"
+
+
+@pytest.mark.parametrize("theirs, answer", [("Jos\u00e9 invoices", "Jose\u0301"), ("Jose\u0301 invoices", "JOS\u00c9"),
+                                            ("\u0935\u093f\u0926\u094d\u092f\u093e \u092c\u093f\u0932", "\u0935\u093f\u0926\u094d\u092f\u093e")])
+def test_a_clients_word_is_known_in_any_spelling_that_looks_the_same(theirs, answer):
+    from runtime.jarvis_brain import a_clients
+    held = {"tasks": [{"project": "Caliber", "title": theirs}]}
+    assert a_clients(answer, held, "do it") and not a_clients(answer, held, f"call me {answer}")
+    assert not a_clients("Jo", held, "do it") and not a_clients("\u0935\u0926", held, "do it")       # only part of a word
