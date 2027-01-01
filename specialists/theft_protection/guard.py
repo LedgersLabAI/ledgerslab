@@ -17,7 +17,7 @@ from specialists.wallet_screening.records import Payout
 
 from .alerts import AGENT, CRITICAL, HIGH, WARN, Desk, Send
 from .records import (APPROVED, COLD, HOT, PAID, REFUSED, WAITING, Approval, Call, Change, Estate,
-                      Move, Withdrawal, place)
+                      Move, Withdrawal, place, written)
 
 HOUR = 3600.0
 KEEP = 48 * HOUR  # how long payments and balances are remembered, so that a late one still counts
@@ -54,6 +54,7 @@ class Guard:
         self.desk = Desk(cases, send, clock, self._hold_everything, closer)
         self.known_theft: set[tuple[str, str]] = set()  # from the investigator's trace
         self._seen: set[str] = set()
+        self._judged: set[str] = set()  # payments judged in this run, and not only replayed
         self._out: dict[tuple, list[Move]] = defaultdict(list)  # by time
         self._balance: dict[tuple, list[tuple[float, Decimal]]] = defaultdict(list)
         self._failed: dict[tuple, deque[float]] = defaultdict(deque)
@@ -88,9 +89,10 @@ class Guard:
         hourly = wallet.kind == HOT and (m.chain, m.asset) in self.estate.assets \
             and (m.chain, m.receiver) not in self.estate.wallets
         if self._dealt_with(m):
-            if hourly:  # it still counts towards the hour that the next payment falls in
-                insort(self._out[(m.chain, m.sender)], m, key=lambda x: x.at)
+            if hourly:  # it still counts towards the hour of any payment that nobody had judged
+                self._drain(wallet, m)
             return
+        self._judged.add(m.name)
         self._judge(wallet, m)
         self.desk.record(f"payment:{m.name}", {"seen": m.at})
 
@@ -208,20 +210,24 @@ class Guard:
         if withdrawal not in self._matched:
             for _, _, body in self.cases.history(f"withdrawal:{withdrawal}"):
                 if "paid_by" in body.get("found", {}):
-                    self._matched[withdrawal] = body["found"]["paid_by"]
+                    *front, amount, n = body["found"]["paid_by"].split("|")
+                    # The first version kept the amount as the feed had written it.
+                    self._matched[withdrawal] = "|".join([*front, written(Decimal(amount)), n])
         return self._matched.get(withdrawal)
 
     def _drain(self, wallet, m: Move) -> None:
-        """Payments can arrive late or out of order, so this looks at every hour that ``m`` falls in."""
+        """Payments can arrive late or out of order, so this looks at every hour that ``m`` falls in. An
+        hour in which every payment is a replay was dealt with before the restart, so it says nothing."""
         where, limits = (m.chain, m.sender), self.estate.limits
         out = self._out[where]
         insort(out, m, key=lambda x: x.at)
         near = [x for x in out if m.at - HOUR < x.at < m.at + HOUR]
         hours = [[x for x in near if end - HOUR < x.at <= end] for end in sorted({x.at for x in near if x.at >= m.at})]
+        hours = [hour for hour in hours if any(x.name in self._judged for x in hour)]
         oldest = float(self._clock()) - KEEP
         while out and out[0].at < oldest:
             out.pop(0)
-        if m.usd is None:
+        if m.usd is None and m.name in self._judged:
             self.desk.raise_alert("TP-12", HIGH, wallet.name, "Payments with no known price left this wallet, "
                                   "so the hourly total is too low.", m.tx)
         for hour in hours:
@@ -233,7 +239,7 @@ class Guard:
                                       f"an hour{part}. Stop payouts, and move what is left to cold storage.",
                                       *dict.fromkeys(x.tx for x in hour))
                 break
-        same = max(([x for x in hour if x.receiver == m.receiver] for hour in hours), key=len)
+        same = max(([x for x in hour if x.receiver == m.receiver] for hour in hours), key=len, default=[])
         if len(same) >= limits.same_wallet_count:
             self.desk.raise_alert("TP-3", HIGH, wallet.name, f"{len(same)} payments went to {m.receiver} within "
                                   "an hour. A thief may be splitting the money to stay under a limit.",

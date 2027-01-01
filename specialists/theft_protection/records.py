@@ -29,6 +29,13 @@ def _positive(value, what: str) -> None:
         raise ValueError(f"{what} must be more than zero")
 
 
+def written(amount: Decimal) -> str:
+    """One way to write an amount, without rounding it."""
+    whole, _, part = f"{amount:f}".partition(".")
+    part = part.rstrip("0")
+    return f"{whole}.{part}" if part else whole
+
+
 @dataclass(frozen=True)
 class Move:
     """One payment on a chain. ``usd`` is None when there is no price, which is never read as zero.
@@ -65,9 +72,7 @@ class Move:
     @property
     def name(self) -> str:
         """``key`` as text, the same however the amount was written: 500 and 500.00 are one payment."""
-        whole, _, part = f"{self.amount:f}".partition(".")
-        part = part.rstrip("0")
-        return "|".join(str(p) for p in (*self.key[:5], f"{whole}.{part}" if part else whole, self.n))
+        return "|".join(str(p) for p in (*self.key[:5], written(self.amount), self.n))
 
 
 @dataclass(frozen=True)

@@ -123,7 +123,8 @@ class Desk:
             alert = _alert("TP-14", CRITICAL, "case file", "The case file can't be written, so withdrawals are "
                            "held. Repair it before restarting the agent.", (), float(self._clock()))
             if not self._offer(alert):
-                self.unsent.append(alert)  # in memory only, since there is nowhere to write it
+                self.unsent.append(alert)  # written down as soon as the file works, and opens no incident
+                self.unsaved.append((SUBJECT, {**asdict(alert), "evidence": [], "held_back": False, "summary": True}))
 
     def save(self) -> bool:
         while self.unsaved:

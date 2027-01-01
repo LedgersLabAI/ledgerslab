@@ -140,6 +140,40 @@ def test_replayed_payments_still_count_towards_a_drain(tmp_path):
     assert not casinos[0].alerts and casinos[1].rules() == {"TP-2"}
 
 
+@pytest.mark.parametrize("unseen", [0, 1, 2])
+def test_a_payment_missed_before_a_restart_counts_with_the_replayed_ones_in_any_order(tmp_path, unseen):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    asked = [first.request(f"w{i}", f"c{i}", 14_000, status=APPROVED) for i in range(3)]
+    paid = [pay(w.id, HOT, w.address, 14_000, at=NOW + i) for i, w in enumerate(asked)]
+    first.book.all += asked
+    for i, m in enumerate(paid):
+        if i != unseen:
+            first.guard.move(m)
+    assert not first.alerts
+    again = Casino(path, mark)
+    again.book = again.guard.book = first.book
+    for m in [paid[unseen]] + paid:  # the one that nobody had judged comes first
+        again.guard.move(m)
+    assert again.rules() == {"TP-2"}
+    third = Casino(path, mark)
+    third.book = third.guard.book = first.book
+    for m in paid:
+        third.guard.move(m)
+    assert not third.alerts
+
+
+def test_a_match_kept_by_the_first_version_still_holds():
+    c = Casino()
+    c.book.all.append(c.request(status=APPROVED))
+    m = pay("w1", HOT, address("home of c1"), "500.000000")
+    c.cases.note("withdrawal:w1", "theft-protection", {"paid_by": "|".join(str(part) for part in m.key)})
+    c.guard.move(m)
+    assert not c.alerts
+    c.guard.move(pay("second", HOT, address("home of c1"), 500))
+    assert c.rules() == {"TP-1"}
+
+
 def test_a_withdrawal_asked_for_after_the_payment_left_does_not_cover_it():
     c = Casino()
     c.book.all.append(c.request(status=APPROVED, at=NOW + 600))
@@ -232,6 +266,19 @@ def test_an_alert_about_the_case_file_is_offered_until_accepted():
     c.accept, c.cases.note, sent = True, note, len(c.alerts)
     c.guard.tick()
     assert {a.rule for a in c.alerts[sent:]} == {"TP-1", "TP-14"} and not c.guard.desk.unsent
+
+
+def test_an_alert_about_the_case_file_outlives_a_restart_once_the_file_works(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    c = Casino(path, mark)
+    c.accept, note, c.cases.note = False, c.cases.note, lambda *a: 1 / 0
+    c.guard.desk.record("withdrawal:w1", {"x": 1})
+    c.cases.note = note
+    c.guard.desk.tick()
+    again = Casino(path, mark)
+    assert [a.rule for a in again.guard.desk.unsent] == ["TP-14"] and not again.guard.desk.open
+    again.guard.desk.tick()
+    assert again.rules() == {"TP-14"} and not Casino(path, mark).guard.desk.unsent
 
 
 def test_an_incident_cannot_close_while_the_case_file_is_behind():
