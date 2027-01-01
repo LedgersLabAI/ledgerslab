@@ -182,6 +182,34 @@ def test_all_llm_switch_and_disabled_or_unassigned_models_are_refused(tmp_path):
     assert issubclass(ControlBlocked, BudgetRefused)
 
 
+@pytest.mark.parametrize("recorded", [True, False], ids=["agent run", "call attribution"])
+def test_the_red_team_counts_as_verify_in_the_registry_and_in_budgets(tmp_path, recorded):
+    """"redteam" can't be picked in Admin, so a registered model was always refused for it."""
+    from runtime.budget import CALL_ATTRIBUTION
+    store = Store()
+    run_id = store.db.execute(
+        "INSERT INTO worker_runs (task,agent_id,function,provider,vendor,model,started_at,"
+        "heartbeat_at) VALUES ('synthetic/lab#1','agt-1','redteam','openrouter','vendor-a',"
+        "'vendor-a/model-1',0,0)").lastrowid
+
+    def attack(name, *changes):
+        (tmp_path / name).mkdir()
+        c = control(tmp_path / name, *changes)
+        token = (WORKER_RUN_ID.set(run_id) if recorded else
+                 CALL_ATTRIBUTION.set(("agt-1", "redteam")))
+        try:
+            budget(store, c).reserve("openrouter", "vendor-a/model-1", "ok", 0, "synthetic/lab#1")
+        finally:
+            (WORKER_RUN_ID if recorded else CALL_ATTRIBUTION).reset(token)
+        return gate(c).request_block("openrouter", "vendor-a/model-1", "redteam")
+
+    assert attack("all", enabled()) is None
+    with pytest.raises(ControlBlocked, match="not assigned to verify"):
+        attack("no-verify", enabled(functions=["build", "improve"]))
+    with pytest.raises(ControlBlocked, match="function:verify week budget"):
+        attack("budget", enabled(), {"budget": "function:verify", "windows": {"week": 0.0001}})
+
+
 # ----------------------------------------------------------------- budgets ---
 
 def test_concurrent_reservations_cannot_exceed_a_budget(tmp_path):

@@ -21,6 +21,7 @@ code goes only to the companies AJ approved for it.
 from __future__ import annotations
 
 import copy
+import http.client
 import json
 import logging
 import math
@@ -123,7 +124,7 @@ def _get(probe: AJLayerProvider, path: str) -> dict:
     try:
         status, body = probe.transport("GET", probe._url(path), {"Authorization": f"Bearer {probe._key}"},
                                        None, LOOK_TIMEOUT_S)
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:    # the last: cut off part-way
         raise LayerDown(type(exc).__name__) from None
     if status == 0 or status >= 500:
         raise LayerDown(f"HTTP {status}")
