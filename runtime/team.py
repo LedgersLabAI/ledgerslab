@@ -22,6 +22,10 @@ by invitation only, with no billing for now.
   stays administrator-only, so a new route cannot open to members by
   accident (deny by default).
 
+- With ``LEDGERSLAB_SIGNUP=open`` (#447) anyone with a Google or GitHub account
+  may sign up, as a member with a workspace of their own (``workspaces.py``).
+  Someone an administrator removed can't sign up again.
+
 The feature is off unless ``LEDGERSLAB_TEAM_SIGNIN=on`` and at least one
 provider's client ID and secret are set: ``LEDGERSLAB_GITHUB_CLIENT_ID`` and
 ``LEDGERSLAB_GITHUB_CLIENT_SECRET``, or ``LEDGERSLAB_GOOGLE_CLIENT_ID`` and
@@ -61,7 +65,9 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]{1,64}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,
 ID_COLUMN = {"github": "github_id", "google": "google_sub"}
 
 # The only routes a member may reach. Everything else needs an administrator.
-MEMBER_PATHS = frozenset({"/", "/team.js", "/api/team/me", "/logout"})
+MEMBER_PATHS = frozenset({"/", "/team.js", "/team.css", "/api/team/me", "/api/workspace", "/api/workspace/refresh",
+                          "/auth/github/link", "/logout"})
+SIGNUPS_A_DAY = 200  # with open sign-up: a flood of new accounts stops here
 
 
 class TeamError(ValueError):
@@ -203,6 +209,9 @@ class Invites:
                 as_role = {"admin": "an administrator", "member": "a member"}[waiting["role"]]
                 raise TeamError(f"{waiting['login']} is already invited as {as_role}:"
                                 " remove that invitation first, then invite again")
+            # A removed person's row keeps their account id, whoever is invited by that name next.
+            db.execute("UPDATE invites SET login_key=login_key || '#' || invite_id WHERE login_key=? AND active=0"
+                       " AND (github_id IS NOT NULL OR google_sub IS NOT NULL)", (key,))
             db.execute(
                 "INSERT INTO invites(login_key,login,github_id,role,active,invited_by,invited_at,invite_id,invited_as)"
                 " VALUES (?,?,NULL,?,1,?,?,?,?) ON CONFLICT(login_key) DO UPDATE SET login=excluded.login,"
@@ -214,23 +223,51 @@ class Invites:
                        (now, "invite", login, role, actor[:80], invite_id))
         return {"login": login, "role": role}
 
-    def remove(self, invite_id, actor: str) -> bool:
+    def remove(self, invite_id, actor: str, also=None) -> bool:
         """End exactly one invitation, by its id. A name won't do: after a
-        rename, one person's name can be the one another was invited by."""
+        rename, one person's name can be the one another was invited by.
+
+        ``also(provider, account id)`` ends what else the person had, before
+        the removal is saved: if it fails, they aren't removed either, so
+        removing them again finishes both."""
         if not isinstance(invite_id, str) or not invite_id:
             raise TeamError("say which invitation to remove, by its id")
         now = self.clock()
         with self._write() as db:
-            row = db.execute("SELECT login FROM invites WHERE active=1 AND invite_id=?", (invite_id,)).fetchone()
+            row = db.execute("SELECT login, github_id, google_sub FROM invites WHERE active=1 AND invite_id=?",
+                             (invite_id,)).fetchone()
             if row is None:
                 return False
+            for provider, column in ID_COLUMN.items():
+                if also and row[column] is not None:
+                    also(provider, row[column])
             db.execute("UPDATE invites SET active=0, removed_at=? WHERE invite_id=?", (now, invite_id))
             db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,?,?,NULL,?,?)",
                        (now, "remove", row["login"], actor[:80], invite_id))
         return True
 
-    def admit(self, account_id, login: str, provider: str = "github") -> tuple[str, str] | None:
+    def _sign_up(self, db, account_id, login: str, column: str) -> None:
+        """Let a person nobody invited in as a member, unless an administrator
+        removed them, or withdrew an invitation for this name."""
+        key, now = invite_key(login), self.clock()
+        if db.execute(f"SELECT 1 FROM invites WHERE active=0 AND ({column}=? OR (login_key=? AND github_id IS NULL"
+                      " AND google_sub IS NULL))", (account_id, key)).fetchone():
+            return
+        if db.execute("SELECT count(*) FROM invite_history WHERE action='sign-up' AND ts>?",
+                      (now - 86400,)).fetchone()[0] >= SIGNUPS_A_DAY:
+            return
+        # A name can pass from one account to another. The earlier person's row
+        # keeps their account id, so what was decided about them still holds.
+        db.execute("UPDATE invites SET login_key=login_key || '#' || invite_id WHERE login_key=?", (key,))
+        invite_id = secrets.token_hex(16)
+        db.execute(f"INSERT INTO invites(login_key,login,{column},role,active,invited_by,invited_at,invite_id,invited_as)"
+                   " VALUES (?,?,?,'member',1,'sign-up',?,?,?)", (key, login, account_id, now, invite_id, login))
+        db.execute("INSERT INTO invite_history(ts,action,login,role,actor,invite_id) VALUES (?,'sign-up',?,'member',?,?)",
+                   (now, login, login[:80], invite_id))
+
+    def admit(self, account_id, login: str, provider: str = "github", signup: bool = False) -> tuple[str, str] | None:
         """(role, invitation id) of an invited person signing in, or None.
+        With ``signup``, someone nobody invited becomes a member.
 
         The invite for the login (or address) they sign in with comes first (so
         a new invite for a renamed account, with a new role, takes effect); an
@@ -243,8 +280,11 @@ class Invites:
             row = db.execute("SELECT * FROM invites WHERE active=1 AND login_key=?"
                              f" AND ({column} IS NULL OR {column}=?)", (key, account_id)).fetchone()
             if row is None:
-                row = db.execute(f"SELECT * FROM invites WHERE active=1 AND {column}=?",
-                                 (account_id,)).fetchone()
+                mine = f"SELECT * FROM invites WHERE active=1 AND {column}=?"
+                row = db.execute(mine, (account_id,)).fetchone()
+                if row is None and signup:
+                    self._sign_up(db, account_id, str(login), column)
+                    row = db.execute(mine, (account_id,)).fetchone()
                 if row is None:
                     return None
             older = db.execute(f"SELECT login, invite_id FROM invites WHERE active=1 AND {column}=? AND login_key<>?",
@@ -272,6 +312,12 @@ class Invites:
         access = self.access(account_id, provider)
         return access[0] if access else None
 
+    def customers(self) -> dict:
+        """{invitation id: (provider, account id)} of the members who have signed in and still may."""
+        with self._db() as db:
+            rows = db.execute("SELECT invite_id, github_id, google_sub FROM invites WHERE active=1 AND role='member'").fetchall()
+        return {r["invite_id"]: (p, str(r[c])) for r in rows for p, c in ID_COLUMN.items() if r[c] is not None}
+
     def people(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute("SELECT invite_id, invited_as, login, role, active, invited_by, invited_at, last_seen, removed_at,"
@@ -293,7 +339,8 @@ class TeamSessions:
     def __init__(self, clock=time.time, secret: bytes | None = None):
         self.clock = clock
         self._secret = secret or secrets.token_bytes(32)
-        self._tokens: dict[str, tuple[str | None, float]] = {}  # sid -> (token, expiry)
+        self._tokens: dict[str, tuple[str | None, float, str | None]] = {}  # sid -> (token, expiry, its GitHub login)
+        self._links: dict[str, str] = {}  # sid -> the state of a "Connect GitHub" it started
         self._lock = threading.Lock()
 
     def _mac(self, payload: str) -> str:
@@ -310,7 +357,8 @@ class TeamSessions:
         with self._lock:
             # Every session is listed here, so signing out (``end``) revokes it.
             self._tokens = {k: v for k, v in self._tokens.items() if v[1] > self.clock()}
-            self._tokens[sid] = (token, expiry)
+            self._links = {k: v for k, v in self._links.items() if k in self._tokens}
+            self._tokens[sid] = (token, expiry, login if token else None)
         return f"{body}.{self._mac(body)}"
 
     def read(self, cookie_header: str | None) -> dict | None:
@@ -338,9 +386,40 @@ class TeamSessions:
             entry = self._tokens.get(sid)
         return entry[0] if entry and entry[1] > self.clock() else None
 
+    def github(self, sid: str) -> str | None:
+        """The GitHub login this session may ask GitHub as, or None."""
+        with self._lock:
+            entry = self._tokens.get(sid)
+        return entry[2] if entry and entry[0] and entry[1] > self.clock() else None
+
+    def expect_link(self, sid: str, state: str) -> None:
+        """This session went to GitHub to connect it. Coming back, the session
+        cookie is missing (SameSite=Strict), so the one-time state names it."""
+        with self._lock:
+            if sid in self._tokens:
+                self._links[sid] = state
+
+    def linking(self, state: str) -> str | None:
+        with self._lock:
+            return next((sid for sid, s in self._links.items() if s == state), None) if state else None
+
+    def link(self, sid: str, token: str | None, login: str | None, state: str | None = None) -> bool:
+        """Keep (or, with None, drop) the GitHub token of a session. With
+        ``state``, only if that is still the newest "Connect GitHub" it started."""
+        with self._lock:
+            if state is not None and self._links.get(sid) != state:
+                return False
+            self._links.pop(sid, None)
+            entry = self._tokens.get(sid)
+            if entry is None or entry[1] <= self.clock():
+                return False
+            self._tokens[sid] = (token, entry[1], login)
+            return True
+
     def end(self, sid: str | None) -> None:
         with self._lock:
             self._tokens.pop(sid or "", None)
+            self._links.pop(sid or "", None)
 
 
 # ------------------------------------------------------------ OAuth sign-in ---
@@ -445,6 +524,17 @@ class GitHubSignIn(_SignIn):
         return {"id": github_id, "login": login}, token
 
 
+    def ask(self, token: str, path: str):
+        """GitHub's answer to a read made as the person, or (status, None)."""
+        status, raw = self._call("GET", API + path, {
+            "Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-quadrahelm"}, None)
+        try:
+            return status, json.loads(raw) if status == 200 else None
+        except ValueError:
+            return 502, None
+
+
 class GoogleSignIn(_SignIn):
     """Sign in with Google (OpenID Connect): who the person is, nothing else.
 
@@ -508,4 +598,9 @@ def team_from_env(state_path: str, transport, env=os.environ) -> dict | None:
     if not any(flows.values()):
         raise TeamError("team sign-in needs a GitHub or Google client ID and client secret")
     base = state_path if state_path != ":memory:" else "ledgerslab"
-    return {"invites": Invites(f"{base}-team.db"), "sessions": TeamSessions(), **flows}
+    signup = env.get("LEDGERSLAB_SIGNUP", "").strip().lower()
+    if signup not in ("", "off", "open"):
+        raise TeamError("LEDGERSLAB_SIGNUP must be open or off")
+    from .workspaces import Workspaces
+    return {"invites": Invites(f"{base}-team.db"), "sessions": TeamSessions(), "signup": signup == "open",
+            "workspaces": Workspaces(f"{base}-workspaces.db"), **flows}

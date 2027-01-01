@@ -64,7 +64,7 @@
     }
 
     // ---- step 2: choose
-    function choose(root, s, alive) {
+    function choose(root, s, alive, wanted) {
       const box = h("div", {class: "qd-list"}), count = h("span", {class: "muted", role: "status"}), say = h("p", {class: "muted", role: "status"});
       const find = h("input", {type: "search", class: "search", placeholder: "Find a repository", "aria-label": "Find a repository", on: {input: () => draw()}});
       const next = button("Next", () => go(at(3)), "btn primary");
@@ -123,6 +123,10 @@
           const d = await api("/api/jarvis/github/repositories", undefined, {soft: true});
           if (!alive()) return;
           all = (d.installations || []).flatMap((i) => i.repositories.map((r) => ({repository: r.repository, installation: i.installation, private: r.private, language: r.language, manage: i.manage_url, own: /^(aj78607860|ledgerslabai)\/ledgerslab$/i.test(r.repository)})));
+          // Asked for by name in the conversation: it arrives already ticked.
+          const named = wanted && !draft.repos.has(key(wanted)) ? all.find((x) => key(x.repository) === key(wanted) && !x.own) : null;
+          if (named) draft.repos.set(key(named.repository), {...named});
+          wanted = null;                                  // once: unticked, it stays unticked when the list is read again
           for (const r of draft.repos.values()) { const found = all.find((x) => key(x.repository) === key(r.repository)); if (found) { r.manage = found.manage; if (!r.about) look(r); } else draft.repos.delete(key(r.repository)); }
           draw();
         } catch (err) { if (alive()) box.replaceChildren(trouble(err, load)); }
@@ -306,7 +310,7 @@
         const chosen = [...draft.repos.values()], ready = chosen.length && chosen.every((x) => x.about);
         const now = step === 2 ? 2 : step >= 3 && !ready ? 2 : step === 4 && draft.perPr == null ? 3 : step || 1;
         if (!s.ready && now < 4) body.append(notReady(s));
-        inner = [connect, choose, limits, confirm][Math.min(now, 4) - 1](body, s, alive) || {};
+        inner = [connect, choose, limits, confirm][Math.min(now, 4) - 1](body, s, alive, r.q.get("repo")) || {};
       }
       load();
       return {update: () => { if (inner && inner.update) inner.update(); }, leave: () => { gone = true; leave(); }};
