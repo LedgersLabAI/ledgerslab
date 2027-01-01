@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
-MAX_TOKENS = 600
+MAX_TOKENS = 600          # a budget policy may cap max_output_tokens: a higher figure here could be refused outright
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
@@ -318,7 +318,25 @@ class Brain:
             transcript.append("This was spoken, and your answer will be spoken: one to three short sentences.")
         transcript.append("ADMINISTRATOR: " + text[:2000])
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_commands import EmptyAnswer, blank, empty_envelope, empty_value, unusable
         head = len(transcript)  # the time, the screen and the request are always kept
+        asked_again = False
+
+        def nothing(step):
+            # Nothing usable came back. The Layer is told, so it learns which model to leave out, and may pick
+            # another for the one further try. A second failure is reported by the caller, not shown as an answer.
+            nonlocal asked_again
+            # Which model and how much it wrote, never what it wrote.
+            log.warning("unusable reply: model=%s output_tokens=%s truncated=%s",
+                        re.sub(r"[^\w./:-]", "", str(getattr(done, "model", "")))[:80],
+                        getattr(done, "output_tokens", None), getattr(done, "truncated", False))
+            if grade:
+                grade(call_id, False)
+            if asked_again or step == self.max_steps - 1:
+                raise EmptyAnswer()
+            asked_again = True
+            transcript.append("RESULT: your last reply had nothing in it to read. Reply again with one short, complete "
+                              "JSON object, and put your words in \"answer\".")
         for step in range(self.max_steps):
             while len("\n\n".join(transcript)) > MAX_PROMPT and len(transcript) > head + 1:
                 del transcript[head]  # drop the oldest reads first
@@ -331,34 +349,31 @@ class Brain:
             assistant._count(done)
             grade, call_id = getattr(assistant.provider, "grade", None), getattr(done, "call_id", None)
             move = _parse(done.text)
-            from .jarvis_commands import (
-                EmptyAnswer,
-                blank,
-                empty_envelope,
-                empty_value,
-                unusable,
-            )
             if move is None:
                 reply = (done.text or "").strip()
-                if unusable(reply) or blank(reply[:1200]):
-                    # Nothing usable came back: a failure the caller reports,
-                    # not an answer. No second call is made for it.
-                    raise EmptyAnswer()
+                cut_off = getattr(done, "truncated", False) and re.match(r"(```\w*\s*)?\{", reply)
+                if cut_off or unusable(reply) or blank(reply[:1200]):
+                    nothing(step)
+                    continue
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
+                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                if ui and (empty_value(move["answer"]) or blank(reply[:1200])):
+                    return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
                     prose = (done.text or "").strip()
                     if not empty_envelope(prose) and not blank(prose[:1200]):
                         # Prose that merely contains an empty example object
                         # is a real answer: show the prose.
                         return {"reply": prose[:1200]}
-                    raise EmptyAnswer()
+                    nothing(step)
+                    continue
                 if blank(reply[:1200]):
-                    raise EmptyAnswer()
+                    nothing(step)
+                    continue
                 missing(jarvis, move.get("ability"))
-                return {"reply": reply[:1200],
-                        "ui": changes(move.get("do")) + opened(move.get("open"), state)}
+                return {"reply": reply[:1200], "ui": ui}
             if "command" in move:
                 command = str(move["command"]).strip()[:2100]
                 result = run_command(command)

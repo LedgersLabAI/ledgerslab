@@ -13,17 +13,20 @@ from .tracing import Trace
 
 CLEAR, HOLD, ESCALATE = "clear", "hold", "escalate"
 RISKY_SOURCES = ("mixer", "mixing", "tumbler", "darknet", "ransom", "hack", "theft", "stolen",
-                 "exploit", "scam", "fraud", "terror")
+                 "exploit", "scam", "fraud", "terror", "abuse", "malware", "illicit", "privacy",
+                 "special measures")
 PROVIDERS = ("chainalysis", "arkham", "trm")
 
 
 @dataclass(frozen=True)
 class Policy:
     """What the compliance officer may set. The sanctions rules, and holding
-    until all three providers have answered, are not settings."""
+    until every provider in use has answered, are not settings. Chainalysis is
+    always in use; leaving another out is a choice that every case records."""
     hold_level: str = "high"
     source_check_usd: Decimal = Decimal(10000)
     min_explained_pct: int = 70
+    providers: tuple[str, ...] = PROVIDERS
 
     def __post_init__(self):
         if self.hold_level not in ("low", "medium", "high"):
@@ -32,6 +35,10 @@ class Policy:
             raise ValueError("source_check_usd must be zero or more")
         if type(self.min_explained_pct) is not int or not 0 <= self.min_explained_pct <= 100:
             raise ValueError("min_explained_pct must be a whole number from 0 to 100")
+        if (type(self.providers) is not tuple or "chainalysis" not in self.providers
+                or not all(name in PROVIDERS for name in self.providers)
+                or len(set(self.providers)) != len(self.providers)):
+            raise ValueError("providers must be chainalysis, alone or with arkham and trm, once each")
 
     @classmethod
     def load(cls, text: str) -> "Policy":
@@ -44,6 +51,10 @@ class Policy:
                 data["source_check_usd"] = Decimal(str(data["source_check_usd"]))
             except InvalidOperation:
                 raise ValueError("source_check_usd must be a number") from None
+        if "providers" in data:
+            if not isinstance(data["providers"], list):
+                raise ValueError("providers must be a list")
+            data["providers"] = tuple(data["providers"])
         return cls(**data)
 
 
@@ -69,7 +80,7 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
         found.append(Reason(rule, outcome, text))
 
     answered = {r.provider: r for r in reports}
-    for name in PROVIDERS:
+    for name in policy.providers:
         report = answered.get(name)
         if report is None or report.status != OK:
             add("WS-1", HOLD, f"{name} has no finished answer"
@@ -93,6 +104,12 @@ def decide(policy: Policy, payout: Payout, reports: list[Report], traces: list[T
                         if any(word in f"{name} {kind}".lower() for word in RISKY_SOURCES)})
         if risky:
             add("WS-8", HOLD, "the trace reaches a high-risk source: " + ", ".join(risky))
+    if not traces:  # without a trace, the providers' own view of the sources has to do
+        for report in reports:
+            names = [e.category for e in report.exposures] + [report.owner or "", report.owner_type or ""]
+            risky = sorted({n for n in names if any(word in n.lower() for word in RISKY_SOURCES)})
+            if risky:
+                add("WS-8", HOLD, f"{report.provider} reports a high-risk source: " + ", ".join(risky))
     if payout.usd >= policy.source_check_usd:
         if not traces:
             add("WS-6", HOLD, "no source of funds trace for a withdrawal of this size")

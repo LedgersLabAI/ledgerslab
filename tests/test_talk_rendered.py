@@ -368,6 +368,49 @@ def test_the_typing_box_never_covers_a_panel(page, width, height):
     assert covered == []
 
 
+@pytest.mark.parametrize("width,height", [(1440, 900), (952, 719), (800, 600)])
+def test_a_long_answer_stays_above_the_typing_box_beside_an_open_screen(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    said = "what is blocked, and who does each of those tasks need to hear from today"
+    answers(page, {said: {"reply": "Four tasks are blocked. " + "This one waits for a person to answer a question. " * 12,
+                          "proposal": proposal("P1")}})
+    page.evaluate("() => { location.hash = '#/agents'; }")
+    page.wait_for_function("() => document.getElementById('space').classList.contains('open')")
+    if page.locator("#ask").is_hidden():
+        page.click("#kbd")
+    type_in(page, said)
+    page.wait_for_selector("#acts button")
+    page.wait_for_timeout(500)
+    words, foot, shown, line = page.evaluate("""() => { const box = (id) => document.getElementById(id).getBoundingClientRect(), it = document.getElementById('it');
+      const last = Math.max(...[...document.querySelectorAll('#talkbox > *')].map((e) => e.getBoundingClientRect().bottom));
+      return [last, box('foot').top, it.clientHeight, parseFloat(getComputedStyle(it).lineHeight)]; }""")
+    assert words <= foot
+    assert shown >= 2 * line - 1        # still readable, and it scrolls to the rest
+
+
+@pytest.mark.parametrize("width", [1440, 1206, 952, 800, 390])
+def test_long_names_in_settings_stay_inside_their_card(page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["sources"].update(controls="saved here, not yet published", why={"controls": "Set LEDGERSLAB_CONTROL_PUBLISH_TOKEN_FOR_THIS_HOST to publish."})
+        route.fulfill(response=answer, body=json.dumps(body))
+    page.route("**/api/jarvis/state*", state)
+    page.goto(page.base + "/#/settings")
+    page.reload()
+    page.wait_for_function("() => (document.querySelector('.src-list') || {}).textContent?.includes('PUBLISH_TOKEN')")
+    page.wait_for_timeout(700)
+    out, column = page.evaluate("""() => { const list = document.querySelector('.src-list'), card = list.closest('.panel').getBoundingClientRect(), out = [];
+      const walk = document.createTreeWalker(list, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) { const r = document.createRange(); r.selectNodeContents(walk.currentNode);
+        for (const b of r.getClientRects()) if (b.right > card.right - 8 || b.left < card.left + 8) out.push(walk.currentNode.data.slice(0, 40)); }
+      return [out, Math.min(...[...list.querySelectorAll('li > div')].map((d) => d.getBoundingClientRect().width))]; }""")
+    assert out == []
+    assert column >= 130                # the words keep a readable width beside the status
+
+
 @pytest.mark.parametrize("width", [320, 390])
 def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
     page.context.clear_cookies()
@@ -379,3 +422,20 @@ def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
     assert card[0] >= 14 and card[1] <= width - 14
     for inside in (button, field):
         assert inside[0] >= card[0] + 14 and inside[1] <= card[1] - 14
+
+
+@pytest.mark.parametrize("width,height,screen", [(320, 568, ""), (360, 640, ""), (390, 844, ""), (800, 600, "spend"), (1440, 900, "spend")])
+def test_the_hint_in_the_typing_box_is_never_cut(page, width, height, screen):
+    page.set_viewport_size({"width": width, "height": height})
+    if screen:
+        page.evaluate("(s) => { location.hash = '#' + s; }", screen)
+        page.wait_for_selector("#space.open")
+    if not page.locator("#ask-text").is_visible():
+        page.click("#kbd")
+    page.wait_for_timeout(700)
+    hint, needs, room = page.evaluate("""() => { const t = document.getElementById('ask-text'), s = getComputedStyle(t), c = document.createElement('canvas').getContext('2d');
+      c.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+      return [t.placeholder, c.measureText(t.placeholder).width, t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)]; }""")
+    assert hint and needs <= room, (hint, needs, room)
+    if width in (390, 1440):
+        assert hint == "Type to Quadrahelm"

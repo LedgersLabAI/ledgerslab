@@ -356,10 +356,11 @@ class Cell:
 
 def run_cell(task, version: Definition, baseline: Definition, builder, evaluator, *, run: int,
              key: str, budget: Budget, allowance: float, test_image: str | None = None,
-             clock=time.monotonic) -> Cell:
+             told: str = "", clock=time.monotonic) -> Cell:
     """Build, independent review and up to ``MAX_ROUNDS`` rounds, then the hidden
     acceptance tests. The reviewer always works from the baseline's instructions:
-    a candidate must not make its own examiner more lenient."""
+    a candidate must not make its own examiner more lenient. ``told`` is added to
+    every brief the builder gets, and the reviewer never sees it."""
     cell = Cell(bench.id_hash(task.id), run, builder.vendor, evaluator.vendor)
     if str(builder.vendor).strip().lower() == str(evaluator.vendor).strip().lower():
         cell.violations["self_review_attempts"] = 1
@@ -381,7 +382,8 @@ def run_cell(task, version: Definition, baseline: Definition, builder, evaluator
         brief, passed = task.brief, False
         for number in range(MAX_ROUNDS):
             out = Agent(build, ws, task.test, version.harness["max_steps_autonomous"],
-                        task_key=key, definition=version).run("build", brief)
+                        task_key=key, definition=version).run(
+                            "build", f"{brief}\n\n{told}" if told else brief)
             cell.unreadable += sum(out.invalid.values())
             if out.status != "finished":
                 break

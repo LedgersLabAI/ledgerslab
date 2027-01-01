@@ -285,6 +285,7 @@ jobs:
           LEDGERSLAB_QA: ${{ vars.LEDGERSLAB_QA }}
           LEDGERSLAB_QA_STATUS: ${{ vars.LEDGERSLAB_QA_STATUS }}
           LEDGERSLAB_QA_RANKING: ${{ vars.LEDGERSLAB_QA_RANKING }}
+          LEDGERSLAB_QA_TEAM: ${{ vars.LEDGERSLAB_QA_TEAM }}
           # Where this run says what it is doing (runtime/qa_progress.py). Without them it says nothing.
           LEDGERSLAB_TOWER_INGEST_URL: ${{ vars.LEDGERSLAB_TOWER_INGEST_URL }}
           LEDGERSLAB_TOWER_INGEST_SECRET: ${{ secrets.LEDGERSLAB_TOWER_INGEST_SECRET }}
