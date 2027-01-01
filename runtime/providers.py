@@ -355,11 +355,16 @@ class Provider:
             error.kind, error.status, error.limit = str(kind), status, limit_source(body)[0]
             # Of the last attempt alone, so of no use once an earlier one was also sent.
             error.generation = generation_id(body) if sent == 1 else None
+            self._refused(error, body)
             raise error
         try:
             return json.loads(body)
         except ValueError:
             raise ProviderError(f"{self.name} returned non-JSON") from None
+
+    def _refused(self, error: ProviderError, body: bytes) -> None:
+        """A service that says whether a refused request reached a model marks the
+        error here."""
 
     def _url(self, path: str) -> str:
         return f"https://{self.host}{path}"
@@ -571,13 +576,15 @@ class AJLayerProvider(Provider):
     TIERS = ("fast", "standard", "smart")
     # Ledger's Lab's vendor names (what independence is judged on) and the
     # Layer's provider names, where they differ.
-    LAYER_NAMES = {"x-ai": "xai"}
-    VENDOR_NAMES = {"xai": "x-ai"}
+    LAYER_NAMES = {"x-ai": "xai", "moonshotai": "moonshot", "z-ai": "zai"}
+    VENDOR_NAMES = {layer: ours for ours, layer in LAYER_NAMES.items()}
 
     def __init__(self, base_url: str, budget: Budget, tier: str = "standard",
                  data_class: str = "personal", purpose: str = "quadrahelm",
                  pin: str | None = None, model_pin: str | None = None,
-                 encoded: bool = False, person_chooses: bool = False, **kw):
+                 encoded: bool = False, person_chooses: bool = False,
+                 listed_as: str | None = None, reseller: str | None = None,
+                 effort: str | None = None, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
@@ -585,7 +592,12 @@ class AJLayerProvider(Provider):
         ``model_pin``: one exact model of that vendor, when wanted.
         ``encoded``: send the body base64-encoded, for requests that carry
         source code (the Layer must be new enough to accept it).
-        ``person_chooses``: each call follows ``choosing_models`` instead of ``data_class``."""
+        ``person_chooses``: each call follows ``choosing_models`` instead of ``data_class``.
+        ``listed_as``: the name this pinned model has in the spend controls and the
+        control registry, instead of the tier.
+        ``reseller``: the company the Layer buys the pinned model from, when that is
+        not its maker. ``pin`` stays the maker, which is what independence is judged on.
+        ``effort``: how hard the model may think; None leaves it at its own default."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -594,6 +606,11 @@ class AJLayerProvider(Provider):
         if model_pin is not None and (pin is None
                                       or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}", model_pin)):
             raise ValueError("a model pin needs a vendor pin and a plain model ID")
+        if (listed_as or reseller) and model_pin is None:
+            raise ValueError("a listed name or a reseller needs a model pin")
+        if reseller and not model_pin.startswith(f"{pin}/"):
+            raise ValueError("a resold model is named vendor/model, by the pinned vendor")
+        self.tier, self.reseller, self.effort = tier, reseller, effort
         self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
@@ -616,7 +633,7 @@ class AJLayerProvider(Provider):
         self._last = threading.local()
         if kw.get("transport", urllib_transport) is urllib_transport:
             kw["transport"] = no_redirect_transport
-        super().__init__(tier, budget, **kw)
+        super().__init__(listed_as or tier, budget, **kw)
 
     @classmethod
     def canonical(cls, vendor: str | None) -> str | None:
@@ -638,22 +655,42 @@ class AJLayerProvider(Provider):
     def _request(self, system, messages, max_tokens):
         self._last.cost, self._last.vendor, self._last.call_id = None, None, None
         self._last.answered = None
-        payload = {"system": system, "messages": messages, "tier": self.model,
+        payload = {"system": system, "messages": messages, "tier": self.tier,
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
+        if self.effort:
+            payload["effort"] = self.effort
         if self.person_chooses:
             payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
             if company_choice() and not self.pin:
                 payload["providers"] = [company_choice()]
         if self.pin:
-            payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
+            payload["providers"] = [self.reseller or self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
                 payload["model"] = self.model_pin
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         if self.encoded:
             headers["X-AJ-Body-Encoding"] = "base64"
         return self._post("/v1/complete", headers, payload)
+
+    # Refusals made before any model wrote an answer: out of credit, a missing key, a
+    # limit. A timeout, or a server error behind the Layer, may still have been billed.
+    UNBILLED = frozenset({"quota", "rate_limit", "auth", "not_configured", "too_costly", "app_limit"})
+
+    def _refused(self, error, body):
+        """The Layer names every try. When none of them can have cost anything, the
+        call is not counted, so one company's empty account can't use up a pull
+        request's limit."""
+        try:
+            data = json.loads(body)
+            tries = [t["outcome"] for t in data["attempts"]]
+            free = data["error"] in self.UNBILLED and all(
+                t in self.UNBILLED or t.startswith("skipped:") for t in tries)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        if free:
+            error.possibly_billed = False
 
     def _encode(self, body):
         # The edge in front of the Layer refuses bodies that hold SQL or shell
@@ -672,7 +709,9 @@ class AJLayerProvider(Provider):
             tin = tout = None        # no believable cost and no usage: nothing to price, so unknown
         vendor = data.get("provider")
         if isinstance(vendor, str) and re.fullmatch(r"[a-z0-9_-]{1,40}", vendor):
-            self._last.vendor = self.VENDOR_NAMES.get(vendor, vendor)
+            # A resold model counts as its maker's only when the reply names that exact model.
+            resold = self.reseller and vendor == self.reseller and data.get("model") == self.model_pin
+            self._last.vendor = self.pin if resold else self.VENDOR_NAMES.get(vendor, vendor)
             model, how = data.get("model"), data.get("selection")
             self._last.answered = {
                 "company": vendor,
