@@ -72,6 +72,19 @@ NEGATORS = (r"(?:not|no|never|isn'?t|wasn'?t|aren'?t|weren'?t|don'?t|didn'?t|can
 MOCKING = r"(?:^|\s)/s(?:\s|$)|🙄|🤡|yeah right|thanks for nothing|si claro|ja klar|so-called"
 FIXED = r"fixed|sorted|resolved now|finally (?:arrived|paid|got)|arrived now|solucionado|resolvido|gelost|cozuldu"
 CLAIM = r"\b(?:my|mine|me|i|i'?m|anyone else'?s?|mi|meu|minha|mein|meine)\b"
+# The only words that are ever kept, so that nobody's name can be. Leave out any word that is also a name.
+SUBJECTS = frozenset("""
+account affiliate app baccarat banned bet bets betting blackjack bonus bonuses bookmaker breach cashback cashout casino
+casinos closed complaint compliance court crash crypto customers deposit deposits dividend down esports exploit fairness
+fees fined football fraud giveaway hack hacked jackpot jackpots kyc launch lawsuit leaderboard leak legal licence
+license licenced licensed limits livestream lottery maintenance market markets merger odds outage partnership payout
+payouts poker prediction refund refunds regulation regulator regulators rewards rigged roulette rtp sanctions scam
+settlement slots sponsor sponsorship sportsbook stablecoin stablecoins streamer streamers support tax token
+tokens tournament unlicensed update verification vip voided wager wagering withdrawal withdrawals
+apuesta apuestas cuenta estafa fraude licencia multa regulador retiro retiros torneo
+aposta apostas conta golpe imposto licenca saque saques torneio
+auszahlung einzahlung gluckspiel konto lizenz steuer strafe wette wetten
+bahis bonusu cekim hesap lisans vergi yatirim""".split())
 CHEER, ANGER = r"🔥|🚀|🎉|❤|😍", r"😡|🤬|🤮|👎"
 
 

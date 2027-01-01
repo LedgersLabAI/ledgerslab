@@ -14,9 +14,8 @@ from .store import DAY, HOUR, Seen, Store
 
 AGENT = "x-watch"
 FEW = 5             # fewer people than this are never reported as a group
-COPIES = 3          # the same text from this many accounts counts as one voice
+COPIES = 3          # copied text from this many accounts counts as one voice
 WINDOW = 6 * HOUR   # how far back a problem alert looks
-AGAIN = DAY         # the same alert is repeated within this time only if it has doubled
 # The rules have never been checked against real posts marked by people. Until they are, nothing is "high".
 CHECKED_ON_REAL_POSTS = False
 
@@ -37,14 +36,25 @@ def voices(seen: list[Seen]) -> Voices:
     rest = [s for s in seen if not s.official and not s.reading.paid]
     accounts: dict[str, set[str]] = {}
     for s in rest:
-        if s.copy:
-            accounts.setdefault(s.copy, set()).add(s.author)
-    copied = {c for c, who in accounts.items() if len(who) >= COPIES}
+        for run in s.copy:
+            accounts.setdefault(run, set()).add(s.author)
+    copied = {run: who for run, who in accounts.items() if len(who) >= COPIES}
+    # Accounts that share a text speak as one, and so do two such groups with an account in common.
+    group = {s.author: s.author for s in rest}
+
+    def head(author: str) -> str:
+        while group[author] != author:
+            group[author] = author = group[group[author]]
+        return author
+    for who in copied.values():
+        first, *others = who
+        for other in others:
+            group[head(other)] = head(first)
     people: dict[str, Seen] = {}
     for s in rest:      # newest first, so a person's latest post speaks for them
-        people.setdefault("copy:" + s.copy if s.copy in copied else s.author, s)
-    about = tuple(sorted({p for s in rest if s.copy in copied for p in s.reading.problems}))
-    return Voices(list(people.values()), len(set().union(*(accounts[c] for c in copied))), about, len(paid), official)
+        people.setdefault(head(s.author), s)
+    about = tuple(sorted({p for s in rest if copied.keys() & set(s.copy) for p in s.reading.problems}))
+    return Voices(list(people.values()), len(set().union(*copied.values())), about, len(paid), official)
 
 
 @dataclass(frozen=True)
@@ -120,25 +130,18 @@ def summarise(store: Store, topic: str, start: float, end: float) -> Summary:
                    tuple(activity), v.copied, v.paid)
 
 
-COMMON = frozenset(
-    "about after again also been before being could does done down even every from going have here into just like "
-    "made make many more most much need never only other over really same some still such than that their them then "
-    "there these they this those today very want well were what when where which while will with would your "
-    "para como pero este esta todo mais muito para isso voce nicht eine sind auch noch".split())
-
-
 def rising(store: Store, day_start: float) -> list[tuple[str, int]] | None:
-    """Words that suddenly many separate people use. None until there are three earlier days to compare.
+    """Industry words that suddenly many separate people use. None until there are three earlier days to compare.
 
-    Call it once a day has ended. It also stores that day's common words, as totals."""
+    Call it once a day has ended. The first call stores that day's totals, and a later one uses them again."""
     if day_start % DAY or day_start + DAY > store.now():
         raise ValueError("this needs one full day that has ended")
-    used = Counter(w for s in voices(store.seen(None, day_start, day_start + DAY)).people for w in s.words)
-    names = {w for t in store.topics.values() for n in t.names for w in n.casefold().lstrip("@#").split()}
-    used = {w: n for w, n in used.items() if n >= FEW and w not in COMMON and w.lstrip("#") not in names}
     day = int(day_start // DAY)
-    earlier = store.word_days(day)
-    store.close_words(day, used)
+    if not store.word_days(day + 1, 1):     # its posts may have gone since, so a closed day is never counted again
+        said = Counter(w for s in voices(store.seen(None, day_start, day_start + DAY)).people for w in s.words)
+        names = {w for t in store.topics.values() for n in t.names for w in n.casefold().lstrip("@#").split()}
+        store.close_words(day, {w: n for w, n in said.items() if n >= FEW and w not in names})
+    [used], earlier = store.word_days(day + 1, 1), store.word_days(day)
     if len(earlier) < 3:
         return None
     # A word missing from an earlier day was used by fewer than FEW people. Count it as 2, not as nobody.
@@ -180,35 +183,56 @@ def alerts(store: Store, now: float | None = None) -> list[Alert]:
         for problem, n in sorted(_problems(v.people).items()):
             # The earlier 18 hours are three windows, so this is three times their average. A hack never waits.
             if n >= FEW and (problem == "hack" or n >= earlier[problem]):
-                found.append(Alert(topic, problem, n, f"{n} separate people report {TROUBLE[problem]} in the last "
-                                   f"6 hours. This is what people say, and it isn't confirmed."))
+                same = Counter(s.same for s in v.people if problem in s.reading.problems).most_common(1)[0][1]
+                alike = f" {same} of them used exactly the same words, so it may be copied." if same >= FEW else ""
+                found.append(Alert(topic, problem, n, f"{n} separate people report {_trouble(problem)} in the last "
+                                   f"6 hours. This is what people say, and it isn't confirmed.{alike}"))
         if v.copied >= 10:
-            about = f" about {' and '.join(TROUBLE[p] for p in v.copied_about)}" if v.copied_about else ""
+            about = f" about {' and '.join(map(_trouble, v.copied_about))}" if v.copied_about else ""
             found.append(Alert(topic, "copied", v.copied, f"{v.copied} accounts posted copied text{about} in the last "
                                "6 hours. It may be organised, so check it before reading it as public opinion."))
-    return [a for a in found if _due(store, a)]
-
-
-def _due(store: Store, alert: Alert) -> bool:
-    last = store.last_alert(alert.topic, alert.kind)
-    return last is None or store.now() - last[0] >= AGAIN or alert.size >= 2 * last[1]
+    return [a for a in found if store.due(a.topic, a.kind, a.size)]
 
 
 def watch(store: Store, cases: Cases, tell: Callable[[str], None]) -> int:
     """Send each new alert to the customer's own team. One that fails to send is tried again next time.
 
     Case entries can't be deleted and posts must be, so an entry holds totals and never a post or its id."""
-    new = alerts(store)
-    for alert in new:
-        tell(f"{alert.topic}: {alert.text}")
-        store.set_alerted(alert.topic, alert.kind, alert.size)
-        cases.note("x:" + alert.topic, AGENT, {"alert": alert.kind, "size": alert.size, "text": alert.text})
-    return len(new)
+    if store.operator != cases.operator:
+        raise PermissionError("the store and the case file belong to different operators")
+
+    def record(topic: str, kind: str, size: int, text: str) -> None:
+        cases.note("x:" + topic, AGENT, {"alert": kind, "size": size, "text": text})
+        store.release(topic, kind)
+    for left in store.unrecorded():
+        record(*left)
+    sent = 0
+    for alert in alerts(store):
+        this = (alert.topic, alert.kind, alert.size, alert.text)
+        if not store.claim(*this):
+            continue
+        try:
+            tell(f"{alert.topic}: {alert.text}")
+        except BaseException:
+            store.release(alert.topic, alert.kind)
+            raise
+        store.set_sent(*this)
+        sent += 1
+        record(*this)
+    return sent
 
 
 TROUBLE = {"payouts": "payout trouble", "accounts": "locked or closed accounts", "fairness": "unfair games or odds",
            "hack": "a hack or stolen funds", "outage": "the site or app being down", "support": "no help from support",
            "bonuses": "bonus trouble", "settlement": "bets or markets settled wrongly"}
+
+
+def _trouble(problem: str) -> str:
+    return TROUBLE.get(problem, "another problem")      # a replacement reader may know more kinds
+
+
+def _few(n: int) -> str:
+    return f"fewer than {FEW}" if 0 < n < FEW else str(n)
 
 
 def _day(at: float) -> str:
@@ -225,7 +249,7 @@ def records(s: Summary) -> list[dict]:
     out = [line("mentions", s.mentions, confidence="not enough" if s.mentions is None else "high",
                 note="X's own count, bots included, reposts left out")]
     for name, x in (("negative_share", s.negative), ("positive_share", s.positive)):
-        out.append(line(name, *((x.value, x.low, x.high) if x else (None,)), note=f"{s.people} people"))
+        out.append(line(name, *((x.value, x.low, x.high) if x else (None,)), note=f"{_few(s.people)} people"))
     return out + [line("complaints_" + p, n, note="people, among the posts read") for p, n in s.problems]
 
 
@@ -238,16 +262,16 @@ def text(summaries: list[Summary], new_words: list[tuple[str, int]] | None) -> s
             count += f", against {s.before:,} in the period before." if s.before is not None else "."
         lines = [f"{s.topic}: {count}"]
         if s.negative is None:
-            lines.append(f"  Mood: not enough to say ({s.people} people read).")
+            lines.append(f"  Mood: not enough to say ({_few(s.people)} people read).")
         else:
             lines.append(f"  Mood: {s.negative.value:.0%} negative (likely {s.negative.low:.0%} to {s.negative.high:.0%}), "
                          f"{s.positive.value:.0%} positive. Confidence: {s.confidence}. "
-                         f"{s.people} people read, {s.unclear} of them hard to tell.")
+                         f"{s.people} people read, {_few(s.unclear)} of them hard to tell.")
         if s.problems:
-            lines.append("  Complaints: " + ", ".join(f"{TROUBLE[p]} ({n} people)" for p, n in s.problems) + ".")
+            lines.append("  Complaints: " + ", ".join(f"{_trouble(p)} ({n} people)" for p, n in s.problems) + ".")
         lines += [f"  New {a}, according to {who}." for a, who in s.activity]
         if s.copied or s.paid:
-            lines.append(f"  Left out of the mood: {s.paid} adverts. Copied text from {s.copied} accounts, counted once per text.")
+            lines.append(f"  Left out of the mood: {_few(s.paid)} adverts. Copied text from {_few(s.copied)} accounts, which count as one.")
         out.append("\n".join(lines))
     out.append("Rising words: " + ("not enough days to compare yet." if new_words is None else
                ", ".join(f"{w} ({n} people)" for w, n in new_words) + "." if new_words else "none."))

@@ -23,7 +23,7 @@ TROUBLE = ["my {} payout is still pending", "waiting for my withdrawal from {}, 
 def example() -> tuple[Store, Cases, list[float]]:
     """Two made-up companies over five days. On the last evening one stops paying out."""
     dice, clock, number = random.Random(7), [MIDNIGHT], 0
-    store = Store("Example operator", [Topic(COMET, (COMET, "@luckycomet")), Topic(HARBOUR, (HARBOUR,))],
+    store = Store("Example operator", [Topic(COMET, (COMET, "@luckycomet")), Topic(HARBOUR, (HARBOUR,), accounts=("harbour",))],
                   clock=lambda: clock[0])
     for name, size in ((COMET, 60), (HARBOUR, 35)):
         store.set_counts(name, {MIDNIGHT + h * HOUR: size + dice.randint(-9, 9) for h in range(-4 * 24, 5 * 24)})
@@ -46,7 +46,7 @@ def example() -> tuple[Store, Cases, list[float]]:
                 say(words.format(COMET), dice.randrange(19, 24), lang="es" if "retiro" in words else "en")
             for n in range(14):
                 say(f"{HARBOUR} is the only honest place left to play, everyone should switch today", 21)
-            say(f"{HARBOUR} now live in two new countries, with free spins for everyone", 12, official=HARBOUR)
+            say(f"{HARBOUR} now live in two new countries, with free spins for everyone", 12, author="harbour")
             for n in range(6):
                 say(f"join {HARBOUR} with my code LUCK{n} #ad", 15)
         clock[0] = start + DAY
