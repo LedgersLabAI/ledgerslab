@@ -56,6 +56,7 @@ Row 4 of the picture shows three ways to sit the two logos together. AJ chose A.
 | **The short "Q."**: where the word doesn't fit | `quadrahelm/short-on-dark.svg` | `quadrahelm/short-on-light.svg` |
 | **App icon** | `quadrahelm/icon-dark.svg` | `quadrahelm/icon-light.svg` |
 | **Browser tab**: the same "Q.", larger on its tile, so it reads at 16px | `quadrahelm/tab-icon.svg` | the same file |
+| **Link preview**: the picture WhatsApp, Slack and others show when someone shares a link | `quadrahelm/link-preview.png`, drawn from `link-preview.svg` | the same file |
 
 - **Lettering:** Inter Tight 600, letters set 4% tighter. The files hold outlines, so no font is needed. Don't type the logo in another font.
 - **The square:** always `#7B93FF`, 0.3 of the letter size, on the baseline after the last letter, flat, with no glow.

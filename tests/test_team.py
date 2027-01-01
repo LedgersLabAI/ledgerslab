@@ -1102,3 +1102,30 @@ def test_the_newest_sign_in_replaces_the_one_before_it_in_that_browser(hosted):
     _, cookies, _ = _call_raw_callback(base, "code-sam")
     team = {"Cookie": next(c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c).split(";")[0]}
     assert password("wrong password!") == (401, []) and _call(base, "/api/team/me", headers=team)[0] == 200
+
+
+def _preview_tags(base, path="/", host=HOST):
+    """What a link preview reads, signed out: follow the redirect, then the page's tags."""
+    status, headers, body = _call(base, path, headers={"Host": host, "User-Agent": "WhatsApp/2.24"})
+    if status == 303:
+        status, _, body = _call(base, headers["Location"], headers={"Host": host, "User-Agent": "WhatsApp/2.24"})
+    assert status == 200
+    return dict(re.findall(r'<meta property="(og:[a-z:_]+)" content="([^"]*)">', body.decode()))
+
+
+def test_a_shared_link_shows_the_logo_without_signing_in(hosted):
+    tags = _preview_tags(hosted["base"])
+    page = _call(hosted["base"], "/login", headers={"Host": HOST})[2].decode()
+    assert f"<title>{tags['og:title']}</title>" in page and "og:description" not in tags   # the page's own words, nothing added
+    assert tags["og:image"] == f"http://{HOST}/link-preview.png"
+    status, headers, picture = _call(hosted["base"], "/link-preview.png", headers={"Host": HOST})
+    assert status == 200 and headers["Content-Type"] == "image/png"
+    assert picture[:8] == b"\x89PNG\r\n\x1a\n" and len(picture) < 300_000   # WhatsApp skips large pictures
+    size = tuple(int.from_bytes(picture[at:at + 4], "big") for at in (16, 20))
+    assert size == (1200, 630) == (int(tags["og:image:width"]), int(tags["og:image:height"]))
+
+
+def test_the_preview_never_names_a_host_that_is_not_ours(hosted):
+    assert _call(hosted["base"], "/login", headers={"Host": "evil.example"})[0] == 403
+    page = _call(hosted["base"], "/login", headers={"Host": HOST + ':1"><script>'})[2]
+    assert b"{{origin}}" not in page and b'"><script>' not in page

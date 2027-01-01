@@ -525,7 +525,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     from .bugs import CODE_FAULTS, misunderstood
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     team = (hosting or {}).get("team")
-    public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
+    public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/link-preview.png", "/healthz",
               "/auth/status"}
     assets = {
         "/login": ("text/html; charset=utf-8", "login.html"),
@@ -549,6 +549,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
         "/jarvis-map.js": ("text/javascript; charset=utf-8", "jarvis-map.js"),
         "/jarvis-mark.svg": ("image/svg+xml", "jarvis-mark.svg"),
+        "/link-preview.png": ("image/png", "logos/quadrahelm/link-preview.png"),
         "/github-mark.svg": ("image/svg+xml", "github-mark.svg"),
         "/tower.css": ("text/css; charset=utf-8", "tower.css"),
         "/tower.js": ("text/javascript; charset=utf-8", "tower.js"),
@@ -736,11 +737,14 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             return f"; HttpOnly; SameSite={same_site}; Path={path}" + (
                 "; Secure" if hosting["secure"] else "")
 
+        def _origin(self):
+            """This site's own address, as the reader asked for it. Callers check the host first."""
+            secure = hosting is not None and hosting["secure"]
+            host, _, port = self.headers.get("Host", "").partition(":")
+            return f"{'https' if secure else 'http'}://{host.lower()}{':' + port if port.isdigit() and not secure else ''}"
+
         def _callback_uri(self, provider):
-            host = self.headers.get("Host", "").partition(":")[0].lower()
-            scheme = "https" if hosting["secure"] else "http"
-            port = self.headers.get("Host", "").partition(":")[2]
-            return f"{scheme}://{host}{':' + port if port and not hosting['secure'] else ''}/auth/{provider}/callback"
+            return f"{self._origin()}/auth/{provider}/callback"
 
         def _hop(self, location, cookies=()):
             """A tiny same-origin page that moves on to ``location``: after
@@ -899,6 +903,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         return self._json(400, {"error": "unknown window"})
                     self._json(200, found)
                 return None
+            if parsed.path == "/login":
+                # Link previews need the picture's full address, so the page is given this site's own.
+                kind, file = assets["/login"]
+                page = (ASSETS / file).read_bytes()
+                return self._reply(200, kind, page.replace(b"{{origin}}", self._origin().encode()))
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
                 return self._reply(200, kind, (ASSETS / file).read_bytes())
