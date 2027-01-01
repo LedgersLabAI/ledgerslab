@@ -287,22 +287,34 @@ def test_too_many_reactions_to_check_for_a_veto_means_not_given(hub):
     assert given(hub) == []
 
 
+def unparsable(text: str) -> list[int]:
+    """The lines of a workflow whose value GitHub can't read: unquoted with ": " in it, or
+    with more text after its closing quote. Not a whole YAML parser, which isn't installed."""
+    bad, block = [], None                              # the indent of a "|" or ">" block we are inside
+    for n, line in enumerate(text.splitlines(), 1):
+        indent = len(line) - len(line.lstrip())
+        if block is not None and (not line.strip() or indent > block):
+            continue
+        block = None
+        found = re.match(r"""\s*(?:- )?(?:[\w.-]+|"[^"]*"|'[^']*'):\s+(.*)$""", line)
+        if not found:
+            continue
+        value = re.split(r"\s#", found[1])[0].strip()
+        if re.fullmatch(r"[|>][+-]?", value):
+            block = indent
+        elif value[:1] in ("'", '"'):
+            if not re.fullmatch(r"""(?:'(?:[^']|'')*'|"(?:[^"\\]|\\.)*")(?:\s+#.*)?""", found[1].strip()):
+                bad.append(n)
+        elif value[:1] not in ("{", "[", "&", "*", "#") and ": " in value:
+            bad.append(n)
+    return bad
+
+
 def test_no_workflow_has_a_value_github_cannot_parse():
-    """An unquoted value that holds ": " is not YAML: GitHub then refuses the whole file (lessons.yml, #394)."""
-    bad = []
-    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-        block = None                                   # the indent of a "|" or ">" block we are inside
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            indent = len(line) - len(line.lstrip())
-            if block is not None and (not line.strip() or indent > block):
-                continue
-            block = None
-            found = re.match(r"\s*(?:- )?[\w.-]+:\s+(.*)$", line)
-            if not found:
-                continue
-            value = re.split(r"\s#", found[1])[0].strip()
-            if re.fullmatch(r"[|>][+-]?", value):
-                block = indent
-            elif value[:1] not in "\"'{[&*#" and ": " in value:
-                bad.append(f"{path.name}:{n}")
-    assert bad == []
+    """GitHub refuses the whole file for one such value (lessons.yml, #394)."""
+    for line in ("run: pip --only-binary=:all: -r x", '- "run": pip --only-binary=:all: -r x', 'run: "echo hi" :all: x'):
+        assert unparsable(line) == [1], line
+    for line in ('run: "echo: hi"', "if: 'a: b'", "run: |\n  a: b: c", "run: echo hi", "- 'run': echo", 'x: "a # b"'):
+        assert unparsable(line) == [], line
+    assert {p.name: bad for p in sorted((ROOT / ".github/workflows").glob("*.yml"))
+            if (bad := unparsable(p.read_text(encoding="utf-8")))} == {}

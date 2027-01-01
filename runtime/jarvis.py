@@ -92,6 +92,12 @@ def _iso(value):
 # GitHub access
 # --------------------------------------------------------------------------
 
+class _GitHubOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The token goes along with a redirect, so only GitHub's own API is followed.
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if newurl.startswith(API + "/") else None
+
+
 class PublicReader:
     """Anonymous GET client for public repositories, used only when no
     ``LEDGERSLAB_TOWER_TOKEN`` is configured. Conditional requests (ETag) do
@@ -102,18 +108,30 @@ class PublicReader:
     def __init__(self, opener=None, clock=time.time, reserve=3):
         self._opener = opener or self._urlopen
         self._cache: dict[str, tuple[str, object]] = {}
+        self._moved: dict[str, str] = {}   # a renamed repository's address, so each read isn't also a redirect
         self.remaining = None
         self.reset_at = None
         self.clock = clock
         self.reserve = reserve
         self._lock = threading.Lock()
 
+    def _headers(self) -> dict:
+        return {}
+
+    def limited(self) -> float | None:
+        """When GitHub answers again, if this hour's allowance is used up."""
+        with self._lock:
+            used_up = self.remaining is not None and self.remaining <= self.reserve
+            return self.reset_at if used_up and (self.reset_at or 0) > self.clock() else None
+
     @staticmethod
     def _urlopen(url, headers):
         req = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=20, context=ssl.create_default_context()) as r:
-                return r.status, dict(r.headers), r.read()
+            opener = urllib.request.build_opener(
+                urllib.request.HTTPSHandler(context=ssl.create_default_context()), _GitHubOnly)
+            with opener.open(req, timeout=20) as r:
+                return r.status, {**dict(r.headers), "X-Final-Url": r.geturl()}, r.read()
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers or {}), exc.read()
 
@@ -124,10 +142,11 @@ class PublicReader:
                     and (self.reset_at or 0) > self.clock() and cached is None):
                 raise LookupError("anonymous GitHub rate limit reserve reached")
             headers = {"Accept": "application/vnd.github+json", "User-Agent": "ledgerslab-jarvis",
-                       "X-GitHub-Api-Version": "2022-11-28"}
+                       "X-GitHub-Api-Version": "2022-11-28", **self._headers()}
             if cached:
                 headers["If-None-Match"] = cached[0]
-        status, response_headers, raw = self._opener(API + path, headers)
+            url = self._moved.get(path, API + path)
+        status, response_headers, raw = self._opener(url, headers)
         lower = {k.lower(): v for k, v in response_headers.items()}
         with self._lock:
             if "x-ratelimit-remaining" in lower:
@@ -141,11 +160,48 @@ class PublicReader:
             if status >= 400:
                 raise LookupError(f"GitHub GET returned HTTP {status}")
             value = json.loads(raw) if raw else None
+            final = lower.get("x-final-url") or url
+            if final != url and final.startswith(API + "/") and len(self._moved) < 1000:
+                self._moved[path] = final
             if lower.get("etag"):
                 self._cache[path] = (lower["etag"], value)
                 if len(self._cache) > 500:
                     self._cache.pop(next(iter(self._cache)))
             return value
+
+
+class TokenReader(PublicReader):
+    """GET client with ``LEDGERSLAB_TOWER_TOKEN``. GitHub allows an account's tokens
+    a fixed number of requests an hour, together. An unchanged answer (304) to an
+    authenticated conditional request isn't counted, so asking every few seconds
+    costs only what changed. Without it, the polls alone used up the hour."""
+
+    def __init__(self, token, opener=None, clock=time.time):
+        super().__init__(opener, clock, reserve=0)
+        self._token = token
+
+    def __repr__(self):
+        return "TokenReader(<redacted>)"
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"token {self._token}"}
+
+
+class GitHubRefused(RuntimeError):
+    """GitHub answered a change with a refusal, so this is a plain answer, not an unknown result."""
+
+    def __init__(self, method, status):
+        super().__init__(f"GitHub {method} returned HTTP {status}")
+        self.status = status
+
+    def words(self) -> str:
+        why = ("this host's GitHub key isn't accepted any more. It needs replacing" if self.status == 401 else
+               "this host's GitHub key isn't allowed to change this repository, or GitHub is limiting it just now"
+               if self.status in (403, 429) else
+               "this host's GitHub key can't see that item or this repository" if self.status == 404 else
+               "it pointed to another address, which wasn't followed" if 300 <= self.status < 400 else
+               "GitHub wouldn't take the change as it was" if self.status < 500 else "GitHub itself had a fault")
+        return f"GitHub refused that step (HTTP {self.status}): {why}."
 
 
 class IssueWriter:
@@ -184,8 +240,17 @@ class IssueWriter:
             headers["Content-Type"] = "application/json"
             data = json.dumps(body).encode()
         status, raw = self.transport(method, API + self.base + rel, headers, data, 30.0)
-        if status >= 400 and not (method == "DELETE" and status == 404):
-            raise RuntimeError(f"GitHub {method} returned HTTP {status}")
+        if status in (307, 308) or (method == "GET" and status in (301, 302)):
+            # A moved repository answers with its new address. Nothing else follows it (the host's transport
+            # never does): one step, to the same item on GitHub's own API only.
+            try:
+                moved = str(json.loads(raw).get("url", ""))
+            except (ValueError, AttributeError, TypeError):
+                moved = ""
+            if re.fullmatch(re.escape(API) + r"/repositories/[0-9]+" + re.escape(rel), moved):
+                status, raw = self.transport(method, moved, headers, data, 30.0)
+        if status >= 300 and not (method == "DELETE" and status == 404):
+            raise GitHubRefused(method, status)
         return json.loads(raw) if raw else {}
 
     def issue(self, number):
@@ -511,7 +576,12 @@ class Jarvis:
         if not (agent_task or budget_failure):
             return None
         repo = self.tower.projects.get(project)
-        if not (repo and self.key and self.bot and current.get("updated_at")):
+        if not (self.key and self.bot):
+            missing = " and ".join(name for name, have in (("LEDGERSLAB_PILOT_HANDOVER_KEY", self.key),
+                                                           ("LEDGERSLAB_PILOT_BOT_LOGIN", self.bot)) if not have)
+            return (f"I can't check what this task has left to spend, because this host has no {missing}. "
+                    "Hold kept. To release it anyway, remove the `needs-human` label on GitHub.")
+        if not (repo and current.get("updated_at")):
             return unknown
         try:
             gh = SimpleNamespace(repo=repo, base="", get=lambda path: self._repo_get(project, path))
@@ -1156,6 +1226,10 @@ class Jarvis:
         only (never a value), so Settings says what to fix instead of a bare
         status. Unknown stays unknown: nothing here invents a figure."""
         why = {}
+        until = getattr(self.reader, "limited", lambda: None)()
+        if until:
+            why["github"] = ("GitHub’s hourly allowance is used up. It answers again at "
+                             f"{datetime.fromtimestamp(until, timezone.utc):%H:%M} UTC.")
         if snapshot.get("ledger", {}).get("status") != "connected":
             why["ledger"] = ("This host has no readable run ledger, so spending is unknown (not zero). "
                              "Usually no run has sent its records here: runs send them only to the address in "
@@ -1174,7 +1248,9 @@ class Jarvis:
                                    "(needs LEDGERSLAB_CONTROL_ISSUE, LEDGERSLAB_CONTROL_KEY and "
                                    "LEDGERSLAB_CONTROL_PUBLISH_TOKEN).")
             elif status == "failed":
-                why["controls"] = ("The last control change could not be published to the control issue; "
+                error = self.centre.publication.get("error")
+                why["controls"] = ("The last control change could not be published to the control issue"
+                                   + (f" ({error})" if error else "") + "; "
                                    "check LEDGERSLAB_CONTROL_PUBLISH_TOKEN can write to it, then save the change again.")
             elif status != "confirmed":
                 why["controls"] = ("Not yet confirmed that the hosted runners have the current controls: "
@@ -1318,6 +1394,15 @@ class Jarvis:
             self._pending[token] = {"action": action, "expires": self.clock() + 300, "summary": summary,
                                     "owner": owner}
         return {"token": token, "summary": summary, "kind": action["kind"]}
+
+    def stop_switch(self) -> dict:
+        """The master kill switch as this host holds it: on, off or unknown (None), and whether the runs on
+        GitHub have been told. Never an error: a question about it must not fail the answer."""
+        try:
+            _, state = self.centre.store.current()
+            return {"on": bool(state["master_stop"]), "told GitHub": self.centre.publication.get("status")}
+        except Exception:
+            return {"on": None, "told GitHub": None}
 
     def on_confirm(self, token, callback):
         """Call ``callback`` once this proposal is confirmed and done (it must not raise or wait)."""

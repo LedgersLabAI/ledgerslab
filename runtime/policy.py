@@ -26,6 +26,9 @@ MAX_UNREADABLE_REPLIES = 10
 # in prose three times running is not following the reply format, and every
 # such reply is billed: stop and hand the task to another vendor sooner.
 MAX_PROSE_IN_A_ROW = 3
+# Replies cut off at their full length, in a row. Each bills a whole reply, and a model
+# told once to be shorter that is cut off again is stuck (#429: six in a row, $0.99).
+MAX_CUT_OFF_IN_A_ROW = 2
 SILENT_FAILURE = "the model kept sending empty replies"
 UNREADABLE_FAILURE = "the model kept sending unreadable replies"
 BROKEN_MODEL = (SILENT_FAILURE, UNREADABLE_FAILURE)

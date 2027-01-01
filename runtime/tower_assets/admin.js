@@ -76,7 +76,10 @@
       $("confirm").close();
       pending = null;
       if (result.publication && result.publication.status === "failed") {
-        showError("Saved locally as version " + result.version + ", but publication to hosted runners FAILED. Hosted runs keep the previous state until it is published.");
+        showError("Saved locally as version " + result.version + ", but publication to hosted runners FAILED" + pubReason(result.publication) + ". Hosted runs keep the previous state until it is published.");
+      }
+      if (result.publication && result.publication.status === "waiting") {
+        showError("Saved and applied on this host as version " + result.version + ". It reaches hosted runners once GitHub lets this host read the signed controls. It tries every minute.");
       }
       await refresh();
     } catch (e) {
@@ -86,6 +89,8 @@
     }
   });
   function showError(text) { const b = $("load-error"); b.textContent = text; b.hidden = !text; }
+
+  const pubReason = (pub) => pub.error ? " (" + pub.error + ")" : "";
 
   // ---- rendering
   function render() {
@@ -100,7 +105,7 @@
       : pub.status === "not configured" ? "" : "bad");
     pubEl.textContent = pub.status === "not configured" ? "Hosted runners: publication not configured"
       : pub.status === "confirmed" ? (pub.version === view.control.version ? "Hosted runners: v" + pub.version + " confirmed" : "Hosted runners: v" + pub.version + " (behind)")
-      : "Hosted runners: publication " + pub.status;
+      : "Hosted runners: publication " + pub.status + pubReason(pub);
     $("observed").textContent = "Updated " + new Date(view.observed_at * 1000).toLocaleTimeString();
     if (!s) { showError("Control state cannot be verified. The runtime fails closed until it can."); return; }
 

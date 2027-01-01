@@ -11,7 +11,7 @@
   const HUSH = "(?:shut up|shut it|stop talking|stop speaking|(?:be|go|keep|stay) (?:quiet|silent))";
   const whole = (x) => new RegExp("^" + LEAD + x + TAIL + "$");
   const QUIET = [whole(HUSH), whole("(?:stop|quiet|silence|hush|shush|enough|mute)"), new RegExp("(?:^|\\s)" + HUSH + "$")];
-  const OFF = [whole("(?:bye(?: bye)?|goodbye|good bye|good ?night|log ?out|sign ?out|switch off|turn off|go to sleep|stop listening|end (?:the )?conversation|that'?s all|we'?re done|i'?m done)"), whole("(?:thanks?|thank you) that'?s all")];
+  const OFF = [whole("(?:bye(?: bye)?|goodbye|good bye|good ?night|switch off|turn off|go to sleep|stop listening|end (?:the )?conversation|that'?s all|we'?re done|i'?m done)"), whole("(?:thanks?|thank you) that'?s all")];
   // "quiet": silent at once, still listening for its name. "off": the microphone closes. "Stop everything" is
   // neither: it goes to Quadrahelm, which asks before it stops the agents.
   const order = (text) => { const t = plain(text); return QUIET.some((r) => r.test(t)) ? "quiet" : OFF.some((r) => r.test(t)) ? "off" : ""; };
@@ -23,7 +23,8 @@
   // Is this its own voice, picked up by the microphone? Most of the words are ones it has just said.
   function echo(text, spoken) {
     // "Call me AJ" is mostly made of the words in "I'll call you AJ", but it is never Quadrahelm that says it.
-    if (["rename", "sound"].includes((about(text) || {}).do)) return false;
+    // Nor "sign out", though an answer may just have used those words.
+    if (["rename", "sound"].includes((about(text) || {}).do) || (basic(text) || {}).do === "leave") return false;
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
@@ -124,28 +125,59 @@
   // Clear words for moving about, from any screen: {do, to, say} or null. Only a plain "open the ledger" counts.
   // "Show me why 34 is blocked" and anything longer goes to the conversation.
   const ALSO = {ledger: "ledger|spending|spend|costs?|money", tasks: "work|tasks?|all work", qa: "qa|q a|qa reviews?|reviews?|quality", prs: "prs?|p rs?|pull requests?", replay: "history|replay", agents: "agents?|team|workforce", controls: "safety|controls?|stop switches", projects: "projects?|repositories|repos",
-    "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help page",
+    "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help|help page",
     merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
+  // "Close …", when it can only mean what is open: "the screen", "that task panel", "everything", or a screen by name.
+  // "Close the task", "close 34" and "close the pull request" are about the work itself, and "shut everything down"
+  // is about stopping it: neither is taken here.
+  const OPEN = /^(?:(?:the|this|that|my|our|your|these|those|all|any|an?|every|whole|other|current|open) )*(?:(.+) )?(?:screens?|pages?|panels?|windows?|tabs?|pop ?ups?)$/, BARE = ["ledger", "settings", "guide", "log", "replay", "journal", "performance", "map", "you", "more", "tour"];
+  function shuts(t, screens) {
+    const m = t.match(/^(close|hide|dismiss|shut|minimi[sz]e|exit|leave|get (?:rid|out) of)(?: out of)? (.+)$/); if (!m) return false;
+    const plainly = /^(?:close|hide|dismiss)$/.test(m[1]), open = m[2].match(OPEN), name = open ? open[1] || "" : m[2].replace(/^(?:the|this|that|my|our) /, "");
+    if (!open && !plainly) return false;
+    if (open ? !name || /^(?:task|issue|pr|p r|pull request|agent|project)(?: (?:number )?\d{1,6})?$/.test(name) : /^(?:everything|all|it all|all of (?:it|them)|them all)$/.test(name)) return true;
+    return Object.keys(screens).some((k) => (open || BARE.includes(k)) && (plain(screens[k]) === name || k === name || !!ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(name)));
+  }
   function place(text, screens) {
-    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|for me|again|thanks|thank you)$/g, "");
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just|can we|could we) )+/, "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
-    if (/^(?:close(?: (?:it|this|that))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
+    if (shuts(t, screens)) return {do: "home", say: "Here's everything."};
+    if (/^(?:close(?: (?:it|(?:this|that)(?: one)?))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
     if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
+    if (/^(?:(?:match|follow|use|(?:switch|change|go)(?: it)?(?: back)? to) (?:my |the )?(?:system|device)(?:'s)?(?: (?:theme|mode|appearance|settings?))?)$/.test(t)) return {do: "theme", to: "system", say: "Done. Light or dark now follows your device."};
     const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
     const named = m[2].replace(/^(?:the|my|our) /, ""), to = Object.keys(screens).find((k) => plain(screens[k]) === named || k === named || (ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(named)));
     if (!to) return null;
     return m[1] === "focus on" ? {do: "focus", to, say: `Just ${screens[to]}. Say “show me everything” to come back.`} : {do: "place", to, say: `Here's ${screens[to]}.`};
   }
-  // Orders that must work whether or not a model answers: {do: quiet | bye | music | here | tour | who | record, ...} or null.
+  // Signing out, the whole of what you said: "can you sign out for me?", "log me out of here". "Sign off" may mean approve.
+  const LEAVE = new RegExp("^(?:(?:go ahead and|i need to|let me|i want you to) )?(?:(?:log|sign)(?: me| us)? ?out|log(?: me)? off)(?: (?:of|from) (?:here|this|it|" + NAME + "|(?:the |this |my )?(?:site|app|page|platform|account|session)))?$");
+  // The switches in Settings, by the names they have there.
+  const SWITCHES = [["speakAll", "(?:read|reading|speak|speaking)(?: out)? (?:every|all(?: the| your| of your)?|your) (?:reply|replies|answers?)(?: to me)?(?: (?:aloud|out loud))?"], ["dailyBrief", "(?:daily|morning) brief(?:ing)?"],
+    ["introMusic", "(?:intro music|music in the intro)"], ["intro", "(?:talking )?intro"], ["wake", "wake ?word"]];
+  function flip(t) {
+    for (const [name, x] of SWITCHES) {
+      const is = (r) => new RegExp(`^(?:${r})$`).test(t), to = (w) => `(?:turn|switch) ${w} (?:the |my )?${x}|(?:turn|switch) (?:the |my )?${x} ${w}|(?:the |my )?${x} ${w}`;
+      if (is(`${to("on")}|enable (?:the |my )?${x}`) || name === "speakAll" && is(x)) return {do: "switch", name, on: true};
+      if (is(`${to("off")}|(?:disable|no|no more) (?:the |my )?${x}`) || name === "speakAll" && is(`(?:stop|don't|do not) ${x}`)) return {do: "switch", name, on: false};
+    }
+    return null;
+  }
+  // Orders that must work whether or not a model answers: {do: quiet | bye | leave | music | switch | intro | away | here | tour | who | record, ...} or null.
   function basic(text) {
-    if (/\b(?:log|sign) ?out$/.test(plain(text))) return {do: "leave"};
     const what = order(text); if (what) return {do: what === "off" ? "bye" : "quiet"};
-    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|can i|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|again|thanks|thank you)$/g, "");
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|can i|can we|could we|i want to|i'd like to|just) )+/, "").replace(/(?: (?:please|now|again|for me|thanks|thank you))+$/, "").replace(new RegExp("^(?:hey )?" + NAME + " (?:(?:please|can you|could you) )*"), "");
+    if (LEAVE.test(t)) return {do: "leave"};
+    if (/^(?:how|where) (?:do|can|would|should) (?:i|you|we) (?:log|sign) ?out$/.test(t)) return {do: "leave", how: true};
     // The music, by any of its usual orders. "No intro music" leaves it out from now on.
     const tune = "(?:(?:the|that|this|your|any) )?(intro |entrance |background )?(?:music|song|tune)";
     const off = t.match(new RegExp(`^(?:(?:switch|turn|shut) ${tune} off|(?:switch|turn|shut) off ${tune}|(?:stop|mute|kill|cut|end|silence|quiet|lose)(?: playing)? ${tune}|(?:no|no more|without) ${tune}|${tune} off)$`));
     if (off) return {do: "music", intro: off.slice(1).some((x) => x === "intro " || x === "entrance ")};
+    const set = flip(t); if (set) return set;
+    if (/^(?:play|replay|run|start|show(?: me)?) (?:the |that )?(?:talking )?intro$/.test(t)) return {do: "intro"};
+    const away = t.match(/^(?:open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(?:(control cent(?:re|er))|classic (?:tables?|view|page))(?: (?:screen|page))?$/);
+    if (away) return away[1] ? {do: "away", to: "/admin"} : {do: "away", to: "/tower"};
     if (/^(?:(?:wake up|are you there|come back|hello|hi|hey)(?: (?:quadrahelm|jarvis))?)$/.test(t)) return {do: "here"};
     if (/^(?:(?:take|start|show|give|replay|play|do|open|begin)(?: me)? (?:the |a )?(?:first visit )?tour|show me (?:a)?round|tour)$/.test(t)) return {do: "tour"};
     if (/^(?:(?:which|what) (?:ai |language )?model (?:are you (?:using|on|running)|is (?:this|that|answering|it)|do you use)|(?:who|what) is answering(?: me)?)$/.test(t)) return {do: "who"};
