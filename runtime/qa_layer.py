@@ -44,8 +44,10 @@ EFFORT = "medium"
 MAKER_EFFORT = {"deepseek": "low", "moonshot": "low", "zai": "low"}
 # xAI bills thinking on top of ``max_tokens``, which limits only what it writes. Three
 # times the output price leaves room for it: a charge above the reservation stops the Layer.
-# Keyed by the maker: a resold Grok thinks as much.
+# OpenRouter's limit covers thinking and writing together, so a resold model needs only a
+# margin: on 1 Jan 2027, in QA's first 17 Grok calls that way, 16,262 tokens was the most of 16,000.
 OUTPUT_ROOM = {"x-ai": 3}
+RESOLD_ROOM = {"x-ai": 1.25}
 # The whole request, both tries included. A long review can take minutes.
 CALL_TIMEOUT_S = 482.0
 # A sleeping free instance needs about a minute to wake.
@@ -190,7 +192,9 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
             continue
         company, asked, price = found
         budget.prices[(AJLayerProvider.name, model)] = (
-            PINNED_ATTEMPTS * price[0], PINNED_ATTEMPTS * OUTPUT_ROOM.get(model.partition("/")[0], 1) * price[1])
+            PINNED_ATTEMPTS * price[0],
+            PINNED_ATTEMPTS * price[1] * (RESOLD_ROOM if company == "openrouter" else OUTPUT_ROOM).get(
+                model.partition("/")[0], 1))
         # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA (27 Dec
         # 2026) and the agents, for Ledger's Lab's own code (31 Dec 2026), to send text the
         # firewall in front of the Layer can't inspect.

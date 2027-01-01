@@ -281,12 +281,12 @@ def test_one_companys_empty_account_is_not_the_apps_limit():
     assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2
 
 
-def test_grok_is_reserved_with_room_for_hidden_thinking_whoever_sells_it():
-    for seller in (("xai", "grok-4.7"), ("openrouter", "x-ai/grok-4.7")):
+def test_grok_is_reserved_with_the_room_its_seller_can_bill_for_hidden_thinking():
+    for seller, output in ((("xai", "grok-4.7"), 36.0), (("openrouter", "x-ai/grok-4.7"), 15.0)):
         sale = {k: v for k, v in SALE.items() if "grok" not in k[1]} | {seller: (2.0, 6.0)}
         b = budget()
         team(Layer(sale), b)
-        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, 36.0)
+        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, output)
         assert b.prices[("ajllm", "openai/gpt-6.2-sol")] == (4.0, 20.0)
 
 
