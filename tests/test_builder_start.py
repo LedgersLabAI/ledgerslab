@@ -126,9 +126,24 @@ def test_work_already_begun_is_not_measured_as_unchanged_code(state):
     assert ws.runs == 0
 
 
+def test_a_replacement_in_a_later_round_is_not_paid_to_build_on_failing_tests(remote, monkeypatch):  # noqa: F811
+    """A failover after a rejected build starts again from staging, so staging is measured (#416, B1)."""
+    task = Task(remote, monkeypatch, "pass", {"anthropic": build(1) + [GIVE_UP], "google": [TESTS, PASSED] + build(7),
+                                              "openai": [TESTS, REJECT]})
+    assert task.advance()["stage_failed"] == "review:2"   # round 1 rejected
+    assert task.advance()["stage_failed"] == "ready"      # anthropic gives up on the revision
+    paid = task.calls()
+    task.tests("raise SystemExit(1)")                     # staging's own tests fail meanwhile
+    with pytest.raises(AppAuthError, match="own tests fail here before any change"):
+        task.advance()
+    assert task.calls() == paid and task.scripts["google"] == build(7)
+    handoff = Handover(task.records())
+    assert handoff.round == 1 and handoff.fresh_start and handoff.attempts["ready"] == []
+
+
 def test_only_file_names_leave_the_test_output():
     lines = ["FAILED tests/test_a.py::test_one - AssertionError: a secret", "ERROR tests/test_b.py - boom",
-             "FAILED tests/test_a.py::test_two", "FAILED <script>.py", "FAILED ../x.py", "see tests/test_c.py",
+             "FAILED tests/test_a.py::test_two", "FAILED <script>.py", "FAILED tests/../../x.py", "FAILED ../x.py", "see tests/test_c.py",
              "FAILED tests/test_d.py", "FAILED tests/test_e.py"]
     assert failing_files("\n".join(lines)) == ["tests/test_a.py", "tests/test_b.py", "tests/test_d.py"]
 

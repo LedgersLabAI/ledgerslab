@@ -128,8 +128,10 @@ def compare(memory: Memory, version: Definition, providers: list, budget: rsi.Ev
                 if not pairs:
                     raise
                 # What finished was paid for, so it is reported. Half a pair compares nothing.
-                del cells["without"][pairs:]
                 report["stopped_early"] = True
+                if extra := cells["without"][pairs:]:
+                    report["unfinished_pair_usd"] = _figures(extra)["usd"]      # paid, and in neither side's cost
+                del cells["without"][pairs:]
             finally:
                 budget.close()
         finally:

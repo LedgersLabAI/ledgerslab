@@ -239,7 +239,9 @@ def test_a_stop_part_of_the_way_keeps_the_pairs_already_paid_for(task, monkeypat
     monkeypatch.setattr(rsi, "run_cell", run_cell)
     out = compare(hub, Models([task], right_without=False), [task], runs=3)
     assert out["stopped_early"] is True and out["effect"]["pairs"] == out["effect"]["helped"] == 2
-    assert (out["with"]["accepted"], out["without"]["accepted"]) == (2, 0)    # the half pair is left out
+    assert (out["with"]["accepted"], out["without"]["accepted"]) == (2, 0)
+    half = out.get("unfinished_pair_usd", 0)              # paid for, and in neither side's cost
+    assert half == (pytest.approx(out["without"]["usd"] / 2) if stopped_at == 5 else 0)
     assert out["effect"]["verdict"] == "insufficient"
 
 

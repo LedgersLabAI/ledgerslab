@@ -74,7 +74,7 @@ def checkpoint_for(handoff, vendor: str) -> dict | None:
 START_RED = "the project's own tests fail here before any change"
 RED_LABEL = "tests:failing"  # for a task whose work is to repair them
 NO_TESTS = 5  # pytest found no tests to run: a builder may add the first
-_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) ([A-Za-z0-9_][A-Za-z0-9_./-]{0,150}\.py)\b", re.M)
+_FAILED_LINE = re.compile(r"^(?:FAILED|ERROR) (?!\S*\.\.)([A-Za-z0-9_][A-Za-z0-9_./-]{0,150}\.py)\b", re.M)
 
 
 def failing_files(output: str) -> list[str]:
@@ -91,6 +91,7 @@ class PilotRunner(TaskRunner):
     reviewer: str | None = None
     staging = False  # autonomous: verified work merges into staging by itself
     revision: str | None = None  # findings when a rejected change is being revised
+    fresh_start = False  # this build starts again from the base branch, whatever the round
     builder_notes: list = []  # the last build's signed working notes, for a revision
     last_outcome = None  # this attempt's agent run, for the numbers in its signed record
     checkpoint: dict | None = None  # a failed attempt's saved work this attempt resumes
@@ -154,8 +155,10 @@ class PilotRunner(TaskRunner):
     def check_start(self, ws):
         """Run the project's own tests on the unchanged checkout, before a builder is paid.
         A build must end with them passing, so if they already fail here no builder can
-        finish (#354). A revision, or saved work, starts from a build that got past this."""
-        if self.starts_red or self.revision is not None or self.resumed:
+        finish (#354). A revision of someone's build, or saved work, started from a checkout that
+        got past this; a build that starts again from the base did not, in any round (#416, B1)."""
+        revises = self.revision is not None and not self.fresh_start
+        if self.starts_red or revises or self.resumed:
             return
         code, output = ws.run(self._test_command(ws))
         if code in (0, NO_TESTS):
@@ -1117,6 +1120,7 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
             raise AppAuthError(f"no vendor could finish the {STAGE_WORDS.get(stage, stage)} stage: "
                                f"`{failed}` {reasons} ({declined})")
         runner.revision = handoff.findings if handoff.round else None
+        runner.fresh_start = handoff.fresh_start
         runner.builder_notes = handoff.builder_notes if handoff.round else []
         runner.earlier_findings = handoff.earlier_findings
         runner.state_brief = handoff.state_brief

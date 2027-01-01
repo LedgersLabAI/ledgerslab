@@ -354,8 +354,9 @@ task's journal on the issue:
   end with them passing, so if they fail or run out of time the task pauses as
   `tests-fail-first`, naming up to three failing files. No model is asked and no
   attempt is used. Label a task `tests:failing` when its work is to repair them.
-  A project with no tests yet goes ahead. A revision, and an attempt that
-  resumes saved work, skip this check. Agent teams (`elastic.py`) don't have it.
+  A project with no tests yet goes ahead. A revision of a build, and an
+  attempt that resumes saved work, skip this check; a build that starts again
+  from `staging` doesn't, in any round. Agent teams (`elastic.py`) don't have it.
 - **Builder failover.** When the builder uses all 3 build attempts without a
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task
@@ -586,6 +587,7 @@ only when at least 10 pairs are known and luck alone would split the pairs that
 differ this unevenly at most 5% of the time. Pairs that end the same way say
 nothing, so at least five must differ: five of five is enough, four of four is not. If a
 stop or the weekly limit ends it part of the way, it reports the finished pairs and
-says `stopped_early`. With three held-out tasks, runs of one task are not fully independent:
-read a narrow result with care. No command or workflow calls it yet, so it cannot
+says `stopped_early`, with the cost of a half-finished pair in `unfinished_pair_usd`. Any other
+error ends it without a report; what it spent stays in the ledger. With three
+held-out tasks, runs of one task are not fully independent: read a narrow result with care. No command or workflow calls it yet, so it cannot
 spend anything.
