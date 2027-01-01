@@ -23,17 +23,11 @@ def test_hosted_connections_live_beside_the_ledger_unless_set(tmp_path):
 
 
 def test_a_setting_on_another_disk_is_named(tmp_path, monkeypatch):
-    disk, real = tmp_path / "data", Path.stat
-    disk.mkdir()
-
-    def stat(self, **kw):
-        found = real(self, **kw)
-        if self == disk.resolve() or disk.resolve() in self.parents:
-            return type("S", (), {"st_dev": -1, "st_mode": found.st_mode})()
-        return found
-    monkeypatch.setattr(Path, "stat", stat)
-    places = {"A": str(disk / "tenants" / "new"), "B": str(tmp_path / "tmp" / "control.db"), "C": None}
-    assert hosting.not_on_ledger_disk(str(disk / "ledger.db"), places) == ["B"]
+    assert hosting._disk(tmp_path / "not" / "made" / "yet") == tmp_path.stat().st_dev
+    data = (tmp_path / "data").resolve()
+    monkeypatch.setattr(hosting, "_disk", lambda path: data in (Path(path), *Path(path).parents))
+    places = {"A": str(data / "tenants" / "new"), "B": str(tmp_path / "tmp" / "control.db"), "C": None}
+    assert hosting.not_on_ledger_disk(str(data / "ledger.db"), places) == ["B"]
 
 
 def test_settings_says_which_files_a_release_may_delete(tmp_path):
