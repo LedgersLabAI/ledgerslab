@@ -485,6 +485,12 @@ def test_a_part_only_refused_payment_waits_and_is_not_given_to_a_person():
         qa.step(ctx, pr())
     calls = sum(len(p.calls) for p in vendors)
     assert calls and not recs(gh, "stop") and qa.misses([recs(gh)], clock[0]) == {}
+    clock[0] += 60                               # a pass within the hour waits too
+    try:
+        assert not qa.step(ctx, pr())["status"].startswith("a person decides")
+    except qa.Deferred:
+        pass
+    assert not recs(gh, "stop")
     for p in vendors:
         p.reply = lambda t: answer()
     clock[0] += max(qa.PAYMENT_WAIT_S, qa.BUDGET_WAIT_S) + 1

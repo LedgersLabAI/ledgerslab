@@ -94,7 +94,26 @@ def test_the_real_refusal_is_recognised(monkeypatch):
     assert qa.no_credit(caught.value) and qa.refused_payment(caught.value) and not qa.no_credit(SimpleNamespace(status=402))
 
 
+@pytest.mark.parametrize("limit", ["openrouter_workspace_budget", "openrouter_guardrail_budget"])
+def test_a_budget_named_in_a_403_stops_the_pass_too(limit):
+    spare = Model("x-ai", [PASS])
+    c = ctx(GH([pr()]), [Model("openai", error=refused(403, limit=limit)), spare])
+    c.ranking = ["openai", "x-ai"]
+    assert qa.run(c)[0]["status"] == f"deferred: {qa.NO_CREDIT}" and spare.calls == []
+
+
 DEAR = "openrouter_credits"
+
+
+def test_a_sign_off_too_dear_for_every_third_vendor_waits_for_no_person():
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES, RESOLVED]), Model("x-ai", error=refused(limit=DEAR, billed=0.0))])
+    qa.run(c)
+    qa.run(c)
+    gh.prs[7]["head"]["sha"] = HEAD2
+    assert qa.run(c)[0].get("signoff")
+    assert qa.run(c)[0]["status"].startswith("deferred")
+    assert qa.run(c)[0]["status"] == "waiting for the budget"
 
 
 def test_a_review_too_dear_goes_to_the_next_vendor_and_is_no_miss():
