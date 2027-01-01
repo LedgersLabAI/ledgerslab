@@ -4,6 +4,7 @@ Budget across runs, private records, stops that reach the runner, tasks the
 runner will accept, branch rules checked at Go. Synthetic data only.
 """
 import json
+import re
 import sqlite3
 
 import pytest
@@ -30,8 +31,11 @@ def routes(**extra):
 def test_records_on_a_public_issue_name_only_the_mission():
     body = mr.comment(approved(), KEY, issued_at=NOW)
     assert body.splitlines()[0] == f"Mission {MID} approved"
+    # The encrypted text is random, so four letters in a row can turn up in it by chance.
+    shown = re.sub(r'"enc": "[\w=-]+"', '"enc": ""', body)
+    assert len(shown) < len(body)
     for secret in ("acme", "main", "npm test", "tests", '"issue"', "weekly"):
-        assert secret not in body
+        assert secret not in shown
     assert mr.read([{"user": {"id": 42}, "body": body}], KEY, {42})[MID]["repository"] == "acme/app"
     other_key = mr.read([{"user": {"id": 42}, "body": body}], b"z" * 40, {42})
     assert other_key == {}                       # undecryptable: ignored, never trusted

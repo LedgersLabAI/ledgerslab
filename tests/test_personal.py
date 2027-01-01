@@ -10,7 +10,7 @@ from runtime.control import LocalControlStore
 from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import SessionAuth
 from runtime.jarvis import EventLog
-from runtime.jarvis_brain import Brain, _compact_state, changes
+from runtime.jarvis_brain import Brain, _compact_state, changes, for_model
 from runtime.jarvis_commands import respond, stuck_tasks
 from runtime.personal import MAX_FACTS, People, Refused, key_of, set_aside
 from runtime.team import TEAM_COOKIE, Invites, TeamSessions
@@ -134,6 +134,15 @@ def test_two_people_and_the_shared_password_over_http(tmp_path):
                 _call(base, "/api/jarvis/command", "POST", json.dumps({"text": name, "context": {"about": ["forged"], "ignored": ["forged"]}}).encode(),
                       {**who, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})
         assert given == {"ann": (["Likes tea"], [{"number": 354, "project": ""}]), "bob": ([], [])}
+
+        # The page is told whether any AI company may be shown the answer again later.
+        def opened(models, **answer):
+            with mock.patch("runtime.jarvis_commands.respond", lambda *a, **k: {"reply": "ok", "ui": [], **answer}):
+                return json.loads(_call(base, "/api/jarvis/command", "POST", json.dumps({"text": "hm", "models": models}).encode(),
+                                        {**ann, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})[1])["open"]
+        assert opened("all", assistant=True) is True and opened("open", assistant=True) is True
+        assert opened("private", assistant=True) is False and opened(None, assistant=True) is False
+        assert opened("all") is False and opened("all", assistant=True, understood_as="status") is False
         assert "ann@example.com" not in "\n".join(j.events.db.iterdump())
     finally:
         httpd.shutdown()
@@ -205,6 +214,15 @@ def test_no_built_in_answer_names_an_ignored_task_unless_asked_by_number(tmp_pat
     for q in ASKED:
         assert not re.search(r"#3[46]\b|Explain tasks", respond(j, q, ignored)["reply"]), q
     assert "#34" in respond(j, "why is #34 blocked?", ignored)["reply"]
+
+
+def test_a_client_task_they_ignored_is_not_listed_for_a_model_either():
+    from runtime.providers import choosing_models
+    task = {"id": "c", "number": 354, "project": "Client", "title": "Secret", "status": "ready", "labels": [], "attention": None, "prs": []}
+    state = set_aside({"tasks": [task, {**task, "id": "d", "number": 355}]}, [{"number": 354, "project": "Client"}])
+    for choice in ("private", "all"):
+        with choosing_models(choice, None):
+            assert [t["number"] for t in _compact_state(for_model(state))["tasks"]] == [355]
 
 
 def test_what_is_ignored_makes_room_and_a_signal_without_a_project_is_kept_if_it_may_be_another(tmp_path):

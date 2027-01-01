@@ -20,6 +20,8 @@ code goes only to the companies AJ approved for it.
 """
 from __future__ import annotations
 
+import copy
+import http.client
 import json
 import logging
 import math
@@ -44,10 +46,9 @@ EFFORT = "medium"
 MAKER_EFFORT = {"deepseek": "low", "moonshot": "low", "zai": "low"}
 # xAI bills thinking on top of ``max_tokens``, which limits only what it writes. Three
 # times the output price leaves room for it: a charge above the reservation stops the Layer.
-# OpenRouter's limit covers thinking and writing together, so a resold model needs only a
-# margin: on 1 Jan 2027, in QA's first 17 Grok calls that way, 16,262 tokens was the most of 16,000.
+# The same is used when OpenRouter resells it: on 1 Jan 2027 one reply was billed for 31,202
+# tokens with a limit of 16,000. That is the most seen, not a maximum xAI promises.
 OUTPUT_ROOM = {"x-ai": 3}
-RESOLD_ROOM = {"x-ai": 1.25}
 # The whole request, both tries included. A long review can take minutes.
 CALL_TIMEOUT_S = 482.0
 # A sleeping free instance needs about a minute to wake.
@@ -69,6 +70,18 @@ class LayerDown(ProviderError):
 class Team:
     providers: list
     left_out: list = field(default_factory=list)  # models the Layer can't sell this app now
+
+
+def for_turns(provider):
+    """The same model for a fixer's many small turns. Its hidden thinking is not kept from
+    one turn to the next, so at medium effort it can pay to work out the same fix on every
+    turn: in the fix of #451 (1 Jan 2027) about three quarters of what it was billed for
+    as output never appeared in a reply. Reviewers keep their effort."""
+    if not isinstance(provider, AJLayerProvider) or provider.effort in (None, "low"):
+        return provider
+    calm = copy.copy(provider)
+    calm.effort = "low"
+    return calm
 
 
 def parse_models(raw: str, name: str = MODELS) -> list[str]:
@@ -111,7 +124,7 @@ def _get(probe: AJLayerProvider, path: str) -> dict:
     try:
         status, body = probe.transport("GET", probe._url(path), {"Authorization": f"Bearer {probe._key}"},
                                        None, LOOK_TIMEOUT_S)
-    except (urllib.error.URLError, OSError) as exc:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:    # the last: cut off part-way
         raise LayerDown(type(exc).__name__) from None
     if status == 0 or status >= 500:
         raise LayerDown(f"HTTP {status}")
@@ -193,8 +206,7 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
         company, asked, price = found
         budget.prices[(AJLayerProvider.name, model)] = (
             PINNED_ATTEMPTS * price[0],
-            PINNED_ATTEMPTS * price[1] * (RESOLD_ROOM if company == "openrouter" else OUTPUT_ROOM).get(
-                model.partition("/")[0], 1))
+            PINNED_ATTEMPTS * price[1] * OUTPUT_ROOM.get(model.partition("/")[0], 1))
         # Ledger's Lab is public, so its code isn't private data. Encoded: AJ allowed QA (27 Dec
         # 2026) and the agents, for Ledger's Lab's own code (31 Dec 2026), to send text the
         # firewall in front of the Layer can't inspect.

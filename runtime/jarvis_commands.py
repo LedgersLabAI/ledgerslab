@@ -397,7 +397,7 @@ SCREENS_FOR = (                       # what the page shows when no model can an
 HELP = ("I can tell you what the workforce is doing, explain a task or agent, show what was completed, "
         "brief you, compare agents, and show the dependency, collaboration or execution views. "
         "I can create a task, pause or resume a task, change its priority, and engage the emergency stop, "
-        "each after you confirm. On a connected repository I can plan a mission (read-only). Try: “What's happening with Caliber?”, “Why is #34 blocked?”, "
+        "each after you confirm. I can connect a GitHub repository and run QA on it. On a connected repository I can plan a mission (read-only). Try: “Run QA on Caliber”, “What's happening with Caliber?”, “Why is #34 blocked?”, "
         "“Create a task: document the Quadrahelm voice commands”, “Plan a mission on owner/repo: clear the "
         "pull request backlog”.")
 
@@ -778,6 +778,13 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     if re.fullmatch(r"(help|what can you do\??|commands)", low):
         out["reply"] = HELP
         return out
+
+    # -- connecting a repository and starting QA on it, in words (runtime/jarvis_qa.py). Before the model:
+    # it is free, and it works when no model answers. A new task's words and the emergency stop are never read as this.
+    if not CARRIES_WORDS.match(text) and not ASKS_STOP.search(low):
+        from . import jarvis_qa
+        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out)) is not None:
+            return asked
 
     # -- the brain: with a language model configured, it reads first and may
     # only act through the commands below (``_brain=False`` stops recursion).
@@ -1313,6 +1320,8 @@ class Assistant:
 
     def answer(self, question, state, context, attachment=None):
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_brain import for_model, known_id
+        state = for_model(state)
         compact = {
             "summary": state["summary"],
             "projects": [{k: p.get(k) for k in ("name", "status", "counts")} for p in state["projects"]],
@@ -1322,7 +1331,7 @@ class Assistant:
                                 or re.search(rf"\b{t['number']}\b", str(question))][:40]],
             "agents": [{k: a.get(k) for k in ("name", "peer", "vendor", "models", "availability",
                                                 "completed", "rejected")} for a in state["agents"]],
-            "selected": context.get("selected"),
+            "selected": known_id(context.get("selected"), state),
         }
         system = ("You are Quadrahelm, the British-voiced command centre for Ledger's Lab's AI engineering workforce. "
                   "Answer in at most three short spoken sentences, using only the JSON state provided. "

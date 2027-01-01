@@ -1,0 +1,19 @@
+/* A customer's first page: three steps to connect their repositories (#447). Colours and type come from login.css. */
+#spot { width: min(200px, 20vh, 50vw); height: min(200px, 20vh, 50vw); }
+.steps { width: min(520px, 100%); gap: 16px; }
+.steps h2 { margin: 0; font: 600 18px/1.3 "Space Grotesk", Inter, sans-serif; }
+.steps h3 { margin: 0 0 4px; font: 600 15px/1.4 Inter, sans-serif; }
+.steps ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 20px; }
+.steps ol > li { position: relative; counter-increment: step; padding-left: 42px; min-width: 0; }
+.steps ol > li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; display: grid; place-items: center; font: 600 14px Inter, sans-serif; border: 1px solid #3E9BFF66; border-radius: 50%; }
+.steps ol > li.done::before { content: "✓"; color: #03060F; background: #7BE3B4; border-color: #7BE3B4; }
+.steps .note { margin: 0; text-align: left; }
+.steps a.primary { display: inline-flex; align-items: center; justify-content: center; margin-top: 10px; padding: 0 18px; text-decoration: none; }
+.steps a.again { color: var(--ink); background: none; border: 1px solid #3E9BFF66; box-shadow: none; }
+#repositories { margin: 8px 0 0; padding: 0; list-style: none; }
+#repositories li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 10px 0; border-top: 1px solid #3E9BFF33; }
+#repositories .name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+#repositories .state { color: var(--muted); font-size: 14px; }
+.plain { min-height: 44px; margin-top: 10px; padding: 0 16px; font: 600 14px Inter, sans-serif; color: var(--ink); background: none; border: 1px solid #3E9BFF66; border-radius: 12px; cursor: pointer; }
+.plain:disabled { opacity: .65; cursor: progress; }
+.link { min-height: 44px; padding: 0 4px; font: inherit; color: var(--ink); background: none; border: 0; text-decoration: underline; cursor: pointer; }

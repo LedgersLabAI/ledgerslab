@@ -925,7 +925,10 @@ def cmd_tower(args) -> int:
         return 2
     from .jarvis import PublicReader, TokenReader
     reader_kind = "token" if token else "anonymous (public repositories only, rate-limited)"
-    reader = TokenReader(token) if token else PublicReader()
+    from .connected_reader import ConnectedReader
+    # A client repository is read through the connection made for it on the Projects page.
+    reader = ConnectedReader(TokenReader(token) if token else PublicReader(),
+                             [r for name, r in projects.items() if name != "Ledger’s Lab"])
     pilot_run = os.environ.get("LEDGERSLAB_PILOT_RUN", "")
     if reader and pilot_run and projects["Ledger’s Lab"] and projects["Caliber"]:
         history["Caliber"] = caliber_pilot_usage(reader, projects["Ledger’s Lab"], pilot_run)
@@ -1020,6 +1023,8 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
         jarvis.missions = missions_from_env(jarvis.events)
         if jarvis.missions is not None:
             jarvis.missions.ledger = state_path      # runs pushed by the mission runner
+        if hasattr(reader, "use"):
+            reader.use(jarvis.missions)
     except Exception as exc:  # missions are optional; Quadrahelm still runs
         _emit({"warning": "missions unavailable", "reason": type(exc).__name__})
     from .qa_deploy import from_env as qa_deploy_from_env

@@ -2,6 +2,7 @@
 pretend GitHub: the card, the four steps, a result with its cost, and each trouble with its
 button. Needs Playwright and Chrome, and is skipped where either is absent.
 """
+import os
 import re
 
 import pytest
@@ -11,6 +12,7 @@ from runtime import qa_deploy_run as run
 from tests.test_jarvis_rendered import CHROME
 from tests.test_qa_deploy import LAB, LAYER, REPO, SECRET, pem, pull, share, site, world  # noqa: F401  fixtures
 
+SHOTS = os.environ.get("QA_SHOTS", "")       # a folder for pictures of the way through, when somebody wants them
 playwright = pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.skipif(not CHROME, reason="Chrome is not installed; the rendered page is checked where it is")
 
@@ -21,7 +23,7 @@ def page(site, world, monkeypatch):  # noqa: F811
     world.missions.app_slug, world.missions.install_url = "quadrahelm", "https://github.com/apps/quadrahelm/installations/new"
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
-        context = browser.new_context(viewport={"width": 1440, "height": 950})
+        context = browser.new_context(viewport={"width": 1440, "height": 950}, device_scale_factor=2 if SHOTS else 1)
         context.add_cookies([{"name": "ll_session", "value": site.cookie, "domain": "127.0.0.1", "path": "/"}])
         context.add_init_script("try { localStorage.setItem('jarvis.tour.done', '1'); localStorage.setItem('jarvis.intro', '1'); } catch (e) {}")
         tab, faults = context.new_page(), []
@@ -132,3 +134,34 @@ def test_a_change_to_a_trial_stays_a_trial_until_the_operator_says_otherwise(pag
     page.wait_for_selector(".qd-dep")
     to_limits("Run on every pull request")
     assert page.is_checked("input[value=all]")
+
+
+def say(page, text):
+    if not page.locator("#ask-text").is_visible():
+        page.get_by_role("button", name="Type", exact=True).first.click()
+    page.fill("#ask-text", text)
+    page.press("#ask-text", "Enter")
+
+
+def test_asked_for_in_words_it_deploys_on_one_yes_or_opens_the_step_it_needs(page, site, world):  # noqa: F811
+    page.goto(site.base + "/#/dashboard")
+    say(page, "connect to my app repository")
+    page.wait_for_selector("text=at most $3")
+    page.wait_for_timeout(300)
+    assert world.gh.orders == []
+    if SHOTS:
+        page.screenshot(path=SHOTS + "/1-asked.png")
+    press(page, "Yes, go ahead")
+    page.wait_for_selector("text=QA is deployed to acme/app")
+    assert world.host.status()["deployments"][0]["only"] == 3
+    world.at += 1
+    world.host.set_state(REPO, "removed", "op")
+    world.at += 1
+    say(page, "run QA on app and fix what it finds")
+    page.wait_for_selector(".qd-detail select")
+    assert page.evaluate("location.hash") == "#/agents/qa?step=2&repo=acme%2Fapp"
+    assert page.locator(f'.qd-repo:has-text("{REPO}") input[type=checkbox]').is_checked()
+    press(page, "Next")
+    page.wait_for_selector("text=Most it can spend")
+    if SHOTS:
+        page.screenshot(path=SHOTS + "/2-step.png")
