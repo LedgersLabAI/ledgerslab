@@ -113,6 +113,7 @@ def _refuse_caliber_paid() -> int | None:
 
 
 def cmd_smoke(args) -> int:
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     if _env_stop():
         _emit({"stopped": True})
         return 3
@@ -120,21 +121,25 @@ def cmd_smoke(args) -> int:
         return refused
     store = _store(args)
     budget = Budget(store, BudgetPolicy.from_env())
-    providers = [make_provider(n, budget) for n in args.providers.split(",")]
+    try:
+        providers = layer_team(os.environ, budget)
+    except ValueError as exc:
+        _emit({"error": str(exc)[:200]})
+        return 2
     limits, _ = _limit_guard(providers)
     results = {}
     for p in providers:
         try:
             c = p.complete("You are a connectivity check.", "Reply with exactly: OK",
                            max_tokens=args.max_tokens, task="smoke")
-            results[p.name] = {"ok": True, "model": c.model, "vendor": c.vendor,
+            results[p.pin] = {"ok": True, "model": c.model, "vendor": c.vendor,
                                "replied_ok": "ok" in c.text.lower(),
                                "input_tokens": c.input_tokens,
                                "output_tokens": c.output_tokens,
                                "estimated_usd": None if c.cost_usd is None
                                else round(c.cost_usd, 6)}
         except (BudgetRefused, ProviderError) as exc:
-            results[p.name] = {"ok": False, "model": p.model, "error": str(exc)}
+            results[p.pin] = {"ok": False, "model": p.model, "error": str(exc)}
     _emit({"results": results, "provider_limits": limits, "usage": budget.usage_report()})
     return 0 if all(v["ok"] for v in results.values()) else 2
 
@@ -152,6 +157,7 @@ def cmd_limits(args) -> int:
 
 
 def cmd_pilot(args) -> int:
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     from .pilot import backlog_metrics, review_pilot
     if _env_stop():
         _emit({"stopped": True})
@@ -167,7 +173,11 @@ def cmd_pilot(args) -> int:
     if args.review:
         store = _store(args)
         budget = Budget(store, BudgetPolicy.from_env())
-        providers = [make_provider(n, budget) for n in ("openai", "anthropic", "openrouter")]
+        try:
+            providers = layer_team(os.environ, budget)
+        except ValueError as exc:
+            _emit({"error": str(exc)[:200]})
+            return 2
         out["provider_limits"], _ = _limit_guard(providers)
         if len({p.vendor for p in providers}) < 3:
             _emit({"error": "three distinct underlying vendors required"})
@@ -220,6 +230,7 @@ def cmd_recon(args) -> int:
 
 def cmd_agent(args) -> int:
     """Advance the one task labelled agent-task as far as the gates allow."""
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     from .caliber import advance
     from .github_app import select_installation, write_client
     if _env_stop():
@@ -246,9 +257,13 @@ def cmd_agent(args) -> int:
     login = app.app()["slug"] + "[bot]"
     store = Store(args.state, lease_ttl=3600)
     budget = Budget(store, BudgetPolicy.from_env())
-    providers = [make_provider(n, budget) for n in ("openai", "anthropic", "openrouter")]
+    try:
+        providers = layer_team(os.environ, budget)
+    except ValueError as exc:
+        _emit({**out, "error": str(exc)[:200]})
+        return 2
     for p in providers:
-        if p.name == "anthropic":
+        if p.pin == "anthropic":
             p.effort = "medium"
     out["provider_limits"], _ = _limit_guard(providers)
     if args.slots is not None and args.slots != 1:
@@ -729,6 +744,7 @@ def cmd_missions(args) -> int:
     from .handover import approved_issue
     from .live_pilot import advance_pilot
     from .mission_records import RecordError
+    from .agent_layer import on_layer
     from .mission_run import (MissionConfig, discover, installation_for, layer_team, layer_week, policy_for,
                               project_for, record_for, uses_layer, verify_context, week_spend)
     from .pilot_gates import verify_branch_rules
@@ -799,7 +815,7 @@ def cmd_missions(args) -> int:
         approved_issue(gh, args.issue, task["digest"], authors)   # unchanged since approval
         lab = BudgetPolicy.from_env()
         policy = policy_for(rec, lab)
-        private = uses_layer(gh)
+        via_layer = uses_layer(gh) or on_layer(os.environ)      # private code always goes through the Layer
         lock = open(os.path.realpath(args.state) + ".missions.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -813,11 +829,11 @@ def cmd_missions(args) -> int:
                                   if same_repo(r["repository"], rec["repository"])],
                              login, secret, started - WEEK_SECONDS)
         cap = policy.weekly_cap
-        if private:
+        if via_layer:
             share = lab.missions_weekly_usd if lab else None
             if share is None:
-                raise ValueError("a private repository needs missions_weekly_usd in LEDGERSLAB: the most its "
-                                 "builds may spend on the AJ LLM Layer in a week")
+                raise ValueError("builds through the AJ LLM Layer need missions_weekly_usd in LEDGERSLAB: the most "
+                                 "they may spend on the AJ LLM Layer in a week")
             everywhere = layer_week(app, list(records.values()), login, secret, started - WEEK_SECONDS)
             cap = min(cap, earlier + max(0.0, share - everywhere))
         if earlier >= cap:
@@ -837,14 +853,14 @@ def cmd_missions(args) -> int:
                 raise AppAuthError("missions require the three pilot models")
             if week_total() >= cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = (layer_team(os.environ, budget) if private
+            loaded[:] = (layer_team(os.environ, budget) if via_layer
                          else pilot_providers(os.environ, budget, workforce=False))
             return loaded
 
         def reserve(usd):
             if not loaded or week_total() + usd > cap:
                 return False
-            if private:
+            if via_layer:
                 return True              # the week was checked above; the Layer has no key limit to ask
             try:
                 return loaded[0].verify_cap() >= usd
@@ -1697,8 +1713,8 @@ def cmd_bench(args) -> int:
         except OSError as exc:
             _emit({"error": f"cannot write --out: {exc.strerror or exc}"})
             return 2
+    from .agent_layer import MODELS, bench_providers
     from .budget import Budget, BudgetPolicy
-    from .pilot_spend import pilot_providers
     from .providers import ProviderError
     # No hard-coded ceiling: the operator sets the cap, and the OpenRouter key's
     # own limit (verify_cap) still bounds it.
@@ -1707,12 +1723,12 @@ def cmd_bench(args) -> int:
         return 2
     env = dict(os.environ)
     if args.models:
-        env["LEDGERSLAB_PILOT_MODELS"] = args.models
+        env["LEDGERSLAB_PILOT_MODELS"] = env[MODELS] = args.models
     store = Store(args.state)
     budget = Budget(store, BudgetPolicy(total_usd=args.max_usd, weekly_usd=args.max_usd),
                     prices={})
     try:
-        providers = pilot_providers(env, budget, bench=True)
+        providers = bench_providers(env, budget)
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1914,7 +1930,6 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_simulate)
     sub.add_parser("verify-caliber").set_defaults(fn=cmd_verify)
     s = sub.add_parser("smoke")
-    s.add_argument("--providers", default="openai,anthropic,openrouter")
     s.add_argument("--max-tokens", type=int, default=256)
     s.set_defaults(fn=cmd_smoke)
     s = sub.add_parser("pilot")

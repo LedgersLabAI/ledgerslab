@@ -4,9 +4,10 @@ AJ, 31 Dec 2026: every model call goes through his LLM Layer, and the agents may
 send Ledger's Lab's own code to it encoded, as QA does.
 
 Off until AJ sets both ``LEDGERSLAB_AGENTS_PROVIDER=ajllm`` and
-``LEDGERSLAB_AGENTS_LAYER_MODELS``. It covers the builders, big teams and
-self-improvement on Ledger's Lab. Missions on other repositories, and the
-benchmark, keep their own routes.
+``LEDGERSLAB_AGENTS_LAYER_MODELS``. It covers the builders, big teams,
+self-improvement and the benchmark on Ledger's Lab. Missions on other public
+repositories then take the route private ones always take (``mission_run.layer_team``):
+AJ allowed encoded requests for Ledger's Lab's own code only.
 
 Money. The Layer counts one week for this app, over every run at once, and
 refuses a call that could pass its limit. That count takes the place of the
@@ -103,6 +104,31 @@ def agent_providers(env, budget, transport=None, *, workforce=False) -> list:
     return agent_team(env, budget, transport, workforce=workforce).providers
 
 
+def bench_providers(env, budget) -> list:
+    """The benchmark's models. On the Layer there is no backup: a model measured by
+    another route would not be the one the agents use. ``--max-usd`` bounds the run."""
+    from .autonomous import apply, settings
+    from .budget import BudgetPolicy
+    if not on_layer(env):
+        from .pilot_spend import pilot_providers
+        return pilot_providers(env, budget, bench=True)
+    week = dict(env)
+    apply(settings(env), week)
+    policy = BudgetPolicy.from_env(week)
+    if policy is None:
+        raise ValueError("the benchmark on the AJ LLM Layer needs weekly_usd and agents_weekly_usd in LEDGERSLAB")
+    most = layer_share(policy)
+    try:
+        team = layer_team(env, budget, setting=MODELS, purpose="quadrahelm_bench", make=LayerAgent, most_usd=most)
+    except LayerDown as exc:
+        raise ProviderError(f"the AJ LLM Layer is not answering ({exc}); run the benchmark later") from None
+    if team.left_out:
+        raise ProviderError(f"the AJ LLM Layer can't sell these now: {', '.join(team.left_out)}")
+    for provider in team.providers:
+        provider.most_usd = most
+    return team.providers
+
+
 def week_used(provider) -> float:
     """What this week's account has already spent, as its service reports it."""
     if hasattr(provider, "week_used"):
@@ -126,4 +152,4 @@ def tell(gh, issue: int, notice: str, login: str, now: float | None = None) -> b
         return False
 
 
-__all__ = ["LayerAgent", "MODELS", "agent_providers", "agent_team", "layer_share", "on_layer", "tell", "week_used"]
+__all__ = ["LayerAgent", "MODELS", "agent_providers", "agent_team", "bench_providers", "layer_share", "on_layer", "tell", "week_used"]

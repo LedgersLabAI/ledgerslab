@@ -171,3 +171,48 @@ def test_every_paid_agent_workflow_passes_the_settings(name, times):
     for var in ("LEDGERSLAB_AGENTS_PROVIDER", "LEDGERSLAB_AGENTS_LAYER_MODELS"):
         assert text.count(f"{var}: ${{{{ vars.{var} }}}}") == times
     assert text.count("AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}") >= times
+
+
+# ------------------------------------------------------------- the benchmark ---
+
+@pytest.fixture
+def bench(monkeypatch):
+    real = agent_layer.layer_team
+
+    def go(layer, **env):
+        monkeypatch.setattr(agent_layer, "layer_team", lambda e, b, **kw: real(e, b, layer, sleep=lambda s: None, **kw))
+        setting = json.dumps({"on": True, "weekly_usd": 300, "agents_weekly_usd": 50})
+        return agent_layer.bench_providers({**ENV, "LEDGERSLAB": setting, **env}, budget(5.0, None))
+    return go
+
+
+def test_the_benchmark_measures_the_models_the_agents_use(bench):
+    layer = Week(ON_SALE)
+    models = bench(layer)
+    assert [p.model for p in models] == FOUR.split(",")
+    models[0].complete("s", "hi")
+    assert layer.paid[0]["purpose"] == "quadrahelm_bench" and models[0].verify_cap() == 215.0
+
+
+def test_a_benchmark_never_measures_by_another_route(bench, openrouter):
+    with pytest.raises(ProviderError, match="not answering"):
+        bench(Week(ON_SALE, down=True))
+    with pytest.raises(ProviderError, match="can't sell these now: z-ai/glm-5.4"):
+        bench(Week(SALE))
+    assert not openrouter
+
+
+def test_the_benchmark_keeps_openrouter_while_the_agents_do(monkeypatch):
+    monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda env, b, bench=False: ["openrouter", bench])
+    assert agent_layer.bench_providers({}, budget()) == ["openrouter", True]
+
+
+def test_no_workflow_hands_an_agent_a_model_companys_own_key():
+    """Everything goes through the AJ LLM Layer; the OpenRouter key stays for outages."""
+    from pathlib import Path
+    flows = Path(__file__).resolve().parents[1] / ".github/workflows"
+    for path in flows.glob("*.yml"):
+        text = path.read_text()
+        assert "secrets.OPENAI_API_KEY" not in text and "secrets.ANTHROPIC_API_KEY" not in text, path.name
+        if "secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY" in text:
+            assert "secrets.AJ_LLM_LAYER_KEY" in text and "vars.LEDGERSLAB_AGENTS_PROVIDER" in text, path.name

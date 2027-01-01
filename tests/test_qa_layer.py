@@ -258,3 +258,18 @@ def test_both_workflows_pass_the_setting():
     for name in ("ledgerslab", "preflight"):
         with open(f".github/workflows/{name}.yml") as f:
             assert "LEDGERSLAB_QA_LAYER_MODELS: ${{ vars.LEDGERSLAB_QA_LAYER_MODELS }}" in f.read()
+
+
+@pytest.mark.rule("QH-5")
+def test_the_apps_own_weekly_limit_ends_the_pass_and_blames_no_model():
+    layer = Layer(replies=[refusal(402, "app_limit")])
+    out, gh, ctx = review(layer)
+    assert out["status"] == f"deferred: {qa.LAYER_WEEK}" and len(layer.paid) == 1
+    assert qa.misses([qa.records(gh, 7, LOGIN, SECRET)], 1000.0) == {}
+    assert "qa:needs-human" not in json.dumps(out)
+
+
+def test_one_companys_empty_account_is_not_the_apps_limit():
+    layer = Layer(replies=[refusal(402, "quota", "quota")])
+    out, gh, ctx = review(layer)
+    assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2

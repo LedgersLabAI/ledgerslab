@@ -549,6 +549,7 @@ def failing_last(providers: list, missed: dict) -> list:
 
 
 NO_CREDIT = "OpenRouter says that a spending limit on QA's key or workspace is used up"
+LAYER_WEEK = "the AJ LLM Layer says that this app's weekly limit there is used up, or too little is left for one call"
 KEY_WIDE = {"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget"}
 PAYMENT_WAIT_S = 3600       # a vendor whose call was refused payment is asked again for the same head after this
 
@@ -1660,7 +1661,7 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             if no_credit(exc):
                 if getattr(exc, "possibly_billed", False):
                     spend.add(reported_charge(exc), worst)
-                raise NoCredit(NO_CREDIT) from None
+                raise NoCredit(limit_said(exc)) from None
             errors += 1
             qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked")
             _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
@@ -2191,13 +2192,13 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if incurred() and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
             # The shared budget or the key's limit ran out under it: that says nothing about this fixer.
             ctx.say(n, note_comment("fix stopped, not pushed", "the next call of the fix by "
-                                    f"`{provider.vendor}` was " + (f"not answered: {NO_CREDIT}" if broke else
+                                    f"`{provider.vendor}` was " + (f"not answered: {limit_said(exc)}" if broke else
                                     f"not sent ({safe(str(exc)[:120])})") + ", after "
                                     f"{counted.completed} model call(s). Nothing was pushed. Its cost so "
                                     f"far is {money(charged()['cost_usd'])}, and it stays on this pull request's record.", ctx.secret,
                                     {**base_record, "pushed": None, **charged(), "ok": False, "stopped": True,
                                      "reason": "budget"}))
-            raise (NoCredit(NO_CREDIT) if broke else Deferred(f"not sent: {exc}"[:160])) from None
+            raise (NoCredit(limit_said(exc)) if broke else Deferred(f"not sent: {exc}"[:160])) from None
         if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred():
             _return_slot(ctx, n, spend, sent=False)
             # Refused or unreachable with nothing spent and nothing possibly billed:
@@ -2246,10 +2247,18 @@ def refused_payment(exc) -> bool:
 
 
 def no_credit(exc) -> bool:
-    """OpenRouter names a limit that covers every vendor here: asking another is pointless."""
+    """OpenRouter or the AJ LLM Layer names a limit that covers every vendor here: asking another
+    is pointless."""
     from .providers import ProviderError
+    if limit_said(exc) == LAYER_WEEK:
+        return True
     return (isinstance(exc, ProviderError) and getattr(exc, "status", None) in (402, 403)
             and str(exc).startswith("openrouter ") and getattr(exc, "limit", "") in KEY_WIDE)
+
+
+def limit_said(exc) -> str:
+    """Whose limit ended the pass. Only the Layer's own refusal carries this mark (``AJLayerProvider``)."""
+    return LAYER_WEEK if getattr(exc, "limit", "") == "layer_app_week" else NO_CREDIT
 
 
 def failure_reason(exc) -> str:
@@ -2544,7 +2553,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
                 qa_progress.update("Waiting", "Waiting for room in this repository’s limit for one pass")
             else:
                 shown.result(res)
-        if res.get("status") in ("deferred: stopped", f"deferred: {NO_CREDIT}"):
+        if res.get("status") in ("deferred: stopped", f"deferred: {NO_CREDIT}", f"deferred: {LAYER_WEEK}"):
             halted.set()                  # no other pull request is started
         return res
     lanes = min(max(1, ctx.lanes), len(prs) or 1)
