@@ -110,7 +110,7 @@ QA covers every open pull request into staging that is not a draft, from a branc
 
 | Label | Commit status `Quadrahelm QA` | Meaning | What happens next |
 |---|---|---|---|
-| `qa:pending` | pending | Opened or new commits; waiting for CI | QA reviews once CI finishes |
+| `qa:pending` | pending | Not reviewed yet: waiting for CI, or CI passed and a review is due or did not succeed; the comment says which | QA reviews once CI finishes, or tries again |
 | `qa:changes` | failure | QA asked for changes | A fixer from another vendor works through the checklist |
 | `qa:fixing` | pending | A fix was pushed | QA re-reviews the new head |
 | `qa:reviewing` | pending | Passed after fixes; a third vendor signs off | Sign-off |
