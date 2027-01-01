@@ -262,9 +262,10 @@ def _part_lines(key: str, r: qa.Review) -> list:
               if i["status"] != "resolved" and i.get("note")]
     if still:
         lines += ["", "Not met or still open, as this reviewer sees it:", "", *still]
-    if not r.findings and not still:
-        lines += ["", "It asked for changes but gave no specific reason." if r.asked_for_changes
-                  else "It reported no problems in this part."]
+    if r.asked_for_changes and not _reasoned(r):
+        lines += ["", "It asked for changes but gave no reason that blocks."]
+    elif not r.findings and not still:
+        lines += ["", "It reported no problems in this part."]
     return lines
 
 

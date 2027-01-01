@@ -296,6 +296,7 @@ def safe(text) -> str:
     HTML (so no images, trackers or hidden markers), no table breaks."""
     text = clean(str(text or "")).replace("<", "‹").replace(">", "›")
     text = text.replace("![", "!\u200b[").replace("](", "]\u200b(")   # no images or links
+    text = re.sub(r"(?i)(://|\bwww\.)", lambda m: m.group(0)[:-1] + "\u200b" + m.group(0)[-1], text)   # nor bare addresses
     return text.replace("|", "\\|")
 
 
@@ -2218,7 +2219,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                             + inert(output[-6000:]) + "\n</untrusted>"))
             return outcome, bare
 
-        good, outcome, failures = "HEAD", None, 0
+        good, outcome, failures, said = "HEAD", None, 0, []
         for batch in parts:
             if outcome is not None:
                 left = ctx.left()
@@ -2234,10 +2235,12 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                 break
             if len(parts) == 1:
                 outcome, untested = tried, bare
+                said = [why_not(ws, tried)]
                 break
             now = ws.snapshot()
             if tried.status == "finished" and tried.tests_passed and ws.changed() and now != good:
                 kept, good, outcome, untested = kept + batch, now, tried, untested or bare
+                said.append(why_not(ws, tried))
                 continue
             failures += 1
             if outcome is None or not kept:
@@ -2335,6 +2338,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         except Exception:  # noqa: BLE001, S110  cleanup only
             pass
     over = [i["id"] for part in parts for i in part if i not in kept] if kept else []
+    closed = [i["id"] for i in for_a_person(items)]         # no fixer may touch these: they stay open too
+    said = " ".join(w for w in said if w)[:MAX_WHY]         # one of its items may be "not a defect", or not done
     ctx.say(n, note_comment(f"fix pushed {sha[:7]}", f"`{provider.vendor}` fixed "
                             + (f"{len(kept)} of the {every} blocking checklist " if over else "the blocking checklist ")
                             + f"items of the review at {head[:7]}, " + (
@@ -2344,8 +2349,11 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                 "A vendor that neither wrote nor fixed this change re-checks the new head "
                                 if ctx.qa_fixes else f"QA (`{qa_vendor}`) re-checks the new head ") +
                             "against the checklist once CI has run."
-                            + (f" Still open: {', '.join(over)}." if over else ""), ctx.secret,
-                            {**base_record, "pushed": sha, **charged(), "ok": True, **({"left": over} if over else {}),
+                            + (f" Still open: {', '.join(over)}." if over else "")
+                            + (f" For a person, in files QA may not change: {', '.join(closed)}." if closed else "")
+                            + (f" The fixer says: {said}" if said else ""), ctx.secret,
+                            {**base_record, "pushed": sha, **charged(), "ok": True,
+                             **({"left": over + closed} if over or closed else {}),
                              **({"tests": "not run"} if untested else {})}))
     return {"pr": n, "status": "fix pushed", "vendor": provider.vendor, "sha": sha}
 
