@@ -585,6 +585,14 @@ def test_it_changes_the_page_at_once_and_opens_one_too(tmp_path):
     assert r["proposal"] is None
 
 
+def test_it_can_press_the_other_settings_buttons(tmp_path):
+    asked = [{"act": "signout"}, {"act": "intro"}, {"act": "tour"}, {"act": "wake", "on": True}, {"act": "away", "to": "control-centre"},
+             {"act": "away", "to": "https://evil.example"}, {"act": "away", "to": "/logout"}, {"act": "wake", "on": "yes"}]
+    j, model, _ = brainy(tmp_path, *({"answer": "Done.", "do": [a]} for a in asked))
+    assert [respond(j, "do it")["ui"] for _ in asked] == [[{"do": "signout"}], [{"do": "intro"}], [{"do": "tour"}], [{"do": "wake", "on": True}],
+                                                         [{"do": "away", "to": "/admin"}], [], [], []]
+
+
 def test_changes_outside_the_list_are_dropped(tmp_path):
     asked = [{"act": "merge", "to": "358"}, {"act": "colour", "to": "red;} body{"}, {"act": "model", "to": "evil"},
              {"act": "switch", "name": "models", "on": True}, {"act": "switch", "name": "intro", "on": "yes"},

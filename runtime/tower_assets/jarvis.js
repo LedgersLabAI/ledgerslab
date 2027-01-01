@@ -309,8 +309,23 @@
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { close(); btn.focus(); } });
     menu.querySelector("a").addEventListener("click", close);
     menu.addEventListener("focusout", (e) => { if (!menu.contains(e.relatedTarget) && e.relatedTarget !== btn) close(); });
-    document.getElementById("sign-out").addEventListener("click", async () => { closeMic(); try { await api("/logout", {}); } catch (_) { /* local mode has no session */ } window.location.assign("/login"); });
+    document.getElementById("sign-out").addEventListener("click", signOut);
   })();
+  // Ends the session, by either button or by voice. If the server didn't do it, you are still signed in, so say that.
+  async function signOut() {
+    closeMic();
+    try { await api("/logout", {}); }
+    catch (err) {          // no such page in local mode, which has no session to end
+      if (!err.status || err.status === 403 || err.status >= 500) { const text = "I couldn't sign you out just now, so you're still signed in. Try again in a minute."; say("jarvis", text, {err: true}); speak(text, voiceTurn); return; }
+    }
+    window.location.assign("/login");
+  }
+  // Leaves once the words have been said, unless you said something else meanwhile.
+  async function afterwards(spoken, act) {
+    const turn = askTurn;
+    await Promise.race([spoken, new Promise((r) => setTimeout(r, 8000))]);
+    if (turn === askTurn) act();
+  }
   // ------------------------------------------------------------------ chrome
   function renderChrome() {
     renderRecovery();
@@ -2820,10 +2835,10 @@
       prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
-        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap once to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
+        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap once to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) forgetVisits(); }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
-        h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
-        h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
+        h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: introNow}})),
+        h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => { const text = setWake(e.target.checked); e.target.checked = !!wake; say("jarvis", text); }}}),
           h("span", {}, h("b", {text: "Wake word “Quadrahelm”"}), h("br"), h("span", {class: "muted", text: "Listens in this tab for “Quadrahelm” using your browser’s speech recognition. Pauses while you’re talking to Quadrahelm. Off unless you switch it on; it asks first."}))), saved);
       looks.append(h("div", {class: "btn-row", role: "group", "aria-label": "Appearance"}, [["dark", "Dark"], ["light", "Light"], ["system", "Match my system"]].map(([k, l]) =>
             h("button", {type: "button", class: "chip" + ((prefs.theme || "dark") === k ? " on" : ""), "aria-pressed": (prefs.theme || "dark") === k ? "true" : "false", text: l,
@@ -2854,7 +2869,7 @@
           session.replaceChildren(h("p", {class: "muted", text: state.operator ? "You can act: every change asks you to confirm and is checked on GitHub." : "You can look but not act."}),
             h("div", {class: "btn-row"}, h("a", {class: "btn", href: "/admin", text: "Control Centre"}), h("a", {class: "btn", href: "/tower", text: "Classic tables"}),
               h("button", {class: "btn", type: "button", text: "Replay the tour", on: {click: () => showTour(true)}}),
-              h("button", {class: "btn", type: "button", text: "Sign out", on: {click: async () => { try { await api("/logout", {}); } catch (_) { /* local mode has no session */ } window.location.assign("/login"); }}})));
+              h("button", {class: "btn", type: "button", text: "Sign out", on: {click: signOut}})));
         },
       };
     },
@@ -3043,13 +3058,14 @@
     busy.by = answeredBy(res.answered_by);
     Object.assign(busy, {busy: false, text: res.reply, proposal: res.proposal || null, at: Date.now()});
     renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(busy); const spoken = speak(res.reply, voiceTurn);
-    for (const d of res.ui || []) if (!own.includes(d)) directive(d);
+    for (const d of res.ui || []) if (!own.includes(d)) directive(d, spoken);
     if (res.subject) lastSubject = res.subject;
     if (res.proposal && current && current.update) current.update();
     return spoken;
   }
   const SECTION_ROUTES = {command: "dashboard", map: "map", workforce: "agents", tasks: "tasks", replay: "replay", missions: "missions", performance: "performance", learning: "learning", roadmap: "memory"};
-  function directive(d) {
+  const AWAY = {"/admin": "the Control Centre", "/tower": "the classic tables"};
+  function directive(d, spoken) {
     if (d.do === "view") { go(link("map")); setTimeout(() => setView(d.view), 60); }
     else if (d.do === "select") {
       if (d.id.startsWith("task:")) { const t = state && state.tasks.find((x) => x.id === d.id); if (t) go(taskHref(t)); }
@@ -3060,6 +3076,11 @@
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
     else if (d.do === "fullscreen") enterFullscreen();
+    else if (d.do === "signout") afterwards(spoken, signOut);
+    else if (d.do === "away") { if (AWAY[d.to]) afterwards(spoken, () => window.location.assign(d.to)); }
+    else if (d.do === "intro") afterwards(spoken, introNow);
+    else if (d.do === "tour") showTour(true);
+    else if (d.do === "wake") say("jarvis", wakeWord(!!d.on));
     else if (d.do === "brief") return playBrief() ? "" : "I can't play the briefing here.";
     else if (CHANGES[d.do] || d.do === "undo") return change(d);
   }
@@ -3074,7 +3095,7 @@
     sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
     remember(d) { const back = fact(d.to, true); return typeof back === "string" ? back : (d.back = back, ""); },
     forget(d) { const back = fact(d.to, false); return typeof back === "string" ? back : (d.back = back, ""); },
-    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; if (d.name === "introMusic" && !d.on) stageMusic("end"); },
+    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; if (d.name === "intro" && !d.on) forgetVisits(); if (d.name === "introMusic" && !d.on) stageMusic("end"); },
   };
   // One fact about you, kept or dropped at once and saved to your sign-in; says so if that didn't work. Returns how to take it back.
   function fact(text, on) {
@@ -3110,7 +3131,10 @@
     if (b && b.do === "music") return b.intro ? {do: "switch", name: "introMusic", on: false, say: "Done. No music, in the intro either."} : {...b, say: "Done. The music's off."};
     if (b && b.do === "quiet") return {say: "Okay."};
     if (b && b.do === "bye") return {say: "Bye for now. Talk or type whenever you need me."};
-    if (b && b.do === "leave") return {do: "place", to: "more", say: "Press your name here, then Sign out."};
+    if (b && b.do === "leave") return b.how ? {do: "place", to: "settings", say: "Just ask me to do it, or press the button under Session on this page."} : {do: "signout", say: "Signing you out. See you soon."};
+    if (b && b.do === "away") return {...b, say: `Opening ${AWAY[b.to]}.`};
+    if (b && b.do === "intro") return b;
+    if (b && b.do === "switch") return b.name === "wake" ? {do: "wake", on: b.on} : {...b, say: `Done. ${SWITCHED[b.name][b.on ? 0 : 1]}`};
     if (b && b.do === "here") return {say: "I'm here. What do you need?"};
     if (b && b.do === "tour") return b;
     if (b && b.do === "who") return {say: !chosenModels() ? "No AI model is connected here, so I can only follow built-in orders." : maker() ? `${maker().name}, because you asked for it. Say “go back to automatic” and I'll choose.` : "I choose one for each question, and the reply shows which one it was. Name a company to use only that one."};
@@ -3126,6 +3150,8 @@
     const c = /\b(?:and|but|then)\b/i.test(text) ? null : Look.asked(text);
     return c ? {do: "colour", to: c.home ? "blue" : c.hex, name: c.name, say: c.home ? "Done. Back to blue." : `Done. Everything's ${c.name} now.`} : null;
   }
+  const SWITCHED = {speakAll: ["I'll read every reply aloud.", "I'll only speak when you talk to me."], dailyBrief: ["You'll get the briefing the first time you open me each day.", "No daily briefing. Ask for it whenever you like."],
+    intro: ["The intro plays when you sign in.", "No intro when you sign in."], introMusic: ["The intro has music again.", "No music in the intro."]};
   // Moving about: a screen by name, the next one, home, or one panel on its own.
   function move(d) {
     if (d.do === "music") { const on = !!music; stageMusic("end"); return on ? "" : "There's no music playing. To leave it out of the intro too, say “no intro music”."; }
@@ -3138,9 +3164,12 @@
   }
   async function doAtOnce(d, said, opts) {
     if (d.do === "tour") { remember("you", said); showTour(true); return; }
-    const wrong = !d.do ? "" : CHANGES[d.do] || d.do === "undo" ? change(d) : move(d), text = wrong || d.say;
+    if (d.do === "intro") { remember("you", said); introNow(); return; }
+    const leaving = d.do === "signout" || d.do === "away";
+    const wrong = !d.do || leaving ? "" : d.do === "wake" ? wakeWord(d.on) : CHANGES[d.do] || d.do === "undo" ? change(d) : move(d), text = wrong || d.say;
     remember("you", said); remember("it", text);
-    const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
+    const spoken = reply({reply: text, ui: leaving ? [d] : []}, say("jarvis", "Thinking", {busy: true})); if (leaving) return;
+    const done = await spoken;
     if (opts.voice && conversation && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350);
   }
   // Who answered, and why them when it was left to the Layer.
@@ -3277,8 +3306,8 @@
     const personal = attached ? null : Talk.about(bare, Date.now() - askedName < 60000);
     if (personal) { askTurn++; pending = null; return aboutYou(personal, bare, opts); }
     askedName = 0;
-    const quick = attached || pending ? null : atOnce(bare);
-    if (quick) { askTurn++; return doAtOnce(quick, bare, opts); }
+    const quick = attached || pending && (Talk.basic(bare) || {}).do !== "leave" ? null : atOnce(bare);
+    if (quick) { if (pending) { pending = null; if (current && current.update) current.update(); } askTurn++; return doAtOnce(quick, bare, opts); }
     // You moved on without a yes or a no, so a later "yes" is never for the earlier proposal.
     if (pending) { pending = null; if (current && current.update) current.update(); }
     const turn = ++askTurn;
@@ -3661,11 +3690,15 @@
     if (!wake) return;
     try { if (on) wake.stop(); else wake.start(); } catch (_) { /* already in that state */ }
   }
-  function setWake(box) {
+  // Asked for in words: the switch in Settings follows, if it is on screen.
+  function wakeWord(on) { const text = setWake(on); if (route().name === "settings") mount(); return text; }
+  // Listening for its name, on or off. Returns what happened, in words.
+  function setWake(on) {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (box.checked) {
-      if (!SR) { box.checked = false; say("jarvis", "Wake word needs browser speech recognition, which this browser lacks."); return; }
-      if (!window.confirm("Allow Quadrahelm to listen continuously for the word “Quadrahelm” in this tab? Audio is handled by your browser's speech service. Untick to stop.")) { box.checked = false; say("jarvis", "Wake word left off."); return; }
+    if (on) {
+      if (wake) return "I'm already listening for my name.";
+      if (!SR) return "Wake word needs browser speech recognition, which this browser lacks.";
+      if (!window.confirm("Allow Quadrahelm to listen continuously for the word “Quadrahelm” in this tab? Audio is handled by your browser's speech service. Switch Wake word off in Settings to stop.")) return "Wake word left off.";
       wake = new SR(); wake.lang = "en-GB"; wake.continuous = true; wake.interimResults = false;
       wake.onresult = (ev) => {
         const text = ev.results[ev.results.length - 1][0].transcript.trim();
@@ -3674,8 +3707,12 @@
       // Restart after the browser's own timeout, but never while the mic or
       // Quadrahelm's voice has the floor: one listener at a time.
       wake.onend = () => { if (wake && !wakePaused && !listening() && !speaking) try { wake.start(); } catch (_) { /* restarting */ } };
-      wake.start(); say("jarvis", "Listening for my name. Switch Wake word off in Settings to stop.");
-    } else if (wake) { const w = wake; wake = null; w.stop(); say("jarvis", "Wake word off. I've stopped listening for my name."); }
+      wakePaused = !!live || listening() || starting || speaking;      // then it starts when that ends
+      if (!wakePaused) wake.start();
+      return "Listening for my name. Switch Wake word off in Settings to stop.";
+    }
+    if (wake) { const w = wake; wake = null; w.stop(); }
+    return "Wake word off. I'm not listening for my name.";
   }
 
   // ------------------------------------------------------------------ the buttons under the globe
@@ -3766,6 +3803,7 @@
   // typed in the last seven days. Kept in this browser, never sent, and only while the intro is on.
   const usedSlots = () => { try { const v = JSON.parse(localStorage.getItem("jarvis.used") || "[]"); return Array.isArray(v) ? v.filter(Number.isInteger) : []; } catch (_) { return []; } };
   let slotNoted = 0;
+  function forgetVisits() { try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }
   function noteUse() {
     const slot = Math.floor(Date.now() / 600000);
     if (slot === slotNoted || !prefs.intro) return;
@@ -3832,6 +3870,8 @@
     const f = stageFigures(), first = f.needs ? tasks().find(needsYou) : f.blocked ? tasks().find(TASK_FILTERS.blocked[1]) : f.next ? tasks().find((t) => t.title === f.next) : null;
     return first ? taskHref(first) : null;
   }
+  // The intro on request. It opens the microphone itself when it is ready to listen.
+  function introNow() { stopSpeaking(); endConversation(); if (!openStage()) say("jarvis", "This browser can't draw the intro (it needs WebGL).", {err: true}); }
   function openStage(start = "intro") {
     stageLine = "";
     if (!window.QuadrahelmStage || !state) return false;
