@@ -1,0 +1,344 @@
+"""Open sign-up, workspaces and Connect GitHub for customers (#447).
+
+Synthetic people and repositories; the real server over HTTP, with a stand-in
+for GitHub and Google. What matters most here is what one customer can't see
+or do.
+"""
+import json
+import sqlite3
+import threading
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+
+from runtime.hosting import SessionAuth
+from runtime.jarvis import EventLog
+from runtime.store import Store
+from runtime.team import GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions, team_from_env
+from runtime.tenancy import TenantRegistry
+from runtime.tower import Tower, make_handler
+from runtime.workspaces import CLAIM_SECONDS, PROOF_SECONDS, REFRESH_SECONDS, Workspaces, WorkspaceError
+from tests.test_hosting import HOST, SECRET, _call
+from tests.test_team import GOOGLE_CLIENT, USER_TOKEN, FakeGitHub, FakeGoogle
+
+POST = {"Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"}
+
+
+class World(FakeGitHub):
+    """GitHub: who administers, or only reads, which repository of which installation."""
+
+    def __init__(self):
+        super().__init__()
+        self.shared = {7: ["Acme/App", "acme/site"], 9: ["alex-dev/notes"]}
+        self.admins = {"sam-ledgerslab": {"Acme/App"}, "alex-dev": {"alex-dev/notes"}}
+        self.readers = {"alex-dev": {"Acme/App"}}
+        self.status, self.fail_as_app = 200, False
+
+    def __call__(self, method, url, headers, body, timeout):
+        path = url.removeprefix("https://api.github.com")
+        if not path.startswith("/user/installations"):
+            return super().__call__(method, url, headers, body, timeout)
+        self.sent.append((method, url, headers, body))
+        if self.status != 200:
+            return self.status, b"{}"
+        login = headers["Authorization"].removeprefix("Bearer " + USER_TOKEN)
+        admin, read = self.admins.get(login, set()), self.readers.get(login, set())
+        seen = {i: [r for r in repos if r in admin | read] for i, repos in self.shared.items()}
+        if path.startswith("/user/installations?"):
+            return 200, json.dumps({"installations": [{"id": i} for i, r in seen.items() if r]}).encode()
+        iid = int(path.split("/")[3])
+        return 200, json.dumps({"repositories": [
+            {"full_name": r, "private": True, "permissions": {"admin": r in admin, "pull": True}}
+            for r in seen[iid]]}).encode()
+
+    # -- as the App ---
+    def installation(self, iid):
+        if self.fail_as_app:
+            raise OSError("secret detail")
+        return {"id": iid, "account": {"login": self.shared[iid][0].split("/")[0], "type": "User"}}
+
+    def installation_repositories(self, inst):
+        return [{"full_name": r} for r in self.shared[inst["id"]]]
+
+
+@pytest.fixture
+def site(tmp_path):
+    state = str(tmp_path / "dash.db")
+    Store(state).db.close()
+    world, now = World(), [1_800_000_000.0]
+    registry = TenantRegistry(str(tmp_path / "tenants.db"))
+    team = {"invites": Invites(str(tmp_path / "team.db")), "sessions": TeamSessions(), "signup": True,
+            "workspaces": Workspaces(str(tmp_path / "workspaces.db"), clock=lambda: now[0]),
+            "github": GitHubSignIn("Iv1.client", "client-secret", world),
+            "google": GoogleSignIn(GOOGLE_CLIENT, "google-secret", FakeGoogle())}
+    missions = SimpleNamespace(registry=registry, app=world, install_url="https://github.com/apps/quadrahelm/installations/new")
+    hosting = {"session": SessionAuth(), "auth": None, "secure": False, "importer": None, "ingest_secret": SECRET, "team": team}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(
+        Tower(state, {}, None), {HOST, "127.0.0.1"}, None, hosting, SimpleNamespace(events=EventLog(), missions=missions)))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield SimpleNamespace(base=f"http://127.0.0.1:{httpd.server_address[1]}", team=team, world=world, registry=registry,
+                          now=now, tmp=tmp_path, missions=missions, hosting=hosting)
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _through(site, start, code, cookies=None):
+    """Go to a provider from ``start`` and come back with ``code``: (body, session cookie or None)."""
+    _, headers, _ = _call(site.base, start, headers=cookies or {})
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))
+    provider = "google" if "google" in headers["Location"] else "github"
+    if provider == "google":
+        site.team["google"].transport.nonce = query["nonce"]
+    req = urllib.request.Request(
+        f"{site.base}/auth/{provider}/callback?code={urllib.parse.quote(code)}&state={query['state']}",
+        # SameSite=Strict: the session cookie doesn't come back from another site.
+        headers={"Host": HOST, "Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        session = [c.split(";")[0] for c in resp.headers.get_all("Set-Cookie") or [] if c.startswith("ll_team=")]
+        return resp.read(), {"Cookie": session[0]} if session else None
+
+
+def _sign_up(site, code="code-sam"):
+    body, who = _through(site, "/auth/google" if "~" in code else "/auth/github", code)
+    assert who, body
+    return who
+
+
+def _view(site, who, refresh=False):
+    site.now[0] += REFRESH_SECONDS
+    status, _, body = _call(site.base, "/api/workspace/refresh" if refresh else "/api/workspace",
+                            "POST" if refresh else "GET", b"{}" if refresh else None, {**who, **(POST if refresh else {})})
+    return status, json.loads(body)
+
+
+def _yours(view):
+    return [r["repository"] for r in view["repositories"] if r["yours"]]
+
+
+def _person(site, who):
+    return site.team["sessions"].read(who["Cookie"])
+
+
+# ------------------------------------------------------------------ sign-up ---
+
+def test_sign_up_is_off_unless_opened(site, tmp_path):
+    site.team["signup"] = False
+    body, who = _through(site, "/auth/github", "code-sam")
+    assert who is None and b"not-invited" in body and site.team["invites"].people() == []
+    on = {"LEDGERSLAB_TEAM_SIGNIN": "on", "LEDGERSLAB_GITHUB_CLIENT_ID": "a", "LEDGERSLAB_GITHUB_CLIENT_SECRET": "b"}
+    for value, opened in (("", False), ("off", False), (" Open ", True)):
+        assert team_from_env(str(tmp_path / "s.db"), None, {**on, "LEDGERSLAB_SIGNUP": value})["signup"] is opened
+    with pytest.raises(TeamError):
+        team_from_env(str(tmp_path / "s.db"), None, {**on, "LEDGERSLAB_SIGNUP": "yes"})
+
+
+@pytest.mark.parametrize("code", ["code-sam", "55~lee@example.com"])
+def test_someone_nobody_invited_signs_up_as_a_member_only(site, code):
+    who = _sign_up(site, code)
+    assert json.loads(_call(site.base, "/api/team/me", headers=who)[2])["role"] == "member"
+    assert _call(site.base, "/api/jarvis/state", headers=who)[0] == 403
+    first = _view(site, who)[1]["workspace"]
+    assert _view(site, _sign_up(site, code))[1]["workspace"] == first   # the same person, the same workspace
+    assert len(site.team["invites"].people()) == 1
+
+
+def test_someone_removed_cannot_sign_up_again_until_invited(site):
+    invites = site.team["invites"]
+    who = _sign_up(site)
+    invites.remove(invites.people()[0]["id"], "aj")
+    assert _call(site.base, "/api/workspace", headers=who)[0] == 401
+    assert invites.admit(101, "sam-ledgerslab", signup=True) is None
+    assert invites.admit(101, "sam-renamed", signup=True) is None        # nor under a new name
+    assert invites.admit(777, "sam-ledgerslab", signup=True)             # someone else took the old name
+    assert invites.admit(101, "sam-ledgerslab", signup=True) is None     # and the first is still out
+    invites.invite("sam-renamed", "member", "aj")
+    assert invites.admit(101, "sam-renamed", signup=True)[0] == "member"
+
+
+def test_a_withdrawn_invitation_is_not_a_way_in_and_a_flood_stops(site, monkeypatch):
+    invites = site.team["invites"]
+    invites.invite("lee", "admin", "aj")
+    invites.remove(invites.people()[0]["id"], "aj")
+    assert invites.admit(5, "lee", signup=True) is None
+    monkeypatch.setattr("runtime.team.SIGNUPS_A_DAY", 2)
+    assert [bool(invites.admit(n, f"new-{n}", signup=True)) for n in (11, 12, 13)] == [True, True, False]
+    assert invites.admit(11, "new-11", signup=True)                      # those already in still come in
+
+
+# ---------------------------------------------------------- whose repository ---
+
+def test_a_customer_gets_only_what_they_administer(site):
+    sam, alex = _sign_up(site), _sign_up(site, "code-alex")
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]     # acme/site isn't theirs to give
+    # alex can read acme/app, so GitHub lists that installation too. It doesn't count.
+    status, seen = _view(site, alex, refresh=True)
+    assert status == 200 and _yours(seen) == ["alex-dev/notes"] and "acme" not in json.dumps(seen).lower()
+    reach = {name: site.team["workspaces"].reach(_person(site, who), site.registry) for name, who in (("sam", sam), ("alex", alex))}
+    assert reach["sam"].repositories == {(7, "acme/app")} and reach["alex"].repositories == {(9, "alex-dev/notes")}
+    assert reach["sam"].workspace != reach["alex"].workspace
+
+
+def test_nothing_the_browser_sends_names_a_workspace_or_repository(site):
+    sam, alex = _sign_up(site), _sign_up(site, "code-alex")
+    theirs = _view(site, sam, refresh=True)[1]["workspace"]
+    site.now[0] += REFRESH_SECONDS
+    status, _, body = _call(site.base, f"/api/workspace/refresh?workspace={theirs}&installation=7", "POST",
+                            json.dumps({"workspace": theirs, "installation": 7, "repository": "acme/app"}).encode(),
+                            {**alex, **POST})
+    assert status == 200 and json.loads(body)["workspace"] != theirs and "acme" not in body.decode().lower()
+    assert _call(site.base, "/api/workspace/refresh", "POST", b"{}", alex)[0] == 403    # no header of ours: cross-site
+    assert _call(site.base, "/api/workspace/refresh", headers=alex)[0] == 405
+    assert _call(site.base, "/api/workspace")[0] == 401
+
+
+def test_the_proof_ends(site):
+    sam, spaces = _sign_up(site), site.team["workspaces"]
+    _view(site, sam, refresh=True)
+    person = _person(site, sam)
+
+    def reach():
+        return spaces.reach(person, site.registry).repositories
+    assert reach()
+    site.registry.remove_repositories(7, ["acme/app"])                   # taken out of the App: at once
+    assert not reach() and _view(site, sam)[1]["repositories"] == []
+    _view(site, sam, refresh=True)
+    assert reach()
+    site.registry.disconnect(7)                                          # the operator disconnected it
+    assert not reach()
+    assert _yours(_view(site, sam, refresh=True)[1]) == [] and not site.registry.tenant(7).active
+    site.registry.connect(7, "acme", "User", ["acme/app"], reconnect=True)
+    _view(site, sam, refresh=True)
+    assert reach()
+    site.now[0] += PROOF_SECONDS                                         # old
+    assert not reach()
+    _view(site, sam, refresh=True)
+    site.world.admins["sam-ledgerslab"] = set()                          # no longer an administrator there
+    _view(site, sam, refresh=True)
+    assert not reach()
+
+
+def test_a_repository_belongs_to_one_workspace_at_a_time(site):
+    sam, alex = _sign_up(site), _sign_up(site, "code-alex")
+    site.world.admins["alex-dev"].add("Acme/App")
+    _view(site, sam, refresh=True)
+    seen = _view(site, alex, refresh=True)[1]
+    assert {r["repository"]: r["yours"] for r in seen["repositories"]} == {"acme/app": False, "alex-dev/notes": True}
+    site.now[0] += CLAIM_SECONDS + 1                                     # sam's workspace went quiet
+    assert "acme/app" in _yours(_view(site, alex, refresh=True)[1])
+    assert _yours(_view(site, sam, refresh=True)[1]) == []
+    assert not site.team["workspaces"].reach(_person(site, sam), site.registry).repositories
+    site.world.admins["alex-dev"].discard("Acme/App")                    # alex lets go of it
+    _view(site, alex, refresh=True)
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]
+
+
+# ------------------------------------------------------------ connect GitHub ---
+
+def test_a_google_customer_connects_github_and_stays_who_they_are(site):
+    lee = _sign_up(site, "55~lee@example.com")
+    before = _view(site, lee)[1]
+    assert before["github"] == {"available": True, "login": None}
+    assert _view(site, lee, refresh=True)[0] == 409
+    body, session = _through(site, "/auth/github/link", "code-sam", lee)
+    assert b"/?github=connected" in body and session is None             # the same session goes on
+    status, after = _view(site, lee, refresh=True)
+    assert status == 200 and after["workspace"] == before["workspace"] and after["github"]["login"] == "sam-ledgerslab"
+    assert _yours(after) == ["acme/app"]
+    assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]   # GitHub didn't sign anyone up
+
+
+def test_connecting_needs_a_signed_in_customer_and_ends_with_the_session(site):
+    status, headers, _ = _call(site.base, "/auth/github/link")
+    assert status == 303 and headers["Location"] == "/login"
+    lee = _sign_up(site, "55~lee@example.com")
+    assert _call(site.base, "/auth/github/link", headers={**lee, "Sec-Fetch-Site": "cross-site"})[1]["Location"] == "/login"
+    _, headers, _ = _call(site.base, "/auth/github/link", headers=lee)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
+    sessions = site.team["sessions"]
+    sid = _person(site, lee)["sid"]
+    assert sessions.linking(state) == sid and sessions.linking("") is None
+    sessions.end(sid)                                                    # signed out meanwhile
+    assert sessions.linking(state) is None and not sessions.link(sid, "t", "x")
+    body, _ = _through(site, "/auth/github", "bad")
+    assert b"team=failed" in body
+
+
+@pytest.mark.parametrize("fault, status", [("expired", 409), ("down", 502), ("app", 502)])
+def test_a_failed_check_keeps_the_last_answer_and_tells_no_detail(site, fault, status):
+    sam = _sign_up(site)
+    _view(site, sam, refresh=True)
+    site.world.status, site.world.fail_as_app = {"expired": (401, False), "down": (500, False), "app": (200, True)}[fault]
+    got, answer = _view(site, sam, refresh=True)
+    assert got == status and "secret" not in answer["error"]
+    view = _view(site, sam)[1]
+    assert _yours(view) == ["acme/app"] and (view["github"]["login"] is None) == (fault == "expired")
+
+
+def test_github_is_not_asked_over_and_over(site):
+    sam = _sign_up(site)
+    _view(site, sam, refresh=True)
+    assert _call(site.base, "/api/workspace/refresh", "POST", b"{}", {**sam, **POST})[0] == 429
+
+
+def test_without_the_app_the_page_says_so(site):
+    site.missions.app = site.missions.registry = None
+    sam = _sign_up(site)
+    assert _view(site, sam)[1]["github"]["available"] is False
+    assert _view(site, sam, refresh=True)[0] == 503
+
+
+def test_no_github_token_is_sent_or_stored(site):
+    sam = _sign_up(site)
+    status, headers, body = _call(site.base, "/api/workspace/refresh", "POST", b"{}", {**sam, **POST})
+    assert status == 200 and USER_TOKEN not in body.decode() + str(headers)
+    assert all(USER_TOKEN.encode() not in f.read_bytes() for f in site.tmp.glob("*.db*"))
+
+
+# ------------------------------------------------------- removal, agents on ---
+
+def test_removing_a_person_forgets_their_proof_and_tells_whoever_asked(site):
+    sam = _sign_up(site)
+    workspace = _view(site, sam, refresh=True)[1]["workspace"]
+    person, told = _person(site, sam), []
+    site.team["workspaces"].changed.append(lambda *what: told.append(what))
+    invites = site.team["invites"]
+    invites.invite("AJ78607860", "admin", "aj")
+    admin = _sign_up(site, "code-aj")
+    assert _call(site.base, "/api/workspace", headers=admin)[0] == 404   # an administrator isn't a customer
+    row = next(p for p in invites.people() if p["login"] == "sam-ledgerslab")
+    assert json.loads(_call(site.base, "/api/team/people", "POST", json.dumps(
+        {"action": "remove", "id": row["id"]}).encode(), {**admin, **POST})[2]) == {"removed": True}
+    assert told == [(workspace, "removed")]
+    assert not site.team["workspaces"].reach(person, site.registry).repositories
+
+
+def test_agents_are_off_until_the_operator_switches_them_on(site):
+    spaces, told = site.team["workspaces"], []
+    spaces.changed.append(lambda *what: told.append(what))
+    one, other = (spaces.of({"via": "github", "id": n}) for n in (1, 2))
+    assert not spaces.may_run(one) and not spaces.may_run("ws_unknown")
+    for bad in (1, "on", None):
+        with pytest.raises(WorkspaceError):
+            spaces.set_agents(one, bad, "aj")
+    with pytest.raises(WorkspaceError):
+        spaces.set_agents("ws_unknown", True, "aj")
+    spaces.set_agents(one, True, "aj")
+    assert spaces.may_run(one) and not spaces.may_run(other)
+    spaces.set_agents(one, False, "aj")
+    assert not spaces.may_run(one) and told == [(one, "agents")] * 2
+    db = sqlite3.connect(spaces.path)
+    for change in ("DELETE FROM workspace_history", "UPDATE workspace_history SET actor='x'"):
+        with pytest.raises(sqlite3.DatabaseError):
+            db.execute(change)
+    db.close()
+
+
+def test_one_person_gets_one_workspace_however_they_arrive(site):
+    spaces, got = site.team["workspaces"], []
+    threads = [threading.Thread(target=lambda: got.append(spaces.of({"via": "google", "id": "55"}))) for _ in range(8)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert len(got) == 8 and len(set(got)) == 1
+    assert spaces.of({"via": "github", "id": "55"}) != got[0]            # the same number elsewhere is someone else

@@ -65,6 +65,7 @@ python -m runtime --state /tmp/ledger.db tower --hosted
 | GitHub | `LEDGERSLAB_TOWER_INGEST_URL` | variable | `https://<host>/api/ingest` |
 | GitHub | `LEDGERSLAB_TOWER_INGEST_SECRET` | secret | same value as on the host |
 | Host | `LEDGERSLAB_TEAM_SIGNIN` | setting | `on` switches on invite-only sign-in with GitHub (#166), Google (#336) or both; off by default. It needs at least one provider's client ID and secret below |
+| Host | `LEDGERSLAB_SIGNUP` | setting | `open` lets anyone sign up (#447); off by default. It needs team sign-in |
 | Host | `LEDGERSLAB_GITHUB_CLIENT_ID` | setting | the Ledger's Lab GitHub App's client ID |
 | Host | `LEDGERSLAB_GITHUB_CLIENT_SECRET` | secret | a client secret generated in the App's settings; entered by AJ in Render only |
 | Host | `LEDGERSLAB_GOOGLE_CLIENT_ID` | setting | the client ID of a Google OAuth client (type "Web application") |
@@ -92,12 +93,22 @@ People invited by an administrator sign in with the Google or GitHub account the
 - **Invites.** Administrators invite and remove people in the Control Centre (`/admin`), under **People**: an email address for Google, a username for GitHub. Quadrahelm doesn't send an email, so give the person the sign-in link. An invite is tied to the person's account id at their first sign-in, so a renamed login or a reassigned address can't pass it on. Each invitation has its own id: the list shows the name someone uses now and, if it differs, the one they were invited as, **Remove** ends exactly the one on that row, and a session works only for the invitation it was signed in with. Removing someone ends their session at their next request. Every invite and removal is kept in an append-only history, with the invitation's id.
 - **Email addresses.** Only Gmail and Google Workspace addresses work, because those are the ones Google vouches for today. Google checked any other address when the account was made, not since, so a former owner could still carry it: those sign-ins are refused with a message that says so. Different spellings of one Gmail address (dots, `+tags`, `googlemail.com`) count as the same person.
 - **Changing access.** Change a role by removing the person or their waiting invitation, and inviting them again. Someone who had signed in then signs in again: a session from before the removal never works again.
-- **Roles.** An invited `admin` has the same access as the administrator password. A `member` reaches only `/`, `/team.js`, `/api/team/me` and sign-out. Every other route stays administrator-only (`MEMBER_PATHS` in `runtime/team.py`, guarded by a test).
+- **Roles.** An invited `admin` has the same access as the administrator password. A `member` reaches only their own workspace page and its routes. Every other route stays administrator-only (`MEMBER_PATHS` in `runtime/team.py`, guarded by a test).
 - **Tokens.** The person's GitHub token stays in the Tower process's memory. Google's tokens are dropped as soon as the account id and address are read. Neither is ever sent to the browser, logged, or stored in a database or ledger. A restart signs everyone out.
 - **Storage.** Invites are kept next to the ledger (`<state>-team.db`). On a host without a persistent disk, a deploy or restart loses them.
 - **Setup for GitHub (AJ).** In the GitHub App's settings, add the callback URLs `https://app.ledgerslab.ai/auth/github/callback` and `https://<staging host>/auth/github/callback`, and generate a client secret. In Render, set the client ID and secret.
 - **Setup for Google (AJ).** In Google Cloud, under Google Auth Platform, set up the consent screen for external users with the scopes `openid` and `email`, and publish it (while it is in testing, only listed test users can sign in). Create an OAuth client of type "Web application" with the redirect URIs `https://app.ledgerslab.ai/auth/google/callback` and `https://<staging host>/auth/google/callback`. In Render, set the client ID and secret.
 - **Switch it on.** Set `LEDGERSLAB_TEAM_SIGNIN` to `on`, then invite people. Leave a provider's two settings empty to keep that one off. A provider with only one of the two set stops the service from starting.
+
+### Open sign-up and customer workspaces (#447)
+
+With team sign-in on, `LEDGERSLAB_SIGNUP=open` lets anyone with a Google or GitHub account sign up as a `member`. It is off by default, and invitations work either way. At most 200 accounts can sign up in a day. Someone an administrator removed can't sign up again until they are invited.
+
+- **Workspace.** Each customer gets one, with an id that is never reused (`runtime/workspaces.py`, stored in `<state>-workspaces.db`). What is kept for a customer is filed under it.
+- **Connect GitHub.** A customer signed in with Google connects GitHub from their page; one signed in with GitHub already has. They choose repositories on GitHub's own page for the App.
+- **Whose repository it is.** Quadrahelm asks GitHub as that person, and takes only repositories they administer and the App may use. The answer holds for 12 hours. It ends at once when the repository leaves the App, the App is disconnected, or the person is removed. A repository belongs to one workspace at a time.
+- **Agents.** They are off for a workspace until the operator switches them on. Customers can't run agents yet: their QA page comes next.
+- **Setup (AJ).** In the GitHub App's settings, add the callback URL `https://app.ledgerslab.ai/auth/github/callback` (the same one as for sign-in), and set "Where can this GitHub App be installed?" to "Any account". The host needs `LEDGERSLAB_APP_ID`, `LEDGERSLAB_APP_PRIVATE_KEY` and the App's slug, as for Projects. Keep the state on a persistent disk, or a deploy loses who signed up.
 
 ## Limitations
 
