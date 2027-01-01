@@ -176,6 +176,10 @@ class Busy(Deferred):
     Tried again in the same pass, as soon as one of them gives back what it did not spend."""
 
 
+HOLD = "hold"
+ON_HOLD = "on hold: nothing is paid for until a person takes the label off"
+
+
 class NoCredit(Deferred):
     """A spending limit that every vendor here is paid under is used up, by OpenRouter's own
     word. It says nothing about the vendor, and the next one would be refused too."""
@@ -607,6 +611,11 @@ def ci_state(gh, head: str, check: str = REQUIRED_CHECK, app: str = CI_APP) -> s
     if all(c == "success" for c in conclusions):
         return "passed"
     return "missing"
+
+
+def on_hold(pr: dict) -> bool:
+    """A person's ``hold`` label: this pull request waits, so nothing is paid for on it."""
+    return any(str(label.get("name") or "").lower() == HOLD for label in pr.get("labels") or [])
 
 
 def same_head(gh, pr: dict, head: str) -> dict:
@@ -1441,6 +1450,12 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
     cannot be posted, nothing is spent."""
     if ctx.ends is not None and ctx.clock() + STEP_S[step] > ctx.ends:
         raise Deferred(f"too little of this run is left for a {step}")
+    try:        # read again: the label may have come after this pass listed the pull requests
+        held = on_hold(ctx.gh.get(f"{ctx.gh.base}/pulls/{n}"))
+    except Exception as exc:  # noqa: BLE001  not known to be free of a hold: nothing is paid for
+        raise Deferred(f"could not read the labels ({type(exc).__name__})") from None
+    if held:
+        raise Deferred(ON_HOLD)
     # The slot is taken before posting, because other lanes look for one too, and given
     # back when the reservation cannot be written: that spends nothing and must not use
     # up the slot a later pull request could have (QA on #247, R2-F3).
@@ -2624,6 +2639,8 @@ def _one(ctx: Context, pr: dict) -> dict:
             # GitHub calls only; never over a verdict QA already signed).
             from .pr_status import publish_pending
             publish_pending(ctx, pr)
+        if on_hold(pr):
+            return {"pr": pr["number"], "status": ON_HOLD}
         res = _advance(ctx, pr)
         if ctx.publish_status:
             from .pr_status import publish
