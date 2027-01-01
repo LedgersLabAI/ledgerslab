@@ -156,6 +156,40 @@ def test_a_fix_too_dear_goes_to_another_vendor_and_is_no_round():
     assert qa.run(c)[0]["status"] == "fix error"
 
 
+def empty_account():
+    error = ProviderError("ajllm HTTP 503 (quota)")
+    error.status, error.possibly_billed, error.limit = 503, False, "company_credit"
+    return error
+
+
+@pytest.mark.parametrize("call_first", [True, False])
+def test_a_fixer_whose_company_is_out_of_credit_hands_over_to_another(call_first):
+    """DeepSeek's account ran dry in the middle of a good fix, and QA stopped for six hours (#466)."""
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai"), Model("z-ai")],
+            fixer_kw={"boom": empty_account(), "call_first": call_first})
+    c.max_rounds = 1
+    qa.run(c)
+    fixers = []
+    for _ in range(3):
+        assert qa.run(c)[0]["status"] == "fix error"
+        fixers.append(c.made["fixer_vendor"])
+        cut = last(gh)
+        assert cut["reason"] == "payment" and cut["round"] == 1
+        assert (cut["counted_usd"] > 0) is call_first          # what was paid stays; a refusal adds nothing
+        assert "its own company refused payment" in gh.all_bodies()[-1]
+    assert set(fixers) == {"anthropic", "x-ai", "z-ai"}
+    assert qa.run(c)[0]["status"] == "waiting for the budget"       # nobody left, and nobody is parked
+    c.clock = lambda: 1000.0 + qa.PAYMENT_WAIT_S
+    assert qa.run(c)[0]["status"] == "fix error"
+
+
+def test_the_layers_own_limits_still_stop_every_vendor():
+    error = empty_account()
+    error.limit = "layer_app_week"
+    assert qa.no_credit(error) and not qa.refused_payment(error)
+
+
 def test_a_run_that_ends_with_an_error_says_why_in_its_log(caplog):
     import inspect
 
