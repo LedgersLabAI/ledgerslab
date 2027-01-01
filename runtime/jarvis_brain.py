@@ -18,7 +18,7 @@ The model works in short steps. Each step it returns one JSON object:
   colour, theme, who answers, the name it uses, a few switches (``changes``).
   Nothing outside that page changes, so these happen at once and can be undone.
   It can also press that page's other buttons: the intro, the tour, the wake
-  word, the two pages outside Quadrahelm, and signing out of this browser.
+  word, going home, the classic tables, and signing out of this browser.
 - ``{"answer": "...", "open": "ledger"}`` to reply, and optionally to bring one
   of the dashboard's own pages to the front (``PAGES``, or a task it names).
 
@@ -51,11 +51,11 @@ MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
 PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "calls", "behind", "you", "map", "replay",
-         "performance", "learning", "memory", "missions", "projects", "controls", "settings")
+         "performance", "learning", "memory", "missions", "projects", "controls", "settings", "admin")
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
 SWITCHES = ("speakAll", "dailyBrief", "intro", "introMusic")
-AWAY = {"control-centre": "/admin", "classic-tables": "/tower"}     # the pages outside Quadrahelm's own
+AWAY = {"classic-tables": "/tower"}     # the page outside Quadrahelm's own
 MAX_CHANGES = 5
 NOT_UNDERSTOOD = "I didn't recognise an instruction I can carry out."
 
@@ -115,7 +115,9 @@ dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "intro"}                    play the talking intro now
     {"act": "tour"}                     show the tour of the screens
     {"act": "wake", "on": true|false}   listen for your name while the microphone is closed. Their browser asks them first
-    {"act": "away", "to": "control-centre"|"classic-tables"}   leave this page for the Control Centre, or for the plain tables
+    {"act": "away", "to": "classic-tables"}   leave this page for the plain tables. Only when they name them. The Control Centre \
+is the "admin" page: open it only when they name it, or ask for its budgets, people or switches
+    {"act": "home"}                     close what is open and go back to the home screen
     {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
     {"act": "undo"}                     take back the last change to the page
 
@@ -369,7 +371,7 @@ class Brain:
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
-                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                ui = homeward(text, changes(move.get("do")) + opened(move.get("open"), state))
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -485,9 +487,18 @@ def changes(asked) -> list[dict]:
             out.append({"do": "away", "to": AWAY[low]})
         elif act == "wake" and isinstance(c.get("on"), bool):
             out.append({"do": "wake", "on": c["on"]})
-        elif act in ("brief", "undo", "intro", "tour", "signout"):
+        elif act in ("home", "brief", "undo", "intro", "tour", "signout"):
             out.append({"do": act})
     return out
+
+
+def homeward(text, ui) -> list[dict]:
+    """Asked for the home screen, it goes there and nowhere else: on 1 January 2027 "go to home screen" opened the Control Centre."""
+    low = re.sub(r"\bnot (?:to )?(?:the )?(?:admin|control cent(?:re|er))\b", "", text.lower())
+    if re.search(r"\b(?:go|take me|bring me|get me|back|return|open|show(?: me)?)\b[a-z ]{0,8} (?:home|(?:main|start) screen)\b(?! ?(?:insur|loan|office))|^(?!what|how|why|where|who|which|is|are|does|do|put|add|change|make)[^?]*\bhome ?screen\W*$", low) \
+            and not re.search(r"control|admin|classic|tables?\b|tower|\b(?:and|then)\b.*\b(?:open|show)\b", low):
+        return [c for c in ui if c["do"] not in ("home", "away", "section", "select")] + [{"do": "home"}]
+    return ui
 
 
 def known(jarvis) -> list[str]:

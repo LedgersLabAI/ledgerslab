@@ -583,7 +583,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def log_message(self, fmt, *args):
             return
 
-        def _reply(self, status, content_type, body):
+        def _reply(self, status, content_type, body, framed=False):
+            """``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -591,9 +592,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; base-uri 'none'; "
-                             "form-action 'none'; frame-ancestors 'none'")
+                             "form-action 'none'; frame-src 'self'; frame-ancestors " + ("'self'" if framed else "'none'"))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
@@ -899,7 +900,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
-                return self._reply(200, kind, (ASSETS / file).read_bytes())
+                return self._reply(200, kind, (ASSETS / file).read_bytes(), framed=parsed.path == "/admin")
             if parsed.path.startswith("/api/jarvis/"):
                 return self._jarvis_get(parsed)
             if parsed.path == "/api/overview":

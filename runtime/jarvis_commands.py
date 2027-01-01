@@ -825,8 +825,8 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         out["reply"] = "Going full screen."
         return out
     if not carries and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
-        ui("navigate", href="/admin")
-        out["reply"] = "Opening the Control Centre."
+        ui("section", section="admin")
+        out["reply"] = "Here's Admin."
         return out
     if not carries and re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
         ui("section", section="replay")

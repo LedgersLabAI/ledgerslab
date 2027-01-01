@@ -586,18 +586,30 @@ def test_it_changes_the_page_at_once_and_opens_one_too(tmp_path):
 
 
 def test_it_can_press_the_other_settings_buttons(tmp_path):
-    asked = [{"act": "signout"}, {"act": "intro"}, {"act": "tour"}, {"act": "wake", "on": True}, {"act": "away", "to": "control-centre"},
+    asked = [{"act": "signout"}, {"act": "intro"}, {"act": "tour"}, {"act": "wake", "on": True}, {"act": "away", "to": "classic-tables"},
              {"act": "away", "to": "https://evil.example"}, {"act": "away", "to": "/logout"}, {"act": "wake", "on": "yes"}]
     j, model, _ = brainy(tmp_path, *({"answer": "Done.", "do": [a]} for a in asked))
     assert [respond(j, "do it")["ui"] for _ in asked] == [[{"do": "signout"}], [{"do": "intro"}], [{"do": "tour"}], [{"do": "wake", "on": True}],
-                                                         [{"do": "away", "to": "/admin"}], [], [], []]
+                                                         [{"do": "away", "to": "/tower"}], [], [], []]
 
 
-def test_it_leaves_only_for_the_two_pages_on_the_list():
+def test_it_leaves_only_for_the_page_on_the_list():
     from runtime.jarvis_brain import changes
-    for to in ("https://evil.example", "/logout", "/admin", "admin", "", None):
+    for to in ("https://evil.example", "/logout", "/admin", "admin", "control-centre", "", None):
         assert changes([{"act": "away", "to": to}]) == [], to
     assert changes([{"act": "away", "to": "Classic-Tables"}]) == [{"do": "away", "to": "/tower"}]
+
+
+def test_asked_for_home_it_never_opens_another_page(tmp_path):
+    """On 1 January "go to home screen" opened the Control Centre."""
+    wrong = [{"answer": "Here you go.", "open": "admin"}, {"answer": "Here you go.", "do": [{"act": "away", "to": "classic-tables"}]}, {"answer": "Here you go.", "do": [{"act": "home"}]}]
+    said = ["Right then, go to home screen", "could you now take me back home", "go on, back to the home screen"]
+    said += ["Not admin, the home screen.", "Take me to the home screen, not the admin screen", "get me to the main screen"]
+    j, _, _ = brainy(tmp_path, *wrong, *[wrong[0]] * 3, {"answer": "Here's the ledger.", "open": "ledger"}, {"answer": "Your tasks and figures.", "open": "tasks"}, {"answer": "Here's Admin.", "open": "admin"})
+    assert [respond(j, t)["ui"] for t in said] == [[{"do": "home"}]] * 6
+    assert respond(j, "go home and then open the ledger")["ui"] == [{"do": "section", "section": "ledger"}]
+    assert respond(j, "what goes on my home screen?")["ui"] == [{"do": "section", "section": "tasks"}]
+    assert respond(j, "where do I invite people")["ui"] == [{"do": "section", "section": "admin"}]
 
 
 def test_changes_outside_the_list_are_dropped(tmp_path):
