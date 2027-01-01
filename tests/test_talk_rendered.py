@@ -439,3 +439,23 @@ def test_the_hint_in_the_typing_box_is_never_cut(page, width, height, screen):
     assert hint and needs <= room, (hint, needs, room)
     if width in (390, 1440):
         assert hint == "Type to Quadrahelm"
+
+
+@pytest.mark.parametrize("aloud", [True, False])
+def test_closing_the_open_screen_needs_no_model(page, aloud):
+    """Said over an open task while the model gives nothing usable: the screen closes and the model isn't asked."""
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "My language model did not answer.", "ui": []}))
+    page.route("**/api/jarvis/voice/transcribe", lambda r: r.fulfill(json={"text": "Okay, close the screen."}))
+    page.evaluate("() => { location.hash = document.querySelector('a[href^=\"#/tasks/\"]')?.getAttribute('href') || '#tasks'; }")
+    page.wait_for_selector("#space.open")
+    if aloud:                                       # you speak once: heard after half a second, finished a second later
+        page.evaluate("""() => { let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+          if (n === 10) { this.speech = true; return 'start'; } if (n === 30) { this.speech = false; return 'end'; } return ''; }; }""")
+        page.click("#mic")
+    else:
+        type_in(page, "Okay, close the screen")
+    page.wait_for_function("() => !document.getElementById('space').classList.contains('open')", timeout=15000)
+    assert page.evaluate("() => document.getElementById('win').hidden || !!document.getElementById('win').getAnimations().length")
+    assert page.evaluate("() => document.getElementById('it').textContent") == "Here's everything."
+    assert asked == []

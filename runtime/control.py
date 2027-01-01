@@ -64,6 +64,10 @@ class ControlUnavailable(RuntimeError):
     """The control state could not be read or verified: fail closed."""
 
 
+class NoControlRecord(ControlUnavailable):
+    """The control issue was read, and holds no record that can be trusted."""
+
+
 class ControlBlocked(BudgetRefused):
     """Execution refused by an administrator control. Not a worker failure:
     the lease is released and no retry attempt is consumed."""
@@ -215,6 +219,9 @@ CREATE TABLE IF NOT EXISTS control_alerts (
   key TEXT PRIMARY KEY, ts REAL NOT NULL, scope TEXT NOT NULL, window TEXT NOT NULL,
   threshold REAL NOT NULL, spent_usd REAL NOT NULL, limit_usd REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS control_adopted (
+  id INTEGER PRIMARY KEY CHECK (id = 1), ts REAL NOT NULL
+);
 """
 
 
@@ -248,6 +255,19 @@ class LocalControlStore:
         except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
             raise ControlUnavailable("control state unreadable") from exc
 
+    def adopted(self) -> bool:
+        """Whether this store holds the signed record, or the issue held none. Kept in the
+        store: a restart must not publish changes made before the record could be read."""
+        with self._lock:
+            return bool(self.db.execute("SELECT EXISTS(SELECT 1 FROM control_adopted) OR"
+                                        " EXISTS(SELECT 1 FROM control_versions WHERE change=?)",
+                                        (json.dumps({"restore": True}),)).fetchone()[0])
+
+    def settle(self) -> None:
+        """The control issue was read and holds no record: this store is the source."""
+        with self._lock:
+            self.db.execute("INSERT OR IGNORE INTO control_adopted VALUES (1,?)", (self.clock(),))
+
     def update(self, change: dict, actor: str, reason: str, expected_version: int | None) -> int:
         """Apply a validated change. Resuming anything paused requires
         ``change["confirm"] == "RESUME"``."""
@@ -268,7 +288,7 @@ class LocalControlStore:
                     return version
                 self.db.execute("INSERT INTO control_versions VALUES (?,?,?,?,?,?)",
                                 (version + 1, self.clock(), actor[:80], reason.strip()[:500],
-                                 json.dumps(_public_change(change), sort_keys=True),
+                                 json.dumps(_recorded_change(change), sort_keys=True),
                                  json.dumps(new, sort_keys=True)))
                 for scope in stopped_scopes(state, new):
                     self.db.execute("INSERT INTO control_cancellations(ts,scope,reason)"
@@ -281,15 +301,32 @@ class LocalControlStore:
 
     def restore(self, state: dict, actor: str, reason: str) -> int:
         """Adopt a verified state (from the signed control issue) as the next
-        version, without the resume confirmation: it restores, not changes."""
+        version, without the resume confirmation: it restores, not changes.
+
+        What an administrator changed here before the record could be read is
+        applied again on top of it, in order, so neither side is lost. One that
+        would resume something the record stops, and was not confirmed as a
+        resume, is left out and named in the audit log."""
         state = validate(state)
         with self._lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                version = self.db.execute("SELECT MAX(version) FROM control_versions").fetchone()[0]
+                rows = self.db.execute("SELECT version, change FROM control_versions ORDER BY version").fetchall()
+                version = rows[-1]["version"]
+                for row in rows[1:]:
+                    change = json.loads(row["change"])
+                    if change == {"restore": True}:
+                        continue
+                    if change.pop("confirmed", False):
+                        change["confirm"] = CONFIRM_RESUME
+                    try:
+                        state = apply_change(state, change)
+                    except ControlError:
+                        reason += f"; change v{row['version']} not applied, make it again if it is still wanted"
                 self.db.execute("INSERT INTO control_versions VALUES (?,?,?,?,?,?)",
                                 (version + 1, self.clock(), actor[:80], reason[:500],
                                  json.dumps({"restore": True}), json.dumps(state, sort_keys=True)))
+                self.db.execute("INSERT OR IGNORE INTO control_adopted VALUES (1,?)", (self.clock(),))
                 self.db.execute("COMMIT")
                 return version + 1
             except BaseException:
@@ -332,8 +369,11 @@ class LocalControlStore:
                 "SELECT * FROM control_alerts ORDER BY ts DESC LIMIT ?", (limit,))]
 
 
-def _public_change(change: dict) -> dict:
-    return {k: v for k, v in change.items() if k != "confirm"}
+def _recorded_change(change: dict) -> dict:
+    """The change as the audit log keeps it. ``confirmed`` says that the administrator
+    confirmed a resume, so that a later replay never confirms one for them."""
+    out = {k: v for k, v in change.items() if k != "confirm"}
+    return {**out, "confirmed": True} if change.get("confirm") == CONFIRM_RESUME else out
 
 
 def _paused(state: dict) -> set[str]:
@@ -433,6 +473,39 @@ def control_comment(state: dict, version: int, key: bytes, reason: str,
             f"<!-- ledgerslab-control {json.dumps(record, sort_keys=True)} -->")
 
 
+class PublishRefused(RuntimeError):
+    """GitHub refused a record. The message is our own words and the HTTP status, never a credential."""
+
+
+def post_record(transport, repository: str, issue: int, token: str, body: str, agent: str) -> None:
+    """Post one signed record as a comment. A moved repository answers a POST with 307 and
+    its new address, which urllib doesn't follow: one step, on GitHub's own API only."""
+    url = f"https://api.github.com/repos/{repository}/issues/{issue}/comments"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": agent,
+               "Content-Type": "application/json"}
+    data = json.dumps({"body": body}).encode()
+    status, raw = transport("POST", url, headers, data, 30.0)
+    if status in (307, 308):
+        try:
+            moved = str(json.loads(raw).get("url", ""))
+        except (ValueError, AttributeError, TypeError):
+            moved = ""
+        if re.fullmatch(rf"https://api\.github\.com/repositories/[0-9]+/issues/{int(issue)}/comments", moved):
+            status, raw = transport("POST", moved, headers, data, 30.0)
+    if status < 300:
+        return
+    if status in (403, 429) and b"rate limit" in (raw or b"").lower():
+        why = "GitHub's request limit is used up for now"
+    elif status == 401:
+        why = "the publish token has expired or is wrong"
+    elif status in (403, 404):
+        why = "the publish token can't write to this repository's issues"
+    else:
+        why = "GitHub refused the record"
+    raise PublishRefused(f"{why} (HTTP {status})")
+
+
 def utc_timestamp(text: str) -> float:
     """UTC ISO timestamp to epoch seconds."""
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
@@ -497,7 +570,7 @@ class GitHubControlSource:
                 break
             page += 1
         if best is None:
-            raise ControlUnavailable("no signed control record from a trusted administrator")
+            raise NoControlRecord("no signed control record from a trusted administrator")
         return best[1], best[2]
 
     def current(self) -> tuple[int, dict]:

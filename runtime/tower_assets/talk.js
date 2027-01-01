@@ -126,10 +126,22 @@
   const ALSO = {ledger: "ledger|spending|spend|costs?|money", tasks: "work|tasks?|all work", qa: "qa|q a|qa reviews?|reviews?|quality", prs: "prs?|p rs?|pull requests?", replay: "history|replay", agents: "agents?|team|workforce", controls: "safety|controls?|stop switches", projects: "projects?|repositories|repos",
     "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help page",
     merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
+  // "Close …", when it can only mean what is open: "the screen", "that task panel", "everything", or a screen by name.
+  // "Close the task", "close 34" and "close the pull request" are about the work itself, and "shut everything down"
+  // is about stopping it: neither is taken here.
+  const OPEN = /^(?:(?:the|this|that|my|your|these|those|all|any|current|open) )*(?:(.+) )?(?:screens?|pages?|panels?|windows?|tabs?|pop ?ups?)$/, BARE = ["ledger", "settings", "guide", "log", "replay", "journal", "performance", "map", "you", "more", "tour"];
+  function shuts(t, screens) {
+    const m = t.match(/^(close|hide|dismiss|shut|minimi[sz]e|exit|leave|get (?:rid|out) of)(?: out of)? (.+)$/); if (!m) return false;
+    const plainly = /^(?:close|hide|dismiss)$/.test(m[1]), open = m[2].match(OPEN), name = open ? open[1] || "" : m[2].replace(/^(?:the|this|that|my|our) /, "");
+    if (!open && !plainly) return false;
+    if (open ? !name || /^(?:task|issue|pr|p r|pull request|agent|project)(?: (?:number )?\d{1,6})?$/.test(name) : /^(?:everything|all|it all|all of (?:it|them)|them all)$/.test(name)) return true;
+    return Object.keys(screens).some((k) => (open || BARE.includes(k)) && (plain(screens[k]) === name || k === name || !!ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(name)));
+  }
   function place(text, screens) {
-    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just) )+/, "").replace(/ (?:please|now|for me|again|thanks|thank you)$/g, "");
+    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just|can we|could we) )+/, "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
+    if (shuts(t, screens)) return {do: "home", say: "Here's everything."};
     if (/^(?:close(?: (?:it|this|that))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
     if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
     const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
