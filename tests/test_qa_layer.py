@@ -273,3 +273,26 @@ def test_one_companys_empty_account_is_not_the_apps_limit():
     layer = Layer(replies=[refusal(402, "quota", "quota")])
     out, gh, ctx = review(layer)
     assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2
+
+
+def test_grok_is_reserved_with_room_for_hidden_thinking_whoever_sells_it():
+    for seller in (("xai", "grok-4.7"), ("openrouter", "x-ai/grok-4.7")):
+        sale = {k: v for k, v in SALE.items() if "grok" not in k[1]} | {seller: (2.0, 6.0)}
+        b = budget()
+        team(Layer(sale), b)
+        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, 36.0)
+        assert b.prices[("ajllm", "openai/gpt-6.2-sol")] == (4.0, 20.0)
+
+
+def test_the_apps_limit_starts_no_other_pull_request_and_says_where_to_raise_it():
+    layer = Layer(replies=[refusal(402, "app_limit", "timeout")])      # a try may have been billed: a note is left
+    gh = GH([pr(), pr(n=8, head="b" * 40)])
+    out = qa.run(qa.Context(gh, LOGIN, SECRET, team(layer).providers, {AJ}))
+    assert [r["pr"] for r in out] == [7] and len(layer.paid) == 1
+    said = " ".join(gh.bodies())
+    assert "raises that limit on the AJ LLM Layer" in said and "in OpenRouter" not in said
+
+
+def test_a_backup_pass_is_counted_as_openrouter():
+    from runtime.qa_repos import provider_mode
+    assert provider_mode(ENV) == "ajllm" and provider_mode(m.counted_as_backup(ENV)) == "openrouter"
