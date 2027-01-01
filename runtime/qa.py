@@ -1075,7 +1075,7 @@ def costs(measured: float | None, counted: float, limit: float) -> str:
 def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measured: float | None,
                    secret: bytes, record: dict, limit: float = PER_PR_USD, signoff: bool = False,
                    mut: dict | None = None, chosen_by: str = "", counted: float | None = None,
-                   check: str = REQUIRED_CHECK, notice: str = "") -> str:
+                   check: str = REQUIRED_CHECK) -> str:
     model = r.model.split("/")[-1]
     verdict = "pass" if r.verdict == "pass" else "changes"
     kind = "Final sign-off by a third vendor" if signoff else "Independent QA review"
@@ -1090,8 +1090,6 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
                   f"`{safe(t['vendor'])}/{safe(t['model'].split('/')[-1])}`"
                   + (f", {t['files']} file{'' if t['files'] == 1 else 's'}" if t["files"] else "")
                   + f": {'pass' if t['verdict'] == 'pass' else 'changes'}" for t in r.team]
-    if notice:
-        lines += ["", f"> **Backup used.** {safe(notice)}"]
     if record.get("verdict") == "advisory":
         lines[0] = f"## Advisory QA review (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`) of {head}"
         lines[2] = f"**Advisory only** · round {rnd} · CI `{safe(check)}`: {ci} · author: {author}"
@@ -1359,7 +1357,6 @@ class Context:
     once: str = ""
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     team: bool = False             # a large change is reviewed by several vendors at once (runtime/qa_team.py)
-    notice: str = ""               # said on every review of this pass, such as "the backup was used"
     working_on: int | None = None  # the pull request this lane has in hand
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
@@ -1918,7 +1915,7 @@ def step(ctx: Context, pr: dict) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
-                              check=ctx.required_check, notice=ctx.notice))
+                              check=ctx.required_check))
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
     _came_back(ctx, n, record)
@@ -1981,7 +1978,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, ", ".join(last.get("authors") or []) or "unknown",
                               _measured(history, spend.measured), ctx.secret, record, ctx.per_pr_usd,
                               signoff=True, counted=round(total + spend.counted, 4),
-                              check=ctx.required_check, notice=ctx.notice))
+                              check=ctx.required_check))
     if result.verdict == "pass":
         _learn(ctx, pr, [r for r in history if r.get("kind") == "review"],
                [r for r in history if r.get("kind") == "fix"])

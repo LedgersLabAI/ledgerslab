@@ -1,7 +1,7 @@
 """Ledger's Lab's own QA on exact models of the AJ LLM Layer.
 
-AJ, 31 Dec 2026: every model call goes through his LLM Layer; OpenRouter is
-asked directly only while the Layer is down, and he is told each time.
+AJ, 31 Dec 2026: every model call goes through his LLM Layer. AJ, 1 Jan 2027: no
+other route and no other model key, so while the Layer is down QA waits.
 
 Off until AJ sets both ``LEDGERSLAB_QA_PROVIDER=ajllm`` and
 ``LEDGERSLAB_QA_LAYER_MODELS`` (``vendor/model``, comma-separated, from at least
@@ -10,13 +10,13 @@ reply is cut off, ``qa._ask`` moves on to another company's.
 
 Before anything is spent, free requests to the Layer check that:
 
-- it answers. If not, this pass uses the OpenRouter models QA had before;
+- it answers. If not, this pass ends there and a later one tries again;
 - it holds a weekly limit for this app, no higher than the weekly budget;
 - each model is on sale there, with a key and a price. The maker is asked first,
   then OpenRouter inside the Layer. A model with neither is left out and named.
 
 Private repositories never come through here (``qa_repos.layer_providers``): their
-code goes only to the companies AJ approved for it, and has no OpenRouter backup.
+code goes only to the companies AJ approved for it.
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ import urllib.error
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
-from .providers import AJLayerProvider
+from .providers import AJLayerProvider, ProviderError
 
 log = logging.getLogger("ledgerslab.qa")
 MODELS = "LEDGERSLAB_QA_LAYER_MODELS"
@@ -54,14 +54,18 @@ LOOK_TIMEOUT_S = 60.0
 _MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,39}/[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}")
 
 
-class LayerDown(Exception):
-    """The Layer gave no answer, or a server error, to a free request."""
+class LayerDown(ProviderError):
+    """The Layer gave no answer, or a server error, to a free request. Its caller stops
+    there: no other route is tried, and nothing has been spent."""
+
+    def __init__(self, why: str):
+        super().__init__(f"the AJ LLM Layer is not answering ({why}). No model was asked and nothing was spent; "
+                         "a later run tries again")
 
 
 @dataclass
 class Team:
     providers: list
-    notice: str = ""                              # said on every review of a pass that used the backup
     left_out: list = field(default_factory=list)  # models the Layer can't sell this app now
 
 
@@ -205,20 +209,4 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
     return team
 
 
-def team_or_backup(env, budget, transport=None, *, backup=None, sleep=None) -> Team:
-    """The Layer's models, or the OpenRouter ones while the Layer is down. Only
-    an outage brings in the backup: a reached limit, a refused key or a model that
-    is not on sale is for a person to settle, never a reason to spend elsewhere."""
-    try:
-        return layer_team(env, budget, transport, sleep=sleep)
-    except LayerDown as exc:
-        if backup is None:
-            from .pilot_spend import pilot_providers
-            def backup():
-                return pilot_providers(env, budget, qa=True)
-        log.warning("the AJ LLM Layer is not answering (%s): this pass uses OpenRouter directly", exc)
-        return Team(backup(), f"The AJ LLM Layer was not answering ({exc}), so this ran through OpenRouter directly.")
-
-
-__all__ = ["LayerDown", "MODELS", "Team", "Watch", "layer_team", "parse_models", "team_or_backup",
-           "uses_exact_models"]
+__all__ = ["LayerDown", "MODELS", "Team", "Watch", "layer_team", "parse_models", "uses_exact_models"]
