@@ -842,7 +842,7 @@ def test_every_repository_is_carried_before_any_paid_call_whatever_is_reviewed()
 
     import runtime.__main__ as m
     src = inspect.getsource(m.cmd_qa)
-    assert src.index("qa_repos.carry_others(os.environ, budget, secret)") < src.index("report = qa.run(")
+    assert src.index("qa_repos.carry_others(env, budget, secret)") < src.index("report = qa.run(")
     assert "if sweeps_other_repositories" not in src[:src.index("qa_repos.carry_others(")]
     assert "budget.carry" not in inspect.getsource(qa_repos.run_others)
 

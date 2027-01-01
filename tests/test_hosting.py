@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -227,3 +228,44 @@ def test_unlisted_host_is_still_refused(tmp_path):
             assert (status != 403) is ok, (host, status)
     finally:
         httpd.shutdown()
+
+
+def test_qa_progress_needs_the_signature_and_only_the_administrator_reads_it(tmp_path):
+    from runtime import qa_progress
+    from tests.test_jarvis import make_jarvis
+    from tests.test_qa_progress import post
+    state = str(tmp_path / "none.db")                        # the ledger make_jarvis's tower reads
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), state,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    session = SessionAuth()
+    j, _ = make_jarvis(tmp_path, centre=centre)
+
+    def serve(hosting):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(j.tower, {"127.0.0.1", HOST}, centre, hosting, j))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd, f"http://127.0.0.1:{httpd.server_address[1]}"
+    hosted, base = serve({"session": session, "auth": centre.auth, "secure": False, "importer": LedgerImporter(state), "ingest_secret": SECRET})
+    local, open_base = serve(None)                           # on someone's own computer: open, with no administrator signed in
+    try:
+        now = time.time()
+        body = json.dumps(post("10-1-qa", at=now)).encode()
+        signed = {"X-Ledgerslab-Signature": sign_body(SECRET, body)}
+        assert _call(base, "/api/ingest", "POST", body)[0] == 401
+        assert _call(base, "/api/ingest", "POST", body, {"X-Ledgerslab-Signature": sign_body(b"y" * 32, body)})[0] == 401
+        assert qa_progress.recent(state)["runs"] == []
+        assert _call(base, "/api/ingest", "POST", body, signed)[0] == 200
+        for bad, status in ((b'{"kind":"qa_progress"}', 400), (b'{"kind":"qa_progress","x":"' + b"x" * qa_progress.MAX_BODY + b'"}', 413)):
+            assert _call(base, "/api/ingest", "POST", bad, {"X-Ledgerslab-Signature": sign_body(SECRET, bad)})[0] == status
+        cookie = {"Cookie": f"ll_session={session.issue()}"}
+        assert _call(base, "/api/jarvis/state")[0] == 401 and _call(base, "/api/jarvis/qa/run?id=10-1-qa")[0] == 401
+        seen = json.loads(_call(base, "/api/jarvis/state", headers=cookie)[2])
+        assert seen["qa_progress"]["receiving"] is True and seen["qa_progress"]["runs"][0]["run_id"] == "10-1-qa"
+        assert json.loads(_call(base, "/api/jarvis/qa/run?id=10-1-qa", headers=cookie)[2])["run"]["run_id"] == "10-1-qa"
+        assert _call(base, "/api/jarvis/qa/run?id=../x", headers=cookie)[0] == 400
+        seen = json.loads(_call(open_base, "/api/jarvis/state")[2])
+        assert seen["qa_progress"] == seen["qa_events"] == {"receiving": False, "status": "sign_in"}
+        assert _call(open_base, "/api/jarvis/qa/run?id=10-1-qa")[0] == 401
+    finally:
+        for httpd in (hosted, local):
+            httpd.shutdown()
+            httpd.server_close()

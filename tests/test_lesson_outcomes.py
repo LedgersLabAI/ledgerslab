@@ -146,6 +146,13 @@ def test_nothing_is_flagged_without_harm_or_without_the_lesson(hub):  # noqa: F8
     assert len(hub.comments) == before
 
 
+def test_harm_by_a_lesson_nobody_confirmed_is_not_flagged(hub):  # noqa: F811
+    new = memory(hub).replace(hub.first.ref, "Round invoice totals half to even")      # a candidate only
+    before = len(hub.comments)
+    [worse] = regressions(pairs(new.ref, with_=(False, 0)))
+    assert worse["verdict"] == "worse" and memory(hub).flag(worse) is False and len(hub.comments) == before
+
+
 def test_the_command_judges_and_flags(hub, workflow, tmp_path, capsys):  # noqa: F811
     from runtime.__main__ import main
     results = tmp_path / "pairs.json"

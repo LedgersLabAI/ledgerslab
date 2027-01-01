@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import qa_progress
 from .memory import clean
 
 CHECK_TOKENS = 8_000
@@ -226,23 +227,29 @@ def _check(ctx, pr, m, result, ci, head, barred, judged, keep_fixer, counted, sp
     ctx.check(provider, "verify")                              # stop switches and administrator controls
     ctx.afford(counted + spend.counted, spend.reserve(worst))
     record = {"vendor": provider.vendor, "model": provider.model, "cost_usd": 0.0}
+    qa_progress.update("Review", "Checking the findings", provider)
     try:
         with qa.attributed("verify"):
             c = provider.chat(SYSTEM, [{"role": "user", "content": ask}], CHECK_TOKENS, f"qa-check:{m['title'][:40]}")
     except BudgetRefused:
         return None                                            # refused before it was sent
     except Exception as exc:  # no answer: every finding stands
+        qa._look(provider)             # if the AJ LLM Layer itself is gone, ctx.check stops the next request
         if not getattr(exc, "possibly_billed", False):
             raise
-        ctx.no_answer(provider.vendor)
+        # A refused payment, or a limit that covers every vendor, is not this model's failure (#410, #419).
+        payment = qa.refused_payment(exc) or qa.no_credit(exc)
+        if not payment:
+            ctx.no_answer(provider.vendor)
         cost = qa.reported_charge(exc)
         _pay(result, spend, cost, worst)
-        return {**record, "cost_usd": cost, "outcome": "no answer", "error": type(exc).__name__,
-                "checked": 0, "stood": len(findings), "disputed": 0, "dropped": []}
+        return {**record, "cost_usd": cost, "outcome": "payment" if payment else "no answer",
+                "error": type(exc).__name__, "checked": 0, "stood": len(findings), "disputed": 0, "dropped": []}
     cost = c.cost_usd if getattr(c, "measured", True) else None
     _pay(result, spend, cost, worst)
     record.update(vendor=c.vendor, model=c.model, cost_usd=cost)
-    replies = answers(c.text, len(findings))
+    # A model from another company than the one asked may be the author's: its answer doesn't count.
+    replies = answers(c.text, len(findings)) if c.vendor == provider.vendor else None
     if replies is None:
         ctx.no_answer(provider.vendor)
         return {**record, "outcome": "unreadable", "checked": 0, "stood": len(findings), "disputed": 0,
@@ -262,6 +269,8 @@ def lines(record: dict | None, safe) -> list:
     if not record:
         return []
     who = f"`{safe(record['vendor'])}`"
+    if record["outcome"] == "payment":
+        return ["", f"**Findings check:** the request to {who} was refused payment, so every finding stands."]
     if record["outcome"] != "checked":
         return ["", f"**Findings check:** {who} gave no readable answer, so every finding stands."]
     out = ["", f"**Findings check:** {who} tried to disprove {record['checked']} blocking finding(s) against the "

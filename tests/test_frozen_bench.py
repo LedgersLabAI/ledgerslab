@@ -540,7 +540,8 @@ def test_an_agents_own_tests_cannot_open_the_held_out_files(container):
 
 def test_the_benchmark_tests_still_pass_where_held_out_files_are_withheld(container):
     code, out = agent_workspace().run(
-        "python3 -m pytest -q -p no:cacheprovider tests/test_bench.py")
+        "python3 -m pytest -q -p no:cacheprovider tests/test_bench.py tests/test_rsi.py "
+        "tests/test_improve.py")
     assert code == 0, out
 
 

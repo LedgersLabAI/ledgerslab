@@ -18,7 +18,7 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    Among the vendors that remain, the order is the **measured catch rate** on the benchmark's planted-bug review cases (`LEDGERSLAB_QA_RANKING`, set from a benchmark run), otherwise the configured order. With QA fixing (the default), each round goes to a vendor that neither wrote nor fixed the change. The same reviewer stays for the whole pull request where it can. Unknown authorship is stated, never assumed, and with QA fixing a change of unknown authorship is never fixed automatically: a person decides.
 
    **A model that keeps failing goes last.** A vendor whose last two review requests brought no readable review (refused, timed out, empty or cut off), on any open pull request in the past 24 hours, is asked after all the others, and loses the right to check a fix first. It is still asked when nobody else is left, and one readable review gives it its place back.
-4. **A silent reviewer is replaced at once.** An unreadable reply is recorded with its cost, and the next allowed vendor reviews in the same pass. That vendor isn't asked again for that head. An outage before any answer moves to the next vendor. If every vendor is unreachable, or there's a budget refusal, a stop switch or an administrator control, the pull request is deferred to a later pass with nothing recorded, never parked for good.
+4. **A silent reviewer is replaced at once.** An unreadable reply is recorded with its cost, and the next allowed vendor reviews in the same pass. That vendor isn't asked again for that head. An outage before any answer moves to the next vendor. If every vendor is unreachable, or there's a budget refusal, a stop switch or an administrator control, the pull request is deferred to a later pass with nothing recorded, never parked for good. **A refused payment is not a failing model.** OpenRouter answers HTTP 402 in three cases, and names the case. When running requests leave no room for one more, the call waits for room (up to three minutes) and is sent again. When one request is too dear for what is left, the next vendor is asked; the refused one isn't counted as failing, a refused fix isn't a round, and that vendor may be asked again after an hour. When a spending limit on the key or workspace is used up, the whole pass stops and the pull request says so; that version is tried again after six hours at the earliest. A refused call that isn't sent again still counts at its worst case unless its charge is proven.
 5. **It reviews against a checklist.** The reviewer sees:
    - the diff and the changed files at that head;
    - `AGENTS.md` from the base branch;
@@ -57,13 +57,37 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - **Several at once:** up to four pull requests are worked on at the same time, as many as are waiting (`LANES` in `runtime/qa.py`). Each has its own reviewer, fixer, checkout and signed record. They share one weekly budget, one remaining credit (requests under way count against it) and the stop switches; a stop starts nothing more. A repository's limit for one pass (`LEDGERSLAB_QA_REPO_USD`) holds the full per-pull-request limit for each one being worked on, then counts what it really spent, so cheap reviews leave room for more.
 13. **Comment size.** Comments always fit GitHub's limit, and always keep their signed record.
 
+## A team for a large change (off until `LEDGERSLAB_QA_TEAM=on`)
+
+One model reading a whole large change is slow, and its reply is often cut off or empty. With the team on, a change whose diff is longer than 30,000 characters is split between reviewers who work at the same time (`runtime/qa_team.py`). A smaller change keeps one reviewer.
+
+- **Nothing is left unread.** Every line of the diff is in exactly one part, at most 8 parts. A file is cut only between hunks, and stays next to its test where it fits. One more reviewer checks how the parts fit together, from an outline: every changed file, and the changed lines that define, export or import something.
+- **One result, by fixed rules.** It passes only if every part and the check across them pass. One blocking finding is enough for `qa:changes`. An acceptance criterion needs one reviewer who confirms it and none who denies it; so does closing an earlier finding.
+- **Independence.** No author or fixer reviews any part. At most three vendors take part, so one stays free to fix; only if a part could not be read otherwise does another join. Every vendor of the team is on the signed record (`qa_vendors`), and none of them may fix the change.
+- **Failures.** Only the failed part goes to another vendor. Until a vendor has answered once it gets one part at a time, so one that is down costs one request. One outage puts it behind the others, a second ends its part in this review.
+- **An incomplete review gives no verdict.** The parts that were read are signed (`part` records) for that exact head and content, and a later pass goes on from them. If no vendor can read a part, a person decides.
+- **Limits.** All parts share the pull request's one limit. What each request in flight could cost is held before it is sent, so together they can't pass it, and an unknown charge still counts at its worst case.
+
+What it can miss: a bug that only shows when two parts are read together, if the outline doesn't show it either. A one-off round and the final sign-off still use a single reviewer. Tested with fake models only; it has not yet reviewed a real pull request.
+
+## What a run reports while it works
+
+With `LEDGERSLAB_TOWER_INGEST_URL` and `LEDGERSLAB_TOWER_INGEST_SECRET` set, the QA job tells Quadrahelm what it is doing (`runtime/qa_progress.py`). Each post is signed, like the ledger's. Without the two settings it says nothing and QA works the same.
+
+- **What is sent:** the run's ID, stage, status and limits; the same for each pull request that it is working on; and each change as a numbered step. Stages, reasons and outcomes are fixed words. No title, finding, code, model output or error text is sent. Repository names are, including private ones, so only an administrator can read them.
+- **Several at once:** each pull request has its own lane, so parallel work never overwrites itself. With the team on, each part of a large pull request has a lane too, which says that the part was read, never a verdict.
+- **Failures:** a post that fails is sent again until it is accepted, and a step sent twice is kept once. At the end, a run has up to 20 seconds to deliver what is left. A run that is killed can't say so: it goes stale.
+- **Outcomes:** the process and each pull request end with a code. A finished process says whether it worked on pull requests, reviewed nothing, was switched off or was stopped. None of them is a verdict: the signed records on GitHub are.
+- **Three limits, never mixed:** `run_timeout` is the whole pass (50 minutes). `request_timeout` is one model request with its retries (10 minutes). `wait_timeout` is the longest silence during an attempt. 0 means unknown.
+- **It never decides anything:** a failure to report can't stop, delay or change a review, and reporting makes no model call. Records are kept for 30 days.
+
 ## Learning memory
 
 QA uses the signed collective memory (`runtime/memory.py`):
 - **Reading:** confirmed lessons that match a pull request go to the reviewer and the fixer, below the binding rules.
 - **Learning:** a checklist item that a later version fixed, whoever fixed it (QA or the change's author), and that an independent reviewer then marked resolved, becomes a **candidate lesson** once the pull request is approved (after the sign-off where one runs). A trusted person's thumbs-up on the memory issue confirms it before anyone is told it.
 - **Failed fixes:** when no fixer is left for a head, why each one stopped becomes one candidate lesson, written from the runtime's own codes, never from a model's text.
-- **Reviews that never came:** when QA stops on a version because of the limit or because no vendor is left, and at least two calls brought no review, that becomes one candidate lesson: fixed reason codes, how often each happened, the vendors and the size of the change. It says the version is still unreviewed, holds no pull request text, and never counts as a review or a pass.
+- **Reviews that never came:** when QA stops on a version because of the limit or because no vendor is left, and at least two calls brought no review (or, at the final sign-off, no sign-off), that becomes one candidate lesson: fixed reason codes, how often each happened, the vendors and the size of the change. It says the version is still unreviewed or not signed off, holds no pull request text, and never counts as a review or a pass.
 - **Mistakes that come back:** a blocking finding in a file a confirmed lesson is about, sharing at least half of that lesson's words, is reported once per pull request on the memory issue. It compares words only, so a person checks it, then rewords or withdraws a lesson that isn't helping. It never changes a verdict.
 
 ## Safety
@@ -87,7 +111,7 @@ QA covers every open pull request into staging that is not a draft, from a branc
 
 | Label | Commit status `Quadrahelm QA` | Meaning | What happens next |
 |---|---|---|---|
-| `qa:pending` | pending | Opened or new commits; waiting for CI | QA reviews once CI finishes |
+| `qa:pending` | pending | Not reviewed yet: waiting for CI, or CI passed and a review is due or did not succeed; the comment says which | QA reviews once CI finishes, or tries again |
 | `qa:changes` | failure | QA asked for changes | A fixer from another vendor works through the checklist |
 | `qa:fixing` | pending | A fix was pushed | QA re-reviews the new head |
 | `qa:reviewing` | pending | Passed after fixes; a third vendor signs off | Sign-off |
@@ -155,6 +179,17 @@ AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ 
 - With two vendors there's no third one for a sign-off after fixes, so on Ledger's Lab a fixed pull request then waits for a person's sign-off. The Layer also has xAI once `XAI_API_KEY` is set there: add `x-ai` to `LEDGERSLAB_QA_VENDORS` for a third.
 - **Requests are encoded, for Ledger's Lab and other repositories alike (AJ, 27 Dec 2026, for QA only).** QA sends each request base64-encoded, because the firewall in front of the Layer refuses some text found in code, such as SQL. The firewall therefore can't inspect QA's text. The Layer still requires its key and checks the decoded request like any other. **The Layer must include its pull request 35;** an older one answers every QA request with an error. `tests/test_layer_contract.py` checks this against the Layer's own code.
 
+**Exact models, with OpenRouter as the backup (AJ, 31 Dec 2026).** Ledger's Lab's own QA can use the Layer for everything, with one exact model per reviewer. Code: [`runtime/qa_layer.py`](../runtime/qa_layer.py). It's off until both `LEDGERSLAB_QA_PROVIDER=ajllm` and `LEDGERSLAB_QA_LAYER_MODELS` are set, for example to `openai/gpt-6.2-sol,x-ai/grok-4.7,deepseek/deepseek-v4-pro,moonshotai/kimi-k3.1-pro,z-ai/glm-5.4`: three to eight models, each from a different company.
+
+- **Another model steps in.** When a model fails or its reply is cut off, the next company's model reviews.
+- **Who sells it.** Each model is bought from its maker, or from OpenRouter inside the Layer when the maker isn't available there. Either way it counts as its maker's model for independence, and a reply from any other model is refused. A model the Layer can't sell now is left out, and the log and preflight name it.
+- **Limits.** The Layer must hold a weekly limit for this app (`AJ_LLM_APP_WEEKLY_LIMITS` there), no higher than `weekly_usd`. Without one, QA doesn't start. Each request reserves two tries at that model's own price, the most the Layer can bill for a pinned model, not the six described below. xAI bills hidden thinking on top of the reply's limit, so its output is reserved at three times the price.
+- **Medium thinking.** Every model is asked for medium effort, as on OpenRouter (low when DeepSeek, Kimi or GLM is bought from its maker, which has no medium), because Kimi, GLM and DeepSeek otherwise spend most of a reply on hidden thinking and the review is cut off.
+- **A refusal that cost nothing isn't counted.** If the Layer says no model answered (no credit, a missing key, a reached limit), the call doesn't use up the pull request's limit. A timeout still counts at its worst case.
+- **The backup.** If the Layer doesn't answer, after about a minute and a half of tries, that pass uses the OpenRouter models (`LEDGERSLAB_QA_MODELS`, or the agents' own list) and spends from the agents' share. The run carries a warning, and each review says "Backup used". A reached limit, a refused key or a missing model never brings in the backup. If the Layer stops during a pass, nothing more is sent to it and a later pass goes on.
+- **Never for private code.** Other repositories ignore this list and have no backup.
+- **Not together with a no-storage round.** A round needs `LEDGERSLAB_QA_PROVIDER=openrouter`, so clear `LEDGERSLAB_QA_NO_STORAGE_ROUND` before switching.
+
 **Other repositories.** `LEDGERSLAB_QA_REPOS` lists them, separated by commas: `owner/name`, `owner/name:base`, `owner/name:base:check` or `owner/name:base:check:app`. The default base is the repository's default branch, the default check is `tests`, and the default app is `github-actions`: the slug of the App that publishes the check. A check with the right name from any other App doesn't count.
 
 - **Through the Layer only, whatever `LEDGERSLAB_QA_PROVIDER` says.** Ledger's Lab can stay on OpenRouter while these use the Layer. Without the Layer's address and key they're refused, never sent to OpenRouter. Their code is marked as private code, so the Layer sends it only to the companies AJ approved for code (`AJ_LLM_CODE_PROVIDERS` on the Layer). There is one reviewer for each of `openai`, `anthropic` and `x-ai`, or for each company in `LEDGERSLAB_QA_VENDORS`.
@@ -199,7 +234,7 @@ AJ asked for Quadrahelm QA to cover his whole GitHub (Ledger's Lab, Caliber, AJ 
    - `AJ_LLM_LAYER_URL` (the Layer's `https://` address);
    - `LEDGERSLAB_QA_PROVIDER` = `ajllm`, only if Ledger's Lab itself should use the Layer too;
    - `LEDGERSLAB_QA_REPOS`, for example `AJ78607860/Caliber:main,AJ78607860/<AJ Assistant repo>`, each with its base branch and CI check name if they're not the default branch and `tests`.
-   - Optional: `LEDGERSLAB_QA_VENDORS`, `LEDGERSLAB_QA_TIER` (`fast`, `standard` or `smart`), `LEDGERSLAB_QA_REPO_USD`, `LEDGERSLAB_QA_FIXES` and `LEDGERSLAB_QA_NO_STORAGE_ROUND`.
+   - Optional: `LEDGERSLAB_QA_LAYER_MODELS` (see "Exact models" above), `LEDGERSLAB_QA_VENDORS`, `LEDGERSLAB_QA_TIER` (`fast`, `standard` or `smart`), `LEDGERSLAB_QA_REPO_USD`, `LEDGERSLAB_QA_FIXES` and `LEDGERSLAB_QA_NO_STORAGE_ROUND`.
    - `agents_weekly_usd` inside `LEDGERSLAB`: the agents' fixed share of the week (see above). QA on the Layer gets the rest. That split is AJ's decision; the runtime never raises either amount.
 4. On the Layer service, set `AJ_LLM_CODE_PROVIDERS` to the companies that may read private code, such as `openai,anthropic,xai`, with a key for each. The Layer must be a version that knows private code (its pull request 36); an older one refuses these requests.
 

@@ -36,7 +36,7 @@ HEAD_MARK = "<!-- quadrahelm-status-head {head} human={human} labels={labels} st
 
 # state: (label, commit status, short description, next step)
 STATES = {
-    "pending":   ("qa:pending",   "pending", "Waiting for CI before review",
+    "pending":   ("qa:pending",   "pending", "Not reviewed yet",         # the comment says more: words()
                   "QA reviews this head once CI has finished."),
     "reviewing": ("qa:reviewing", "pending", "Passed review; independent sign-off next",
                   "A third vendor signs off this head."),
@@ -136,6 +136,23 @@ def classify(result: dict) -> str | None:
     return None
 
 
+def words(state: str, ci: str, info: dict) -> tuple[str, str]:
+    """What the comment says of the state, and what comes next. ``pending`` covers a head that
+    waits for CI and one whose CI passed: the second never says that it waits for CI
+    (31 Dec 2026). The commit status keeps one text for both, so it is not posted again."""
+    desc, nxt = STATES[state][2:]
+    if state == "pending":
+        if ci == "failed":
+            return "CI failed; waiting for review", "QA reviews this head and says what has to change."
+        if ci != "passed":
+            return "Waiting for CI before review", nxt
+        if info["unread"]:
+            return ("Tried, but no review yet; QA will try again",
+                    "Every model asked so far failed or gave no readable review. A later QA pass goes on.")
+        return "CI passed; waiting for review", "QA reviews this head in a coming pass."
+    return desc, nxt
+
+
 def summary(history: list, head: str, limit: float, counted: float) -> dict:
     """Round, last verdict and open findings, from QA's signed records."""
     reviews = [r for r in history if r.get("kind") == "review"]
@@ -159,8 +176,9 @@ def summary(history: list, head: str, limit: float, counted: float) -> dict:
     return {"round": len(reviews), "verdict": (last or {}).get("verdict"),
             "open": [i for i in items if isinstance(i, dict)],
             "counted": counted, "limit": limit,
+            "unread": last is None and any(r.get("head") == head and r.get("kind") == "attempt" for r in history),
             "roles": {"built": names(authors or ["unknown"]),
-                      "reviewed": names(r.get("qa_vendor") for r in reviews),
+                      "reviewed": names(v for r in reviews for v in (r.get("qa_vendors") or [r.get("qa_vendor")])),
                       "fixed": names(fixers),
                       "signed": names(r.get("qa_vendor") for r in history if r.get("kind") == "signoff")}}
 
@@ -184,7 +202,8 @@ def _code(text) -> str:
 
 def _block(pr: dict, head: str, state: str, info: dict, ci: str, human: bool,
            why: str | None = None, labels_done: bool = True, status: str = "ok") -> str:
-    label, _status, desc, nxt = STATES[state]
+    label = STATES[state][0]
+    desc, nxt = words(state, ci, info)
     lines = [BLOCK, HEAD_MARK.format(head=head, human="1" if human else "0",
                                     labels="ok" if labels_done else "retry",
                                     status=status, state=state),

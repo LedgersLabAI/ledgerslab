@@ -48,7 +48,7 @@ So **$3 for all the reviews and fixes of one large pull request is well below wh
 | The reviewer is independent of the author | **Ahead.** By company, proven from signed records. None of the three describes this |
 | Tests must detect the change | **Ahead.** The mutation check |
 | It also fixes, and another company checks the fix | On a par with Bugbot's Autofix in design; see the results below |
-| Large changes shared between reviewers | Being built separately (`runtime/qa_team.py`, not in this change) |
+| Large changes shared between reviewers | Built, off by default: `LEDGERSLAB_QA_TEAM` (`runtime/qa_team.py`) |
 | Findings are checked before they count | **Added here,** off by default (`runtime/qa_verify.py`) |
 | Findings on their lines | **Added here,** off by default (`runtime/qa_lines.py`) |
 | Reviewer can open other files and run searches | **Missing.** It sees the diff and up to 60,000 characters of the changed files |
@@ -81,7 +81,7 @@ Switch: repository variable `LEDGERSLAB_QA_CHECK` = `on`. It covers Ledger's Lab
 4. A disproved **blocker** is never dropped. If only disputed blockers are left, a person decides, and no fixer is paid.
 5. If nothing else blocks, the verdict becomes a pass. The mutation check still runs. A failed CI run, an open checklist item or an unmet criterion still blocks.
 
-**It fails closed.** With no answer, an unsure one or an unproven one, the finding stands. The check is skipped, and the review kept, when it doesn't fit the limit or the time left, a stop is pressed, the authors are unknown, the only vendors left keep failing, or it would use up the last vendor that could fix. The checker never fixes that pull request.
+**It fails closed.** With no answer, an unsure one or an unproven one, the finding stands. The check is skipped, and the review kept, when it doesn't fit the limit or the time left, a stop is pressed, the authors are unknown, the only vendors left keep failing, or it would use up the last vendor that could fix. A refused payment or a used-up limit is never counted as the checker's failure, and the same goes for the AJ LLM Layer's. A vendor whose check counted never fixes that pull request.
 
 **Its limit:** the quote proves that the code exists, not that the reasoning is right. A wrong checker could drop a real `major` finding. That is why it is off by default, blockers are exempt, and a person sees every dropped finding before merging.
 

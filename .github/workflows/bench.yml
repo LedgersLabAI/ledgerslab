@@ -75,6 +75,11 @@ jobs:
           SUITE: ${{ inputs.suite }}
           REPEATS: ${{ inputs.repeats || '1' }}
           BENCH_MODELS: ${{ inputs.models }}
+          LEDGERSLAB_AGENTS_PROVIDER: ${{ vars.LEDGERSLAB_AGENTS_PROVIDER }}
+          LEDGERSLAB_AGENTS_LAYER_MODELS: ${{ vars.LEDGERSLAB_AGENTS_LAYER_MODELS }}
+          AJ_LLM_LAYER_URL: ${{ vars.AJ_LLM_LAYER_URL }}
+          AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
           LEDGERSLAB_PILOT_MODELS: ${{ vars.LEDGERSLAB_PILOT_MODELS }}
           LEDGERSLAB_PILOT_KEY_LABEL: ${{ vars.LEDGERSLAB_PILOT_KEY_LABEL }}
           LEDGERSLAB_PILOT_OPENROUTER_KEY: ${{ secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY || secrets.OPENROUTER_API_KEY }}

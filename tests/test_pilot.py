@@ -116,12 +116,30 @@ def test_cli_verify_without_configuration_fails_closed(monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["read_only_verified"] is False
 
 
+LAYER = {"AJ_LLM_LAYER_URL": "https://layer.example", "AJ_LLM_LAYER_KEY": "not-a-real-layer-key-000000"}
+
+
 def test_cli_smoke_refuses_without_approval(monkeypatch, capsys):
     monkeypatch.delenv("LEDGERSLAB_PAID_CALLS", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-not-a-real-key-000000")
-    assert main(["--state", ":memory:", "smoke", "--providers", "openai"]) == 2
+    for k, v in LAYER.items():
+        monkeypatch.setenv(k, v)
+    assert main(["--state", ":memory:", "smoke"]) == 2
     out = capsys.readouterr().out
-    assert "paid calls disabled" in out and "sk-not-a-real-key" not in out
+    assert "paid calls disabled" in out and LAYER["AJ_LLM_LAYER_KEY"] not in out
+
+
+def test_calibers_runner_never_asks_a_model_company_directly(monkeypatch, capsys):
+    """Caliber is private: with every provider key set and no AJ LLM Layer, nothing is sent."""
+    import runtime.providers as prov
+    for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.setenv(k, "sk-not-a-real-key-000000")
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    for k in LAYER:
+        monkeypatch.delenv(k, raising=False)
+    sent = []
+    monkeypatch.setattr(prov, "urllib_transport", lambda *a: sent.append(a))
+    assert main(["--state", ":memory:", "smoke"]) == 2
+    assert "AJ_LLM_LAYER_KEY" in json.loads(capsys.readouterr().out)["error"] and not sent
 
 
 def test_cli_stop_switch(monkeypatch, capsys, tmp_path):
@@ -130,28 +148,6 @@ def test_cli_stop_switch(monkeypatch, capsys, tmp_path):
     assert Store(state).stopped()
     monkeypatch.setenv("LEDGERSLAB_STOP", "1")
     assert main(["--state", state, "smoke"]) == 3
-
-
-def test_cli_smoke_refuses_openrouter_without_hard_limit(monkeypatch, capsys):
-    import runtime.providers as prov
-    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-000000000000")
-    calls = []
-
-    def fake(method, url, headers, body, timeout):
-        calls.append((method, url))
-        if url.endswith("/api/v1/key"):
-            return 200, json.dumps({"data": {"limit": None, "budgets": []}}).encode()
-        return 200, json.dumps({"choices": [{"message": {"content": "OK"}}],
-                                "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
-    monkeypatch.setattr(prov, "urllib_transport", fake)
-    monkeypatch.setattr(prov.Provider.__init__, "__defaults__",
-                        (None, fake, 120.0))
-    assert main(["--state", ":memory:", "smoke", "--providers", "openrouter"]) == 2
-    out = json.loads(capsys.readouterr().out)
-    assert out["provider_limits"]["openrouter"]["hard_limit_set"] is False
-    assert out["results"]["openrouter"]["error"] == "stop switch active"
-    assert all(u.endswith("/api/v1/key") for _, u in calls)
 
 
 def test_cli_usage_report(capsys):

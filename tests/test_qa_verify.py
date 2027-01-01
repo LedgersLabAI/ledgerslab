@@ -7,7 +7,7 @@ import pytest
 
 from runtime import qa, qa_lines, qa_verify
 from runtime.budget import BudgetRefused
-from runtime.providers import ReplyTimeout
+from runtime.providers import ProviderError, ReplyTimeout
 from tests import test_qa_loop
 from tests.test_qa import BUG, GH, HEAD1, HEAD2, LOGIN, PASS, SECRET, Model, answer, paid, pr
 
@@ -189,6 +189,74 @@ def test_a_failed_check_leaves_the_finding_and_counts_its_worst_case():
     r = review(gh)
     assert r["check"]["outcome"] == "no answer" and r["items"] and r["cost_usd"] is None
     assert r["counted_usd"] == pytest.approx(0.2 + qa.UNKNOWN_USD) and c.missed["x-ai"] == 1
+
+
+def refusal(status=402, limit="", text="openrouter HTTP 402", billed=None):
+    error = ProviderError(text)
+    error.status, error.limit, error.possibly_billed, error.billed_usd = status, limit, True, billed
+    return error
+
+
+@pytest.mark.parametrize("error", [
+    refusal(), refusal(limit="openrouter_credits", billed=0.0), refusal(limit="openrouter_key_limit"),
+    refusal(status=403, limit="openrouter_key_limit", text="openrouter HTTP 403"),
+    refusal(status=429, limit="layer_app_week", text="ajllm app_limit")])
+def test_a_refused_payment_is_not_the_checkers_failure(error):
+    """#410 and #419: the finding stands, the vendor is not blamed and it may still fix."""
+    gh, c, models = setup([MAJOR], "")
+    models["x-ai"].error = error
+    assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
+    r = review(gh)
+    assert r["check"]["outcome"] == "payment" and r["items"] and "x-ai" not in c.missed
+    assert "qa_vendors" not in r and "x-ai" not in qa._fixer_excluded(r, [r], set(), True)
+    assert r["counted_usd"] == pytest.approx(0.2 + (qa.UNKNOWN_USD if error.billed_usd is None else 0.0))
+    assert "refused payment" in gh.bodies()[-1]
+
+
+def test_a_layer_that_is_gone_is_noticed():
+    gh, c, models = setup([MAJOR], "")
+    looked = []
+    models["x-ai"].error = ProviderError("ajllm unreachable")
+    models["x-ai"].watch = SimpleNamespace(look=lambda: looked.append(1), down=False)
+    qa.run(c)
+    assert looked and "check" not in review(gh) and review(gh)["items"]
+
+
+def test_an_answer_from_another_companys_model_does_not_count():
+    gh, c, models = setup([MAJOR], "")
+    models["x-ai"].chat = Model("anthropic", [checks(("false", QUOTE))]).chat      # the author's own
+    assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
+    r = review(gh)
+    assert r["check"]["outcome"] == "unreadable" and r["items"] and "qa_vendors" not in r
+
+
+def test_a_team_reviews_findings_are_checked_too():
+    """Three vendors read the parts; one of them checks what another found, and the last one is left to fix."""
+    from tests import test_qa_team as t
+    bug = {"severity": "major", "file": "runtime/part0.py", "line": 1, "problem": "Loses the total.", "fix": "Keep it."}
+    asked = []
+
+    class Member(Model):
+        def chat(self, system, messages, max_tokens, task):
+            text = messages[0]["content"]
+            if "You check another reviewer" in system:
+                asked.append((self.vendor, text))
+                self.replies = [json.dumps({"checks": [{"id": "V1", "status": "real", "reason": "It does."}]})]
+            else:
+                mine = t.part_of(text) == "1"
+                self.replies = [answer("changes", [bug]) if mine else answer()]
+            return super().chat(system, messages, max_tokens, task)
+    files = t.big()
+    bug["file"] = files[0]["filename"]
+    vendors = [Member(v) for v in ("openai", "x-ai", "deepseek", "moonshotai")]
+    gh, c = t.setup(vendors, files)
+    c.check_findings, c.chain = True, 0
+    assert qa.run(c)[0]["status"] == "reviewed: qa:changes"
+    r = next(x for x in qa.records(gh, 7, LOGIN, SECRET) if x["kind"] == "review")
+    found = next(i for i in r["items"] if i["problem"] == bug["problem"])
+    (checker, text), = asked
+    assert checker != found["by"] and checker in {x["vendor"] for x in r["team"]} and bug["problem"] in text
+    assert r["check"]["stood"] == 1 and len(r["qa_vendors"]) == 3      # the fourth may still fix
 
 
 def test_the_check_is_part_of_the_reviews_cost():
