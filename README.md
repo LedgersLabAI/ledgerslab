@@ -28,9 +28,11 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Deploy QA to your repositories](docs/qa-deploy.md): connect GitHub in Quadrahelm, choose repositories, set limits and start QA
 - [How the best reviewers work](docs/pr-review-guide.md): what QA takes from Claude, Bugbot and Codex, and what to build next
 - [CI slots](docs/ci-slots.md): at most two pull requests tested at a time
+- [Specialist agents for gambling operators](docs/specialists.md): casinos, sportsbooks and prediction markets
 - [UI Bible](docs/ui-bible/README.md): the design system for every Ledger's Lab interface
 - [Quadrahelm's UI Bible](docs/quadrahelm-ui/README.md): how Quadrahelm looks, moves and speaks
 - [Wallet screening](docs/wallet-screening.md): checks a crypto withdrawal before it is paid (made-up data only so far)
+- [Crypto theft protection](docs/theft-protection.md): watches a casino's wallets, contracts and withdrawals, and traces a theft (made-up data only so far)
 - [Proposed architecture](docs/architecture.md)
 - [Market flows](docs/market-flows.md): estimates crypto moving in and out of publicly labelled companies
 - [Roadmap](docs/roadmap.md)
