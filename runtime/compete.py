@@ -39,6 +39,7 @@ from .dispatcher import Job
 from .github_app import AppAuthError
 from .handover import MAX_ATTEMPTS, SHA, Journal, _usd
 from .store import PASS, READY, REVIEW2
+from .workspace import NeedsPerson
 
 COMPETE_LABEL = "compete"
 COMPETE_SHARE = 0.6   # the competition may use at most this share of the task budget
@@ -364,6 +365,10 @@ def _stage(gh, runner, store, project, task, key, lane, journal, entrant, stage,
         journal.write({**intent, "action": "released"})
         store.release(claim, exc.reason)
         return exc.reason
+    except NeedsPerson as exc:  # no model was asked: the attempt is returned
+        journal.write({**intent, "action": "released"})
+        store.release(claim, "needs a person")
+        raise AppAuthError(str(exc)) from None
     except Exception as exc:  # an unsigned attempt: charged, retried within its bound
         runner.events.append({"stage": stage, "status": "error", "failure": type(exc).__name__,
                               "lane": lane})

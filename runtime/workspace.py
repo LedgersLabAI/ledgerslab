@@ -124,7 +124,8 @@ class WorkspaceError(Exception):
 
 
 class NeedsPerson(Exception):
-    """Only a person can judge this change: no agent may be shown all of it."""
+    """Only a person can take this further, and no model was asked: an agent may not be
+    shown all of the change, or the project's own tests already fail."""
 
 
 class Workspace:

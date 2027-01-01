@@ -543,6 +543,8 @@ def cmd_dispatch(args) -> int:
 def pause_class(report: dict) -> str:
     """A fixed code for why a task stopped, for people and the Control Tower."""
     error = str(report.get("error") or "")
+    if error.startswith("the project's own tests fail"):
+        return "tests-fail-first"
     if "inconclusive" in error:
         return "redteam-inconclusive"
     if error.startswith("impossible as written"):
@@ -564,6 +566,12 @@ def pause_class(report: dict) -> str:
 
 def pause_advice(report: dict) -> str:
     kind = pause_class(report)
+    if kind == "tests-fail-first":
+        return ("Nothing was paid and no attempt was used: the project's tests failed on the "
+                "unchanged code, in the container the agents use, and a build must end with them "
+                "passing. A maintainer can repair the tests or the container, then remove "
+                "`needs-human`. If this task is itself to repair those tests, add the "
+                "`tests:failing` label first.")
     if kind == "redteam-inconclusive":
         return ("The red team's tests were flaky or could not run, so nothing was counted as "
                 "passed or resolved and removing `needs-human` alone will not restart it. A "
@@ -1306,8 +1314,7 @@ def cmd_qa(args) -> int:
         env, notice = dict(os.environ), []
         providers = qa_providers(env, budget, notice=notice)
         if notice:
-            # The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter.
-            env["LEDGERSLAB_QA_PROVIDER"] = "openrouter"
+            env = counted_as_backup(env)
             print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
         from . import qa_repos as _qr
         if _qr.provider_mode(env) == "ajllm":
@@ -1429,6 +1436,11 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
                                    gate=budget.control, **kw)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
+
+
+def counted_as_backup(env) -> dict:
+    """The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter."""
+    return {**env, "LEDGERSLAB_QA_PROVIDER": "openrouter"}
 
 
 def private_qa_budget(env, state, policy, gh, login, secret):
