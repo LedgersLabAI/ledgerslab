@@ -1,0 +1,99 @@
+name: qa-deployments
+
+# QA on the repositories it is deployed to from Quadrahelm (docs/qa-deploy.md).
+#
+# The operator presses Deploy, and Quadrahelm posts a signed, encrypted record to
+# the locked missions issue (vars.LEDGERSLAB_MISSIONS_ISSUE). That comment starts
+# this workflow at once; so does an edit of the wake comment, when a pull request is
+# ready. Any other comment on that locked issue starts it too, and it finds nothing new
+# to do. GitHub runs it from main whatever started it, and the text of a comment is
+# never used here, not even to decide whether to run: only records signed with the
+# administrator control key count, and the runtime checks them. It reviews and comments,
+# pushes a fix only where the operator chose that, and never merges. Models only through
+# the AJ LLM Layer. To stop it: Pause or Remove in Quadrahelm, LEDGERSLAB_STOP=true, or
+# team:stop on the repository.
+
+on:
+  issue_comment:
+    types: [created, edited]
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: read  # the deployment and control records
+
+jobs:
+  qa-deployed:
+    if: >-
+      github.ref == 'refs/heads/main' && vars.LEDGERSLAB_MISSIONS_ISSUE != '' &&
+      (github.event_name != 'issue_comment' ||
+       format('{0}', github.event.issue.number) == vars.LEDGERSLAB_MISSIONS_ISSUE)
+    # On the job, not the workflow: GitHub keeps one waiting run a group, and a run that
+    # the lines above leave out must not take its place.
+    concurrency:
+      group: ledgerslab-qa-deployments
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: ledgerslab-missions
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Prepare reviewed test dependencies
+        id: test-image
+        run: |
+          context="$RUNNER_TEMP/test-image-context"
+          mkdir -p "$context/wheels"
+          python -m pip download --require-hashes --only-binary=:all: -r .github/pilot-requirements.txt -d "$context/wheels"
+          cp .github/pilot-requirements.txt "$context/requirements.txt"
+          python -m pip install --require-hashes --no-index --find-links="$context/wheels" -r "$context/requirements.txt"
+          # JavaScript tests run for real: the runner's own Node binary goes into the
+          # offline image (no network during the build).
+          cp "$(command -v node)" "$context/node"
+          docker build --network=none --iidfile "$RUNNER_TEMP/test-image" -f - "$context" <<'EOF'
+          FROM python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
+          COPY requirements.txt /tmp/requirements.txt
+          COPY wheels /tmp/wheels/
+          RUN python -m pip install --require-hashes --no-index --find-links=/tmp/wheels -r /tmp/requirements.txt
+          COPY node /usr/local/bin/node
+          RUN node --version
+          EOF
+          printf 'id=%s\n' "$(cat "$RUNNER_TEMP/test-image")" >> "$GITHUB_OUTPUT"
+      - name: Review the deployed repositories
+        env:
+          LEDGERSLAB: ${{ vars.LEDGERSLAB }}
+          LEDGERSLAB_QA_VENDORS: ${{ vars.LEDGERSLAB_QA_VENDORS }}
+          LEDGERSLAB_QA_TIER: ${{ vars.LEDGERSLAB_QA_TIER }}
+          # Repositories QA already reviews from GitHub's settings: never twice.
+          LEDGERSLAB_QA_REPOS: ${{ vars.LEDGERSLAB_QA_REPOS }}
+          LEDGERSLAB_TOWER_INGEST_URL: ${{ vars.LEDGERSLAB_TOWER_INGEST_URL }}
+          LEDGERSLAB_TOWER_INGEST_SECRET: ${{ secrets.LEDGERSLAB_TOWER_INGEST_SECRET }}
+          AJ_LLM_LAYER_URL: ${{ vars.AJ_LLM_LAYER_URL }}
+          AJ_LLM_LAYER_KEY: ${{ secrets.AJ_LLM_LAYER_KEY }}
+          LEDGERSLAB_REPOSITORY: ${{ github.repository }}
+          LEDGERSLAB_TEST_IMAGE: ${{ steps.test-image.outputs.id }}
+          LEDGERSLAB_MISSIONS_ISSUE: ${{ vars.LEDGERSLAB_MISSIONS_ISSUE }}
+          LEDGERSLAB_APP_ID: ${{ vars.LEDGERSLAB_APP_ID }}
+          LEDGERSLAB_APP_PRIVATE_KEY: ${{ secrets.LEDGERSLAB_APP_PRIVATE_KEY }}
+          LEDGERSLAB_PILOT_HANDOVER_KEY: ${{ secrets.LEDGERSLAB_PILOT_HANDOVER_KEY }}
+          LEDGERSLAB_CONTROL_REPOSITORY: ${{ vars.LEDGERSLAB_CONTROL_REPOSITORY }}
+          LEDGERSLAB_CONTROL_ISSUE: ${{ vars.LEDGERSLAB_CONTROL_ISSUE }}
+          LEDGERSLAB_CONTROL_TRUSTED_IDS: ${{ vars.LEDGERSLAB_CONTROL_TRUSTED_IDS }}
+          LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
+          LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+          LEDGERSLAB_PAID_CALLS: enabled
+        run: |
+          rc=0
+          # These logs are public: counts only. The log itself stays on the runner, and
+          # Quadrahelm hears the details privately.
+          python -m runtime --state "$RUNNER_TEMP/qa-deployed.db" qa-deployed > report.json 2> "$RUNNER_TEMP/run.log" || rc=$?
+          { echo "## QA on deployed repositories"; echo; echo '```json'; cat report.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc

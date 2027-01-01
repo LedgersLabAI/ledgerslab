@@ -349,7 +349,7 @@ def cmd_dispatch(args) -> int:
     from .live_pilot import STAGING, advance_pilot, ensure_staging
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .budget import WEEK_SECONDS
-    from .agent_layer import agent_providers, agent_team, tell, week_used
+    from .agent_layer import agent_providers, week_used
     from .projects import dispatch_project
 
     if _env_stop():
@@ -475,11 +475,7 @@ def cmd_dispatch(args) -> int:
         def load_providers(*, workforce):
             if budget.spent(since=store.clock() - WEEK_SECONDS) >= policy.weekly_cap:
                 raise ValueError("weekly budget exhausted")
-            team = agent_team(os.environ, budget, workforce=workforce)
-            loaded[:] = team.providers
-            if team.notice:
-                billing["backup"] = team.notice
-                tell(gh, args.issue, team.notice, login)
+            loaded[:] = agent_providers(os.environ, budget, workforce=workforce)
             billing["provider_weekly_usage_before_usd"] = weekly_usage()
             return loaded
 
@@ -1026,6 +1022,12 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
             jarvis.missions.ledger = state_path      # runs pushed by the mission runner
     except Exception as exc:  # missions are optional; Quadrahelm still runs
         _emit({"warning": "missions unavailable", "reason": type(exc).__name__})
+    from .qa_deploy import from_env as qa_deploy_from_env
+    jarvis.qa_deploy = qa_deploy_from_env(jarvis.missions, jarvis.key, jarvis.events)
+    if jarvis.qa_deploy is not None:
+        if jarvis.missions is not None:
+            jarvis.missions.on_disabled = jarvis.qa_deploy.project_off
+        jarvis.qa_deploy.start()
     jarvis.start()
     return jarvis, Voice(urllib_transport)
 
@@ -1305,11 +1307,8 @@ def cmd_qa(args) -> int:
         if args.state == ":memory:":
             raise ValueError("paid QA requires a filesystem ledger")
         budget = qa_budget(args.state, policy)
-        env, notice = dict(os.environ), []
-        providers = qa_providers(env, budget, notice=notice)
-        if notice:
-            env = counted_as_backup(env)
-            print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
+        env = dict(os.environ)
+        providers = qa_providers(env, budget)
         from . import qa_repos as _qr
         if _qr.provider_mode(env) == "ajllm":
             # The durable weekly ledger, not this runner's fresh qa.db (QA on #247, R3-F1),
@@ -1353,7 +1352,6 @@ def cmd_qa(args) -> int:
                          chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
                          check_findings=os.environ.get("LEDGERSLAB_QA_CHECK", "").strip().lower() == "on",
                          line_comments=os.environ.get("LEDGERSLAB_QA_LINES", "").strip().lower() == "on",
-                         notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1374,6 +1372,14 @@ def cmd_qa(args) -> int:
     if code:
         qa_ended_badly(out["error"])
     qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
+    _emit(out)
+    return code
+
+
+def cmd_qa_deployed(args) -> int:
+    """QA on every repository it is deployed to from Quadrahelm (``qa_deploy_run``)."""
+    from .qa_deploy_run import command
+    out, code = command(args)
     _emit(out)
     return code
 
@@ -1426,11 +1432,6 @@ def sweep_others(env, state, policy, gh, login, *, budget, secret, **kw) -> dict
         return {"all": [{"status": "error", "error": type(exc).__name__, "detail": str(exc)[:200]}]}
 
 
-def counted_as_backup(env) -> dict:
-    """The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter."""
-    return {**env, "LEDGERSLAB_QA_PROVIDER": "openrouter"}
-
-
 def private_qa_budget(env, state, policy, gh, login, secret):
     """The budget for AJ's other repositories when Ledger's Lab itself is on
     OpenRouter: a ledger of its own, held to Layer QA's share of the week. What
@@ -1455,18 +1456,24 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
     enforced before every call against the key's weekly usage. The key's own limit
     may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
-    weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
-    private repositories have one. Neither is derived from a key, so having no key yet,
+    weekly budget minus it, minus ``missions_weekly_usd`` where builds on
+    private repositories have one, and minus ``deployments_weekly_usd`` where QA
+    deployed from Quadrahelm has one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
     neither share, and the two together never pass the weekly budget. Without a
-    stated share Layer QA spends nothing. The week is the key's when it resets
-    weekly (Monday 00:00 UTC), otherwise the last 7 days."""
+    stated share Layer QA spends nothing. Once the agents are on the Layer too,
+    nothing uses that key, so it isn't read; its share stays set aside until AJ
+    lowers it. The week is the key's when it resets weekly (Monday 00:00 UTC),
+    otherwise the last 7 days."""
     import time as _time
 
     from . import qa
+    from .agent_layer import on_layer
     from .pilot_spend import PilotOpenRouter, masked_key_matches, urllib_transport
     now = _time.time() if now is None else now
     key, label = env.get("LEDGERSLAB_PILOT_OPENROUTER_KEY"), env.get("LEDGERSLAB_PILOT_KEY_LABEL")
+    if on_layer(env):
+        key = None
     agents, data = budget.policy.agents_weekly_usd, None
     if agents is None:
         raise ValueError("QA on the AJ LLM Layer needs agents_weekly_usd in LEDGERSLAB: the agents' fixed "
@@ -1493,7 +1500,10 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     missions = budget.policy.missions_weekly_usd or 0.0
     if missions:
         budget.carry(missions, "missions:layer")      # kept for private builds, whether or not they use it
-    return round(earlier + agents + missions, 4)
+    deployed = budget.policy.deployments_weekly_usd or 0.0
+    if deployed:
+        budget.carry(deployed, "qa-deployments:layer")     # the same, for QA deployed from Quadrahelm
+    return round(earlier + agents + missions + deployed, 4)
 
 
 def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
@@ -1511,7 +1521,7 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
     share, cap = budget.policy.agents_weekly_usd, budget.policy.weekly_cap
     if cap is None:
         return 0.0                         # no weekly limit to pass
-    share = cap if share is None else share + (budget.policy.missions_weekly_usd or 0.0)
+    share = cap if share is None else share + budget.policy.layer_shares
     now = _time.time() if now is None else now
     try:
         spent = qa.weekly_spent(gh, login, secret, now, route="ajllm")
@@ -1560,15 +1570,12 @@ def layer_week_start(reset, now: float) -> float | None:
     return monday.timestamp()
 
 
-def qa_providers(env, budget, transport=None, notice: list | None = None):
+def qa_providers(env, budget, transport=None):
     """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer.
-    ``notice`` gets one line when the Layer was down and its backup is used."""
+    Never both: while the Layer is down this raises, and QA waits for a later pass."""
     from . import qa_layer, qa_repos
     if qa_layer.uses_exact_models(env):
-        team = qa_layer.team_or_backup(env, budget, transport)
-        if team.notice and notice is not None:
-            notice.append(team.notice)
-        return team.providers
+        return qa_layer.layer_team(env, budget, transport).providers
     if qa_repos.provider_mode(env) == "ajllm":
         return qa_repos.layer_providers(env, budget, "non_personal", transport=transport)
     from .pilot_spend import pilot_providers
@@ -2119,6 +2126,10 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa_reported)
+    s = sub.add_parser("qa-deployed", help="QA on the repositories it is deployed to from Quadrahelm "
+                       "(paid; its own workflow on main only)")
+    s.add_argument("--max-steps", type=int, default=40)
+    s.set_defaults(fn=cmd_qa_deployed)
     s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")

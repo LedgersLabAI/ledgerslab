@@ -269,7 +269,7 @@ def test_closing_what_is_open_needs_no_model():
 
 def test_signing_out_is_an_order_however_it_is_put():
     """AJ asked "Can you sign out for me?" on 1 January and was told there was no such control."""
-    said = ["Can you sign out for me?", "sign out", "Sign me out, please.", "log out", "log me out of here", "Quadraham, sign out", "I want to log out now", "okay, sign out of Quadrahelm",
+    said = ["Can you sign out for me?", "Can you sign out?", "sign out", "Sign me out, please.", "log out", "log me out of here", "Quadraham, sign out", "I want to log out now", "okay, sign out of Quadrahelm",
             "could you log me off", "sign out of my account please", "I need to sign out", "go ahead and sign out"]
     assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [{"do": "leave"}] * len(said)
     assert orders(*said) == [""] * len(said)                       # not just the microphone closing
@@ -278,6 +278,9 @@ def test_signing_out_is_an_order_however_it_is_put():
     assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
     # Said over an answer that has just used the same words, it is still you.
     assert node('console.log(JSON.stringify(T.echo("Can you sign out for me?", "I can sign you out for now. Can you tell me if you want to sign out?")))') is False
+    # Just as it said those very words, nobody can tell whose they were: never dropped, and never done without asking.
+    heard = [["sign out", "You don't need to sign out."], ["Can you sign out for me?", "Your week is quiet."], ["Shall I sign you out?", "Shall I sign you out?"], ["how do I sign out?", "You asked how do I sign out."]]
+    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => [T.echo(a, b), T.unsure(a, b)])))") == [[False, True], [False, False], [True, False], [True, False]]
 
 
 def test_every_switch_in_settings_has_its_words():
