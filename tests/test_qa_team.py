@@ -496,3 +496,35 @@ def test_a_refused_part_goes_to_another_vendor():
     gh, ctx = setup([short, *three()[1:]])
     assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
     assert len(short.calls) == 1
+
+
+def test_a_part_counts_what_the_others_hold_but_not_its_own():
+    purse = SimpleNamespace(lock=threading.Lock(), spend=SimpleNamespace(counted=0.5), held={"1": 0.3, "2": 0.4})
+    assert qa_team._PartSpend(purse, "1").counted == pytest.approx(0.9)
+
+
+def test_the_parts_a_vendor_did_read_count_later_although_it_could_not_read_one():
+    first = {"3": True}
+
+    def once_unreadable(text):
+        return "" if part_of(text) == "3" and first.pop("3", None) else answer()
+    a, b = Vendor("openai", reply=once_unreadable), Vendor("x-ai", reply=lambda t: RuntimeError("down"))
+    gh, ctx = setup([a, b])
+    with pytest.raises(qa.Deferred):
+        qa.step(ctx, pr())
+    read = {r["digest"] for r in recs(gh, "part") if r["qa_vendor"] == "openai"}
+    a.calls.clear()
+    b.calls.clear()
+    b.reply = lambda t: answer()
+    assert read and qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    team = recs(gh, "review")[0]["team"]
+    assert len(a.calls) + len(b.calls) == len(team) - len(read)              # none is paid for twice
+    assert "3" not in {part_of(t) for t in a.calls} and "3" in {part_of(t) for t in b.calls}
+
+
+def test_the_status_comment_names_every_vendor_of_the_team():
+    from runtime import pr_status
+    gh, ctx = setup(three(pause=0.05))
+    qa.step(ctx, pr())
+    shown = pr_status.summary(recs(gh), HEAD1, 3.0, 0.5)["roles"]["reviewed"]
+    assert {v.strip() for v in shown.split(",")} == set(recs(gh, "review")[0]["qa_vendors"])
