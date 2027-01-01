@@ -64,8 +64,9 @@
         const g = svg("linearGradient", {id, x1: 0, y1: 0, x2: 1, y2: 1}, defs);
         svg("stop", {offset: 0, "stop-color": a}, g); svg("stop", {offset: 1, "stop-color": b}, g);
       };
-      grad("agentGrad", "#3b6cf6", "#5572f7");
-      grad("projGrad", "#5b71d6", "#5c78f6");
+      const Look = window.QuadrahelmLook, shade = (c) => Look ? Look.css(c, Look.now) : c;    // the person's chosen colour
+      grad("agentGrad", shade("#3b6cf6"), shade("#5572f7"));
+      grad("projGrad", shade("#5b71d6"), shade("#5c78f6"));
       const glass = svg("radialGradient", {id: "orbGlass", cx: .34, cy: .28, r: .8}, defs);   // the light on an orb
       svg("stop", {offset: 0, "stop-color": "#fff", "stop-opacity": .34}, glass); svg("stop", {offset: .45, "stop-color": "#fff", "stop-opacity": .05}, glass); svg("stop", {offset: 1, "stop-color": "#000", "stop-opacity": .28}, glass);
       const marker = svg("marker", {id: "arrow", viewBox: "0 0 10 10", refX: 22, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto-start-reverse"}, defs);

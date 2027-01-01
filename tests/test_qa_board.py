@@ -1,5 +1,6 @@
 """Work → QA reviews (runtime/qa_board.py). Synthetic repositories and records only."""
 import json
+import re
 
 import pytest
 
@@ -32,7 +33,7 @@ def comment(record, key=KEY, user=None):
 
 class GitHub:
     def __init__(self, comments, pulls=None):
-        self.comments, self.reads, self.fail = comments, [], set()
+        self.comments, self.reads, self.fail, self.can = comments, [], set(), {}
         self.pulls = pulls or [self.pull(n) for n in comments]
 
     @staticmethod
@@ -44,6 +45,11 @@ class GitHub:
         self.reads.append(suffix)
         if project in self.fail:
             raise OSError("GitHub is down")
+        if re.fullmatch(r"/pulls/[0-9]+", suffix):
+            state = self.can.get(int(suffix[7:]))
+            if state is None:
+                raise OSError("GitHub is down")
+            return {"mergeable_state": state}
         page = int(suffix.rsplit("page=", 1)[1])
         if suffix.startswith("/pulls?"):
             return self.pulls[(page - 1) * 100: page * 100]
@@ -99,6 +105,25 @@ def test_standing_on_the_current_version(history, state, last):
 def test_a_stop_after_a_verdict_keeps_the_verdict_and_says_a_person_decides():
     got = standing([review("changes"), rec("stop", reason="limit")], NEW, T)
     assert got["state"] == "changes" and got["person_decides"]
+
+
+@pytest.mark.parametrize("word, said", [("clean", "ready"), ("blocked", "blocked"), ("behind", "behind"), ("dirty", "conflict"),
+                                        ("something-new", "unknown"), (None, "unknown")])
+def test_a_finished_review_says_whether_github_would_merge_it(word, said):
+    gh = GitHub({1: [comment(review("pass"))]})
+    gh.can = {1: word}
+    assert only(gh)["merge"] == said
+
+
+def test_an_unfinished_review_asks_nothing_about_merging():
+    gh = GitHub({1: [comment(review())]})
+    assert only(gh)["merge"] is None and "/pulls/1" not in gh.reads
+
+
+@pytest.mark.parametrize("ref, goes", [("staging", "staging"), ("main", "live"), ("secret-branch", "other")])
+def test_a_row_says_where_it_goes_and_never_a_branch_name(ref, goes):
+    gh = GitHub({1: []}, [GitHub.pull(1, base={"ref": ref, "repo": {"full_name": REPO}})])
+    assert only(gh)["goes_to"] == goes and "secret-branch" not in json.dumps(board(gh).board())
 
 
 def test_an_unknown_cost_is_unknown_not_zero():

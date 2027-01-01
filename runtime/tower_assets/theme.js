@@ -5,8 +5,8 @@
   let saved = null;
   try { saved = (JSON.parse(localStorage.getItem("jarvis.prefs") || "{}") || {}).theme; } catch (_) { saved = null; }
   const system = () => (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-  root.dataset.theme = saved === "dark" || saved === "light" ? saved : system();
-  if (saved !== "dark" && saved !== "light") {
+  root.dataset.theme = saved === "light" ? "light" : saved === "system" ? system() : "dark";     // dark unless you chose otherwise
+  if (saved === "system") {
     try { matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { root.dataset.theme = system(); }); } catch (_) { /* old browser */ }
   }
   const wire = () => {
