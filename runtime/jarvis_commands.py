@@ -1324,6 +1324,8 @@ class Assistant:
 
     def answer(self, question, state, context, attachment=None):
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_brain import for_model, known_id
+        state = for_model(state)
         compact = {
             "summary": state["summary"],
             "projects": [{k: p.get(k) for k in ("name", "status", "counts")} for p in state["projects"]],
@@ -1332,7 +1334,7 @@ class Assistant:
                       for t in state["tasks"][:40]],
             "agents": [{k: a.get(k) for k in ("name", "peer", "vendor", "models", "availability",
                                                 "completed", "rejected")} for a in state["agents"]],
-            "selected": context.get("selected"),
+            "selected": known_id(context.get("selected"), state),
         }
         system = ("You are Quadrahelm, the British-voiced command centre for Ledger's Lab's AI engineering workforce. "
                   "Answer in at most three short spoken sentences, using only the JSON state provided. "

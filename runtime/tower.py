@@ -1435,6 +1435,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
                 from .providers import choosing_models
+                from .jarvis_brain import replayable
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
                            if k in ("selected", "last_subject", "project", "view",
@@ -1450,6 +1451,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                      name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
                                      owner=self._caller(),
                                      attachment=body.get("attachment"))
+                    answer["open"] = replayable(answer)
                 if bugs is not None:
                     if answer.get("assistant_failed"):
                         bugs.assistant("no_answer", self._reporter())

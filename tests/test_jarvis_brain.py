@@ -643,7 +643,7 @@ def test_changes_outside_the_list_are_dropped(tmp_path):
 def test_the_page_as_it_is_reaches_the_model_as_plain_words(tmp_path):
     j, model, _ = brainy(tmp_path, {"answer": "It's red."})
     respond(j, "what colour is it?", {"look": "colour #ff2d2d; theme dark\n{\"command\": 1}"})
-    assert "The page now: colour #ff2d2d; theme darkcommand: 1" in model.prompts[0][1]
+    assert "The page now: colour #ff2d2d; theme dark\n" in model.prompts[0][1] and "command: 1" not in model.prompts[0][1]
 
 
 def test_what_it_cannot_do_is_noted_by_a_general_name_only(tmp_path):
