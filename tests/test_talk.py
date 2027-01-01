@@ -222,7 +222,26 @@ def test_basic_orders_need_no_model():
     assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
 
 
+def test_the_music_stops_by_any_of_its_usual_orders_and_needs_no_model():
+    off = ["Can you switch off the music, please?", "switch the music off", "turn off the music", "stop the music", "Please mute that song", "music off", "no music",
+           "stop playing music", "kill the background music"]
+    assert node(f"console.log(JSON.stringify({json.dumps(off)}.map(T.basic)))") == [{"do": "music", "intro": False}] * len(off)
+    assert node('console.log(JSON.stringify(["no intro music", "turn off the intro music"].map(T.basic)))') == [{"do": "music", "intro": True}] * 2
+    others = ["is the music too loud?", "stop task 34", "turn off the music feature flag on 34", "build a music page"]
+    assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
+
+
 def test_longer_requests_are_left_to_the_conversation():
     said = ["show me why task 34 is blocked", "which model is best for reviews?", "stop everything", "stop task 34",
             "what did the tour say about merging?", "hello, how is 34 doing?", "send Claude to task 34"]
     assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [None] * len(said)
+
+
+def test_only_a_plain_yes_or_no_answers_the_briefings_question():
+    said = {"yes": ["Yes", "yes please", "Sure.", "OK", "ok, let's", "Let\u2019s do it", "please do that", "Go ahead", "yeah, start with that", "please"],
+            "no": ["No", "Not now", "not yet, thanks", "No thanks", "ok, not now", "never mind", "stop", "Please, not today"],
+            "": ["please stop everything", "stop everything", "stop all the agents", "please show me the spending", "let's see the agents",
+                 "yes, but stop task 34", "no, show me the agents", "ok what is blocked", "thanks", "now", "first", "Quadrahelm", "thank you, Quadrahelm", "cancel task 34", "sure, merge 36", ""]}
+    for answer, lines in said.items():
+        got = node(f"console.log(JSON.stringify({json.dumps(lines)}.map(T.reply)))")
+        assert dict(zip(lines, got)) == dict.fromkeys(lines, answer)

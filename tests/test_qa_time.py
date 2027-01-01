@@ -491,7 +491,7 @@ def test_a_sign_off_is_not_asked_when_its_checks_used_up_the_time(monkeypatch):
     third = Model("x-ai", [PASS])
     c = timed(gh, clock, [third], qa.STEP_S["sign-off"] - 1)
     with pytest.raises(qa.Deferred, match="to ask a vendor"):
-        qa._ask(c, pr(), {}, "passed", "", True, [], set(), None,
+        qa._ask(c, pr(), {}, "passed", str, True, [], set(), None,
                 "a" * 40, 0.0, qa.Spend(1.0), signoff=True)
     assert third.calls == []
 

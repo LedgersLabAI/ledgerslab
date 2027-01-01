@@ -787,7 +787,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
                                  + quote(user["login"], safe=""), [clear_state])
             session = team["sessions"].issue(user["id"], user["login"], token, provider, admitted[1])
-            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags()])
+            # The newest sign-in is who you are: it ends an earlier password one in this browser.
+            return self._hop("/", [clear_state, f"{TEAM_COOKIE}={session}; Max-Age=43200" + self._flags(),
+                                   f"{SESSION_COOKIE}=; Max-Age=0" + self._flags()])
 
         def _team_api(self, method, path):
             if team is None:
@@ -1003,6 +1005,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/jarvis/state":
                 state = jarvis.state()
                 state["operator"] = self._operator()
+                # What QA is doing now. It names repositories, which may be private: operator only, like /api/jarvis/qa.
+                from .qa_progress import recent, recent_steps
+                heard = {"receiving": bool(hosting and hosting.get("importer"))}
+                hidden = {"status": "sign_in"}
+                state["qa_progress"] = {**heard, **(recent(tower.path) if state["operator"] else hidden)}
+                state["qa_events"] = {**heard, **(recent_steps(tower.path) if state["operator"] else hidden)}
                 # Display name only (for the greeting); never a credential.
                 state["operator_name"] = ((os.environ.get("JARVIS_OPERATOR_NAME") or "")[:40] or None) if state["operator"] else None
                 state["voice"] = voice.status() if voice else {"provider": "browser"}
@@ -1050,6 +1058,14 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if jarvis.missions is None:
                     return self._json(404, {"error": "missions are switched off on this host"})
                 return self._json(200, {"projects": jarvis.missions.projects()})
+            if parsed.path == "/api/jarvis/qa/run":
+                from .qa_progress import RUN_ID, one_run
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                wanted = (query.get("id") or [""])[0]
+                if not RUN_ID.fullmatch(wanted):
+                    return self._json(400, {"error": "bad run id"})
+                return self._json(200, one_run(tower.path, wanted))
             if parsed.path == "/api/jarvis/qa":
                 # QA's results on open pull requests: GitHub reads only, operator
                 # only, because a reviewed repository may be private. As on every
@@ -1315,10 +1331,6 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             extra = []
             if path == "/logout":
                 cookie = f"{SESSION_COOKIE}=; Max-Age=0" + flags
-                if team is not None:
-                    who = team["sessions"].read(self.headers.get("Cookie"))
-                    team["sessions"].end((who or {}).get("sid"))
-                    extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             else:
                 try:
                     token = json.loads(self._body(4096)).get("token")
@@ -1329,6 +1341,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     status = {"unconfigured": 503, "locked": 429}.get(verdict, 401)
                     return self._json(status, {"error": "sign-in refused"})
                 cookie = f"{SESSION_COOKIE}={hosting['session'].issue()}; Max-Age=43200" + flags
+            # Signing out, or in with the password, ends a Google or GitHub sign-in in this browser.
+            if team is not None:
+                who = team["sessions"].read(self.headers.get("Cookie"))
+                team["sessions"].end((who or {}).get("sid"))
+                extra.append(f"{TEAM_COOKIE}=; Max-Age=0" + flags)
             body = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1355,6 +1372,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(401, {"error": "signature"})
             try:
                 data = json.loads(body)
+                if isinstance(data, dict) and data.get("kind") == "qa_progress":
+                    from .qa_progress import MAX_BODY, store
+                    if len(body) > MAX_BODY:
+                        return self._json(413, {"error": "payload size"})
+                    store(tower.path, data)
+                    return self._json(200, {"ok": True})
                 result = importer.import_export(data, str(data.get("source") or "")[:200])
             except (ValueError, TypeError, KeyError, sqlite3.Error):
                 return self._json(400, {"error": "malformed ledger export"})

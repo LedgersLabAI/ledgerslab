@@ -90,8 +90,9 @@
   }
   async function loadMine() {
     let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (err) { meFault = "What I remember about you couldn't be read: " + err.message; if (route().name === "you") mount(); return; }
-    // The first time, what this browser already knew moves in with your sign-in. Somebody else's never does.
-    if (!d.known && !prefs.meOf) { me = d; prefs.meOf = d.tag; savePrefs(); } else takeMine(d);
+    // What this browser knew before memory was kept by sign-in could be anybody's, so it moves in only with the shared
+    // password or on your own machine, never into one person's Google or GitHub sign-in.
+    if (!d.known && !prefs.meOf && ["password", "local"].includes(d.via)) { me = d; prefs.meOf = d.tag; savePrefs(); } else takeMine(d);
     applyLook(); renderChrome(); if (["you", "settings", "dashboard"].includes(route().name) && !document.activeElement.matches("#view input")) mount();
   }
   // What to call you: the name you chose, on this device, or else the one the host is set up with.
@@ -353,7 +354,6 @@
 
   // Fewer places in the menu: related pages share one place, with tabs.
   const TAB_GROUPS = [
-    [["needs-you", "Needs you"], ["merge", "Ready to merge"], ["newtask", "New task"], ["command", "Conversation"]],
     [["deploy", "Live map"], ["map", "Agent map"]],
     [["tasks", "Tasks"], ["prs", "Pull requests"], ["qa", "QA reviews"], ["runs", "Runs"], ["journal", "Journal"], ["replay", "History and replay"]],
     [["projects", "Projects"], ["missions", "Missions"]],
@@ -362,12 +362,14 @@
     [["settings", "Settings"], ["controls", "Controls"]],
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
-  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
+  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
     performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
-  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
+  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
     performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
-  const ORDER = Object.keys(SCREENS), Home = window.QuadrahelmHome;
+  // The order the arrows and a swipe go through them, as AJ approved it.
+  const ORDER = ["needs-you", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
   let current = null;
+  let asleep = false;      // after Bye: silent, the microphone closed, until you press Talk, type or touch the globe
   function mount(focus) {
     const r = route();
     const page = PAGES[r.name] || PAGES.notfound;
@@ -589,6 +591,9 @@
   PAGES.dashboard = {title() { const hr = new Date().getHours(), name = myName(); return (hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening") + (name ? ", " + name : ""); }};
   // What each small panel round the globe says. A figure that couldn't be read is "Unknown", never a zero.
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
+  // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
+  const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
+  const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
     const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
     const pulls = prs().filter((p) => p.state === "open"), merged = prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400);
@@ -598,18 +603,19 @@
     const days = Array.from({length: 7}, (_, i) => merged.filter((p) => { const ago = Math.floor((nowS() - isoTs(p.merged)) / 86400); return ago === 6 - i; }).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
     const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised");
+    const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
-      {page: "needs-you", name: "Needs you", big: String(att.length), small: att.length ? "waiting for your answer" : "nothing waiting", rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
-      {page: "agents", name: "Agents", big: String(team.length), small: on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working", busy: on.length > 0, loud: 1,
+      {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
+      {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
-      {page: "tasks", name: "Work", big: String(open.length), small: `open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`, rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
+      {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
       {page: "qa", name: "QA reviews", big: reads.length ? String(checks.length) : "Unknown", small: !reads.length ? "not read yet" : person.length ? `${person.length} for you to decide` : now.length ? `${now.length} being checked` : fix.length ? `${fix.length} need changes` : checks.length ? "none being checked" : "nothing to check", rows: [...person, ...now, ...fix].slice(0, 3).map((p) => ({text: `${p.number} ${(QA_STATE[p.state] || [p.state])[0].toLowerCase()}`})), loud: person.length ? 2 : 1},
-      {page: "prs", name: "Pull requests", big: String(pulls.length), small: "open now", rows: pulls.slice(0, 4).map(row), loud: 1},
-      {page: "replay", name: "History", big: String(merged.length), small: "merged in 7 days", bars: days.map((n) => n / most), loud: 0},
+      {page: "prs", name: "Pull requests", big: count(pulls.length), small: about("open now"), rows: pulls.slice(0, 4).map(row), loud: 1},
+      {page: "replay", name: "History", big: count(merged.length), small: about("merged in 7 days"), bars: unread ? null : days.map((n) => n / most), loud: 0},
       {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
-      {page: "projects", name: "Projects", big: String(linked.length), small: "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
-      {page: "deploy", name: "Deploy", big: on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
-      {page: "behind", name: "Behind the scenes", big: String(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: "jobs running now", loud: 0},
+      {page: "projects", name: "Projects", big: String(linked.length), small: unread && linked.length ? "can’t be read" : "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
+      {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
+      {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
       {page: "controls", name: "Safety", big: !sw ? "Unknown" : sw.master_stop ? "Stopped" : sw.llm_stop ? "AI is off" : "Running", small: !sw ? "controls not read" : sw.master_stop ? "all agents stopped" : sw.llm_stop ? "no model may answer" : "nothing stopped", loud: sw && (sw.master_stop || sw.llm_stop) ? 3 : 0},
     ];
@@ -619,8 +625,11 @@
     const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
-    if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
+    if (!stateError && nothingRead()) Home.health("bad", "GitHub can’t be read");
+    else if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
     else if (stopped) Home.health("bad", list.find((m) => m.loud === 3).big === "Stopped" ? "All agents are stopped" : "AI requests are off");
+    else if (asleep) Home.health("", "Off. Your agents carry on");
+    else if (unreadProjects().length) Home.health("warn", `${unreadProjects()[0].name} can’t be read`);
     else Home.health(n ? "warn" : "ok", n ? plural(n, "thing") + (n === 1 ? " needs you" : " need you") : "All is well");
   }
   // The panels' slower figures, read when the page opens and every few minutes after.
@@ -630,7 +639,7 @@
     if (current && current.update && !live) current.update();
     renderHome();
   }
-  $("health").addEventListener("click", () => go(stateError || (state && state.stale) ? link("settings") : link("needs-you")));
+  $("health").addEventListener("click", () => go(stateError || (state && (state.stale || unreadProjects().length)) ? link("settings") : link("needs-you")));
   $("leave").addEventListener("click", () => Home.focus(null));
 
   // ---- All screens, and the few things that apply to every one of them
@@ -640,7 +649,7 @@
     return {};
   }};
   // ---- What I did: this visit's changes, newest first, each with its undo; then what the agents did
-  PAGES.log = {title: "Everything I did", sub: "Everything I changed for you since you opened this page, then what the agents did", mount(root) {
+  PAGES.log = {title: "Everything I did", sub: "Newest first. Say “undo that” to reverse the last step.", mount(root) {
     const mine = h("div"), theirs = h("div");
     root.append(panel("Since you opened this page", {}, mine), panel("What the agents did", {more: ["History and replay", link("replay")]}, theirs));
     return {update() {
@@ -676,7 +685,7 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
-  PAGES.merge = {title: "Ready to merge", sub: "Checked by QA. A merge can only be reversed with a new change, so it is always your decision.", mount(root) {
+  PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
     function draw() {
@@ -700,7 +709,7 @@
     const led = control && control.ledger && control.ledger.status === "connected" ? control.ledger.tasks : null, n = led ? led.completed_or_merge_ready : 0;
     return {minutes: took.length >= 5 ? middle(took) : null, usd: n >= 5 ? led.cost_per_completed_task_usd : null};
   }
-  PAGES.newtask = {title: "New task", sub: "Ledger’s Lab. Nothing starts until you say yes.", mount(root) {
+  PAGES.newtask = {title: "New task", sub: "Ledger’s Lab", mount(root) {
     const what = h("textarea", {id: "task-what", maxlength: "600", rows: "3", placeholder: "Make the sign-in page load faster"}), cap = h("input", {id: "task-cap", type: "number", min: "1", max: "1000", step: "1", inputmode: "decimal", placeholder: "none"});
     const note = h("p", {class: "muted", role: "status"}), cost = h("b", {class: "mono"}), time = h("b", {class: "mono"}), why = h("p", {class: "muted"});
     const step = (a, b, c, on) => h("div", {class: on ? "on" : ""}, h("span", {text: a}), h("b", {text: b}), h("small", {text: c}));
@@ -757,6 +766,9 @@
     event: {list: "replay", find: (id) => events.find((e) => String(e.id) === id), title: (e) => describeEvent(e), facts: (e) => [["When", stamp(e.ts)], ["Project", e.project || "not recorded"], ["Agent", e.agent ? agentName(peerOf(e.agent)) : "none"], ["Stage", e.function || "none"], ["Tests", e.tests_passed === true ? "passed" : e.tests_passed === false ? "failed" : "not reported"]], rows: (e) => [taskRow(e.project, e.task), e.pr ? drillRow(recordHref("pr", `pr:${e.project}#${e.pr}`), `Pull request #${e.pr}`, "The change it is about") : null], url: (e) => e.url},
     pr: {list: "prs", find: (id) => state.prs.find((p) => p.id === id), title: (p) => `#${p.number} ${p.title}`, facts: (p) => [["State", p.state + (p.draft ? ", draft" : "")], ["Project", p.project], ["Branch", p.branch || "unknown"], ["Merged", p.merged ? stamp(isoTs(p.merged)) : "not merged"], ["Version", p.head || "unknown"]], rows: (p) => { const t = state.tasks.find((x) => x.project === p.project && x.prs.some((y) => y.number === p.number)), q = qaRow(p.project + "#" + p.number); return [t ? taskRow(t.project, t.number) : null, q ? drillRow(recordHref("qa", p.project + "#" + p.number), "QA review", (QA_STATE[q.state] || QA_STATE.unknown)[0]) : null, ...eventsFor((e) => e.pr === p.number && (!e.project || e.project === p.project))]; }, url: (p) => p.url},
     qa: {list: "qa", find: (id) => qaRow(id), title: (p) => `QA review of #${p.number}`, facts: (p) => [["Change", p.title], ["Result", (QA_STATE[p.state] || QA_STATE.unknown)[0]], ["Problems", p.findings ? `${p.findings.blocking} blocking, ${p.findings.other} other` : "not recorded"], ["Reviewed by", p.vendor ? vendorName(vendorOf({vendor: p.vendor}) || p.vendor) : "nobody yet"], ["Model", p.model || "not recorded"], ["Rounds", p.rounds], ["Cost", p.cost_usd == null ? "unknown" : "$" + p.cost_usd.toFixed(2)], ["When", p.reviewed_at ? stamp(p.reviewed_at) : "not yet"]], rows: (p) => [state.prs.some((x) => x.id === `pr:${p.project}#${p.number}`) ? drillRow(recordHref("pr", `pr:${p.project}#${p.number}`), `#${p.number} ${p.title}`, "The change it reviewed") : null], note: "The findings themselves stay on GitHub, because a repository can be private.", url: (p) => p.url},
+    qarun: {list: "qa", need: qaReadRun, find: (id) => qaRunOf(id), title: (x) => `QA run ${x.run_id}`, facts: qaRunFacts, live: (x) => qaPulse(x, nowS(), qaRead()).key + since(x.received, nowS()) + qaStepsOf(x.run_id).length + qaWhole.has(x.run_id),
+      more: (x) => (x.lanes.length ? panel("Pull requests in this run", {}, ...qaLanes(x, 1000)) : null), rows: (x) => qaStepsOf(x.run_id).map(qaEventRow), behind: "What it did, newest first", warn: (x) => qaPulse(x, nowS(), qaRead()).note,
+      note: "Only what the run said about its own progress. Its signed results are on GitHub.", partial: (x) => (!qaWhole.has(x.run_id) ? "Only its latest steps could be read." : qaWhole.get(x.run_id).truncated ? "Only its latest 1,000 steps are shown." : null)},
     run: {list: "runs", find: (id) => state.runs.find((x) => String(x.id) === id), title: (x) => x.name, facts: (x) => [["Result", (x.conclusion || x.status || "unknown").replace(/_/g, " ")], ["Workflow", x.workflow], ["Project", x.project], ["Started by", x.event || "not recorded"], ["Started", x.started ? stamp(x.started) : "unknown"], ["Finished", x.completed ? stamp(x.completed) : "not yet"]], rows: (x) => [x.issue ? taskRow(x.project, x.issue) : null], url: (x) => x.url},
     journal: {list: "journal", find: (id) => journal().find((x) => journalKey(x) === id), title: (x) => `${agentName(x.peer)} ${x.action} ${x.function}`, facts: (x) => [["When", stamp(x.ts)], ["Attempt", x.attempt || 1], ["Tests", x.tests_passed === true ? "passed" : x.tests_passed === false ? "failed" : "not reported"], ["Signature", x.verified ? "verified" : "not checked here"], ["Why", x.reason || "not recorded"]], rows: (x) => [taskRow(x.project, x.number), drillRow(agentHref(x.peer), agentName(x.peer), "The agent that did it")], text: (x) => x.findings, url: (x) => { const t = state.tasks.find((y) => y.project === x.project && y.number === x.number); return t && t.url; }},
     lesson: {list: "memory", need: () => (memory && memory.lessons ? null : api("/api/jarvis/memory").then((d) => { memory = d; })), find: (id) => memory && (memory.lessons || [])[Number(id)], title: () => "Lesson", facts: (l) => [["Lesson", l.text], ["Status", l.status === "validated" ? "confirmed" : "waiting for a trusted person to confirm it"], ["Confidence", Math.round((l.confidence || 0) * 100) + "%"], ["Files", l.applies_to.join(", ") || "any"]], rows: (l) => [taskRow("Ledger’s Lab", l.evidence.issue), l.evidence.pr ? drillRow(recordHref("pr", `pr:Ledger’s Lab#${l.evidence.pr}`), `Pull request #${l.evidence.pr}`, "The change that taught it") : null], url: (l) => memory.repository && l.evidence.pr ? `https://github.com/${memory.repository}/pull/${l.evidence.pr}` : null},
@@ -771,10 +783,10 @@
       function draw() {
         if (gone || !needState(body)) return;
         const x = k && k.find(id); if (!x) { drawn = ""; body.replaceChildren(stateBox(tried ? "This record is older than what I keep to hand, or it has gone. The list it came from has a link to GitHub." : "Reading the record…")); return; }
-        const raw = JSON.stringify(x, null, 2); if (raw === drawn) return; drawn = raw;
+        const raw = JSON.stringify(x, null, 2), seen = raw + tried + (k.live ? k.live(x) : ""), warn = k.warn && k.warn(x); if (seen === drawn) return; drawn = seen;
         $("page-title").textContent = k.title(x); crumbs(r, PAGES.record);
         const rows = k.rows(x).filter(Boolean), words = k.text && k.text(x), url = k.url && k.url(x);
-        body.replaceChildren(...[h("section", {class: "glass panel"}, dl(k.facts(x))), rows.length ? panel("Behind it", {}, h("div", {class: "drows"}, rows)) : null, words ? panel("What the reviewer wrote", {note: "untrusted text"}, h("pre", {class: "findings", text: words})) : null,
+        body.replaceChildren(...[h("section", {class: "glass panel stack"}, warn ? h("div", {class: "notice", text: warn}) : null, dl(k.facts(x))), k.more && k.more(x), tried && k.partial && k.partial(x) ? h("div", {class: "notice", text: k.partial(x)}) : null, rows.length ? panel(k.behind || "Behind it", {}, h("div", {class: "drows"}, rows)) : null, words ? panel("What the reviewer wrote", {note: "untrusted text"}, h("pre", {class: "findings", text: words})) : null,
           k.bare ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Read its code on GitHub ↗"}) : panel("Original record", {note: "the last level"}, h("pre", {class: "raw", text: raw}), k.note ? h("p", {class: "muted", text: k.note}) : null, url && /^https:\/\/github\.com\//.test(url) ? h("a", {class: "btn", href: url, target: "_blank", rel: "noopener noreferrer", text: "Open the original on GitHub ↗"}) : null)].filter(Boolean));
       }
       if (!tried) Promise.resolve(k.need(id)).catch(() => {}).then(() => { tried = true; draw(); });
@@ -788,7 +800,7 @@
   const FIT = (v) => { const a = agents().filter((x) => vendorOf(x) === v); const p = a.reduce((s, x) => s + (x.completed || 0), 0), r = a.reduce((s, x) => s + (x.rejected || 0), 0); return p + r >= 5 ? Math.round(100 * p / (p + r)) : null; };
   function builtBy(t) { const b = (t.journal || []).find((r) => r.stage === "ready" && r.action === "start"); return b ? vendorOf({peer: b.peer}) : null; }
   PAGES.deploy = {
-    title: "Deploy", sub: "Your agents and their work, live. Drag or tap an agent onto a task or pull request to send it there.",
+    title: "Deploy",
     mount(root) {
       const box = h("div", {class: "lmap", "aria-label": "Live map of agents and work"});
       const nodes = h("div"), ags = h("div"), beam = h("div", {class: "lbeam", hidden: true}), bar = h("div", {class: "lbar", role: "region", "aria-label": "Quadrahelm suggests"});
@@ -949,7 +961,7 @@
 
   // ---- Needs you
   PAGES["needs-you"] = {
-    title: "Needs you", sub: "Decisions wait for you; nothing moves until you choose. Alerts are for your information.",
+    title: "Needs you", sub: "Nothing moves until you decide",
     mount(root, r) {
       const tab = r.q.get("tab") || "decisions";
       const head = h("div", {class: "toolbar"}), body = h("div", {class: "stack"});
@@ -1041,7 +1053,7 @@
 
   // ---- Agents
   PAGES.agents = {
-    title: (r) => r.parts[1] ? "Agent" : "Agents", nav: "agents", subFor: (r) => r.parts[1] ? "Its current work, model, results and controls" : null, sub: "AI peers from different companies. Pick one and deploy it, or let Quadrahelm choose.",
+    title: (r) => r.parts[1] ? "Agent" : "Agents", nav: "agents",
     mount(root, r) { return r.parts[1] ? agentDetail(root, r.parts[1]) : agentList(root, r); },
   };
   function agentList(root, r) {
@@ -1157,7 +1169,7 @@
 
   // ---- Tasks
   PAGES.tasks = {
-    title: (r) => r.parts[1] ? "Task" : "Work", nav: "tasks", sub: "Every task, pull request and run, with where it stands",
+    title: (r) => r.parts[1] ? "Task" : "Work", nav: "tasks",
     mount(root, r) { return r.parts[1] ? taskDetail(root, Number(r.parts[1]), r.q.get("p")) : taskList(root, r); },
   };
   function taskList(root, r) {
@@ -1263,7 +1275,7 @@
 
   // ---- Pull requests
   PAGES.prs = {
-    title: "Pull requests", nav: "tasks", sub: "Pull requests linked to tasks",
+    title: "Pull requests", nav: "tasks",
     mount(root, r) {
       let q = (r.q.get("q") || "").toLowerCase(), gone = false;
       const body = h("div", {class: "stack"});
@@ -1285,6 +1297,130 @@
     },
   };
 
+  // ---- QA runs (runtime/qa_progress.py): what each QA process last said about itself. A run
+  // reports at least every 15 seconds, so four missed reports make it stale. A process that
+  // finished has not passed anything: results are in the table of pull requests, from GitHub.
+  const QA_BEAT_STALE = 60, QA_READ_OLD = 45, QA_LONG_SILENT = 3600;
+  // How work on one pull request ended (LANE_OUTCOMES), and how the process did (RUN_OUTCOMES). Unknown codes say so.
+  const QA_LANE_ENDS = {passed: ["Review passed", "good"], pass_needs_signoff: ["Passed, sign-off to come", "warn"], changes: ["Changes needed", "bad"], already_passed: ["Passed earlier", "good"],
+    already_changes: ["Changes asked earlier", "warn"], already_reviewed: ["Reviewed earlier", ""], person: ["You decide", "warn"], fix_pushed: ["Fix pushed, not reviewed yet", ""], fix_failed: ["Fix didn’t work", "warn"],
+    ci: ["Waiting for tests", ""], budget: ["Waiting for budget", "warn"], pass_limit: ["Left for a later run: this run’s limit", ""], time: ["Left for a later run: out of time", ""], no_reviewer: ["No reviewer reachable", "warn"],
+    moved: ["New version, reviewed next", ""], controls: ["Held by the controls", "warn"], stopped: ["Stopped", "warn"], too_large: ["Too large for QA", "warn"], closed: ["Closed or moved", ""], skipped: ["Not for QA", ""],
+    deferred: ["Left for a later run", ""], not_finished: ["Didn’t finish", "warn"], error: ["QA had an error", "bad"], part_done: ["Part done, no result yet", ""], other: ["Ended, see the QA log", "warn"]};
+  const QA_RUN_ENDS = {worked: "It worked on pull requests. Their results are below, from GitHub.", nothing_reviewed: "It reviewed nothing: every pull request was waiting or left for later.", nothing_open: "There was no open pull request to review.",
+    off: "QA is switched off, so it reviewed nothing.", stopped: "A stop switch ended it.", error: "It ended with an error. The QA log says which.", crashed: "It was cut off by a fault or by being cancelled."};
+  const QA_ENDED = ["Ended, reason unknown", "warn"], qaEnd = (code) => (Object.hasOwn(QA_LANE_ENDS, code) ? QA_LANE_ENDS[code] : QA_ENDED);
+  function since(ts, now) {
+    if (typeof ts !== "number" || !(ts > 0)) return "unknown";
+    const s = Math.max(0, Math.floor(now - ts));
+    return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
+  }
+  // ``read`` is how many seconds ago this page last heard from the server: an old page can't call a run fresh or stale.
+  function qaPulse(x, now, read) {
+    const why = (Object.hasOwn(QA_RUN_ENDS, x.outcome) ? QA_RUN_ENDS[x.outcome] : "It didn’t say what it did.");
+    if (x.status === "completed") return {key: "finished", label: "Process finished", tone: "", beat: "none expected, the process has ended", note: why + " This is not a QA pass."};
+    if (x.status === "failed") return {key: "failed", label: "Process failed", tone: "bad", beat: "none expected, the process has ended", note: why + " That is not a verdict on any pull request."};
+    if (x.status !== "running") return {key: "unknown", label: "Status unknown", tone: "warn", beat: "unknown", note: "The run sent a status this page doesn’t know."};
+    if (!(read <= QA_READ_OLD)) return {key: "unread", label: "Can’t tell", tone: "warn", beat: "unknown, this page has lost touch with Quadrahelm", note: "This is the last thing it said before this page lost touch."};
+    if (!(now - x.received <= QA_BEAT_STALE)) return {key: "stale", label: "Stale", tone: "warn", beat: "stale, a report is due every 15 s", note: "It stopped reporting without saying it had finished. It may have been stopped, or its reports may not be arriving. What follows is the last thing it said."};
+    return {key: "fresh", label: "Running", tone: "live", beat: "fresh", note: null};
+  }
+  // Three different limits, and 0 always means it wasn't given: silence during a call, one whole call, and the whole run.
+  const qaSpan = (s) => (typeof s !== "number" || !(s > 0) ? "unknown" : s < 120 || s % 60 ? `${Number(s.toFixed(1))} seconds` : `${s / 60} minutes`);
+  const qaRead = () => (stateError ? Infinity : Date.now() / 1000 - state._received);
+  const qaTime = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+  const qaPart = (part) => (!part ? "" : part === "fit" ? "across all parts" : "part " + part);
+  const qaName = (x) => [x.repo ? x.repo + (x.pr ? " #" + x.pr : "") : null, qaPart(x.part)].filter(Boolean).join(", ");
+  const QA_REPO = /^[\w.-]+\/[\w.-]+$/;
+  const qaLink = (x) => (x.pr && QA_REPO.test(x.repo) ? ext(qaName(x), `https://github.com/${x.repo}/pull/${x.pr}`) : qaName(x) || "unknown");
+  function qaRunFacts(x) {
+    const now = nowS(), p = qaPulse(x, now, qaRead()), over = p.key === "finished" || p.key === "failed", busy = x.lanes.filter((l) => l.status === "running").length;
+    return [["Run ID", h("span", {class: "mono", text: x.run_id})], ["Status", p.label], [over ? "Last stage" : "Stage", `${x.stage || "unknown"}, started ${since(x.stage_started, now)}`],
+      ["Last heartbeat", `${since(x.received, now)} at ${stamp(x.received)} (${p.beat})`], over ? null : ["Waiting reason", x.reason || (busy ? "see each pull request below" : "none given")],
+      ["Whole-run timeout", x.run_timeout > 0 ? `${qaSpan(x.run_timeout)} for all of its work` : "unknown"], ["Run started", `${stamp(x.started)}, ${since(x.started, now)}`],
+      x.dropped ? ["Steps lost", `${x.dropped}, so its activity has gaps`] : null,
+      ["GitHub job", QA_REPO.test(x.job_repo || "") && /^\d+$/.test(x.job_id || "") ? ext("Open its log", `https://github.com/${x.job_repo}/actions/runs/${x.job_id}`) : "not started by GitHub Actions"]].filter(Boolean);
+  }
+  // One pull request, or one part of it, inside a run.
+  function qaLane(l) {
+    if (l.status !== "running") { const [label, tone] = qaEnd(l.outcome); return h("div", {class: "qa-lane over"}, h("span", {}, qaLink(l)), badge(label, tone)); }
+    return h("div", {class: "qa-lane"}, dl([["Working on", qaLink(l)], ["Stage", `${l.stage || "unknown"}, started ${since(l.stage_started, nowS())}`], ["Waiting reason", l.reason || "none given"],
+      ["Model request timeout", l.request_timeout > 0 ? `${qaSpan(l.request_timeout)} for each request, retries included` : "unknown"], ["Longest silence", l.wait_timeout > 0 ? `${qaSpan(l.wait_timeout)} without data ends an attempt` : "unknown"]]));
+  }
+  function qaLanes(x, most) {
+    const list = [...x.lanes].sort((a, b) => (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1) || a.repo.localeCompare(b.repo) || a.pr - b.pr || a.part.localeCompare(b.part));
+    const shown = list.filter((l, i) => l.status === "running" || i < most);
+    return [...shown.map(qaLane), list.length > shown.length ? h("p", {class: "muted", text: `${list.length - shown.length} more on this run’s own page.`}) : null];
+  }
+  function qaEventRow(e) {
+    const lane = !!e.repo, over = e.status !== "running", [label, tone] = over && lane ? qaEnd(e.outcome) : ["", ""];
+    const tag = !over ? null : lane ? label : e.status === "failed" ? "Process failed" : "Process finished";
+    return h("a", {class: "feed-row qa-event", href: recordHref("qarun", e.run_id), title: new Date(e.at * 1000).toLocaleString("en-GB")},
+      h("time", {class: "t", datetime: new Date(e.at * 1000).toISOString(), text: nowS() - e.at < 72000 ? qaTime(e.at) : stamp(e.at)}),
+      h("span", {class: "what"}, h("b", {text: [qaName(e) || "The run", over ? "ended" : e.stage.toLowerCase()].join(": ")}), e.reason ? h("small", {text: e.reason}) : null, h("small", {class: "mono", text: e.run_id})),
+      tag ? badge(tag, lane ? tone : e.status === "failed" ? "bad" : "") : null);
+  }
+  // Why there is nothing to show, when that isn't simply because nothing happened.
+  function qaMissing(v, what) {
+    if (!v || typeof v !== "object" || !v.status) return [`This Quadrahelm server doesn’t send ${what}, so whether QA is running is unknown.`, "err"];
+    if (v.status === "sign_in") return [`Sign in as the administrator to see ${what}.`, ""];
+    if (v.status !== "ok") return [`Quadrahelm couldn’t read its record of ${what}, so whether QA is running is unknown.`, "err"];
+    return (v.runs || v.steps || []).length || v.receiving ? null : [`This Quadrahelm server isn’t set up to receive ${what}, so whether QA is running is unknown.`, "err"];
+  }
+  // A run read whole for its own page, joined with whatever has happened since.
+  const qaWhole = new Map();
+  const qaRunOf = (id) => { const kept = qaWhole.get(id), now = ((state.qa_progress || {}).runs || []).find((x) => x.run_id === id); return now || (kept && kept.run) || null; };
+  function qaStepsOf(id) {
+    const all = new Map(); for (const e of [...((qaWhole.get(id) || {}).steps || []), ...((state.qa_events || {}).steps || []).filter((x) => x.run_id === id)]) all.set(e.n, e);
+    return [...all.values()].sort((a, b) => b.n - a.n);
+  }
+  async function qaReadRun(id) { const d = await api("/api/jarvis/qa/run?id=" + encodeURIComponent(id), undefined, {soft: true}); if (d.status === "ok" && d.run) qaWhole.set(id, d); }
+  // Puts the new rows in only when something changed, and gives the keyboard its place back.
+  function redraw(box, nodes) {
+    const next = h("div", {}, nodes); if (box.dataset.drawn === next.innerHTML) return;
+    const held = box.contains(document.activeElement) ? document.activeElement : null, all = "a, button", at = held ? [...box.querySelectorAll(all)].indexOf(held) : -1, href = held && held.getAttribute("href");
+    box.dataset.drawn = next.innerHTML; box.replaceChildren(...next.childNodes);
+    if (held) { const now = [...box.querySelectorAll(all)], to = (href && now.find((n) => n.getAttribute("href") === href)) || now[at]; if (to) to.focus({preventScroll: true}); }
+  }
+  // The two live panels of the QA screen. Nothing sent, nothing there and a lost connection each say so.
+  function qaLive() {
+    const runs = h("div"), feed = h("div"); let allRuns = false, allEvents = false;
+    const mine = (x) => { if (!project || !x.repo) return true; const p = state.projects.find((v) => v.name === project); return !p || !p.repository || p.repository.toLowerCase() === x.repo.toLowerCase(); };
+    const more = (text, fn) => h("button", {class: "btn", type: "button", text, on: {click: fn}});
+    const elsewhere = (n, one) => n ? h("p", {class: "muted", text: `${plural(n, one)} on other projects ${n === 1 ? "is" : "are"} not shown.`}) : null;
+    function draw() {
+      if (!state) {
+        const text = stateError ? "QA progress is unavailable: Quadrahelm can’t reach its server. " + stateError.message : "Loading QA progress…";
+        for (const box of [runs, feed]) redraw(box, [stateBox(text, stateError ? "err" : "")]);
+        return;
+      }
+      const now = nowS(), read = qaRead(), lost = read > QA_READ_OLD ? h("div", {class: "notice warn", text: `Connection lost. This is what was known ${since(state._received, Date.now() / 1000)}.`}) : null;
+      const noRuns = qaMissing(state.qa_progress, "QA progress"), noSteps = qaMissing(state.qa_events, "QA activity");
+      if (noRuns) redraw(runs, [stateBox(...noRuns)]);
+      else {
+        const all = state.qa_progress.runs, list = all.filter((x) => !x.lanes.length || x.lanes.some(mine)).map((x) => ({...x, lanes: x.lanes.filter(mine)})), rank = {fresh: 0, unread: 0, stale: 1, unknown: 1};
+        const key = (x) => (now - x.received > QA_LONG_SILENT ? 2 : rank[qaPulse(x, now, read).key] ?? 2);      // a run that was cut off never says so: after an hour it is history
+        const open = list.filter((x) => key(x) < 2).sort((a, b) => key(a) - key(b) || b.received - a.received), over = list.filter((x) => key(x) === 2), shown = allRuns ? over : over.slice(0, 5);
+        redraw(runs, [lost, ...open.map((x) => { const p = qaPulse(x, now, read); return h("article", {class: "qa-run", "aria-label": "QA run " + x.run_id},
+            h("header", {}, h("a", {class: "mono", href: recordHref("qarun", x.run_id), text: x.run_id}), badge(p.label, p.tone)), p.note ? h("p", {class: "muted", text: p.note}) : null, dl(qaRunFacts(x).filter(([k]) => k !== "Run ID" && k !== "Status")), ...qaLanes(x, 6)); }),
+          !all.length ? stateBox("No QA run has reported here in the last 30 days. If QA did run, its reports haven’t arrived.") : !list.length ? stateBox("No QA run on this project has reported here in the last 30 days.") : !open.length ? h("p", {class: "muted", text: "No QA run is reporting now."}) : null,
+          over.length ? h("h3", {text: "Earlier runs"}) : null, over.length ? h("p", {class: "muted", text: "“Process finished” only means the QA job ended. It is not a QA pass."}) : null,
+          h("div", {class: "drows"}, shown.map((x) => { const p = qaPulse(x, now, read), n = new Set(x.lanes.map((l) => l.repo + "#" + l.pr)).size; return drillRow(recordHref("qarun", x.run_id), x.run_id, [p.note, n ? plural(n, "pull request") + " looked at." : null, `Last heartbeat ${since(x.received, now)}.`].filter(Boolean).join(" "), badge(p.label, p.tone)); })),
+          over.length > shown.length ? more(`Show all ${over.length} earlier runs`, () => { allRuns = true; draw(); }) : null, elsewhere(all.length - list.length, "run")]);
+      }
+      if (noSteps) redraw(feed, [stateBox(...noSteps)]);
+      else {
+        const all = state.qa_events.steps, list = all.filter(mine), shown = allEvents ? list : list.slice(0, 20);
+        redraw(feed, [lost && lost.cloneNode(true), list.length ? null : stateBox(all.length ? "No QA activity on this project is in the latest steps." : "No QA activity has reached Quadrahelm in the last 30 days. If QA did run, its reports haven’t arrived."), ...shown.map(qaEventRow),
+          list.length > shown.length ? more(`Show ${list.length - shown.length} earlier steps`, () => { allEvents = true; draw(); }) : null,
+          state.qa_events.truncated ? h("p", {class: "muted", text: `These are the latest ${all.length} steps. Open a run to see all of its own.`}) : null, elsewhere(all.length - list.length, "step")]);
+      }
+    }
+    // Asked for more often while this screen is open; ages move on between answers.
+    const ask = setInterval(() => { if (!document.hidden) refresh(); }, 10000), tick = setInterval(draw, 5000);
+    return {runs, feed, draw, stop() { clearInterval(ask); clearInterval(tick); }};
+  }
+
   // ---- QA reviews (runtime/qa_board.py): read from GitHub on opening, never stored
   const QA_STATE = {passed: ["Passed", "good"], changes: ["Changes needed", "bad"], advisory: ["Passed, you confirm", "warn"],
     person: ["You decide", "warn"], reviewing: ["Reviewing now", "live"], unfinished: ["Didn’t finish", "warn"],
@@ -1296,13 +1432,15 @@
     waiting: ["No verdict on this version", (p) => !["changes", "passed", "advisory"].includes(p.state)],
   };
   PAGES.qa = {
-    title: "QA reviews", nav: "tasks", sub: "What independent QA found on each open pull request",
+    title: "QA reviews", nav: "tasks",
     mount(root, r) {
       const f = QA_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase(), data = null, gone = false;
       const head = h("div", {class: "toolbar"}), say = h("p", {class: "muted", role: "status"}), count = h("div", {class: "count-line"}), tbody = h("tbody");
       const again = h("button", {type: "button", class: "btn", text: "Refresh", on: {click: () => load()}});
-      root.append(h("p", {class: "lede", text: "Read from QA’s comments on GitHub. This page starts no review. Code and findings stay on GitHub: open a pull request to read them."}), head,
+      const live = qaLive();
+      root.append(panel("QA runs", {note: "what the QA process reports", cls: "qa-runs"}, live.runs), panel("QA activity", {note: "live, newest first", cls: "qa-feed"}, live.feed), h("h2", {class: "qa-results", text: "Results by pull request"}),
+        h("p", {class: "lede", text: "Read from QA’s comments on GitHub. This page starts no review. Code and findings stay on GitHub: open a pull request to read them."}), head,
         h("div", {class: "toolbar"}, searchBox("Search by number or title…", q, (v) => { q = v; draw(); }), again), say, count,
         h("div", {class: "glass table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Pull request", "QA result", "Open findings", "Reviewed by", "QA cost", "Reviewed"].map((x) => h("th", {text: x})))), tbody)));
       function findings(p) {
@@ -1344,13 +1482,13 @@
         finally { again.disabled = false; }
       }
       load();
-      return {update: () => {}, leave: () => { gone = true; }};
+      return {update: live.draw, leave: () => { gone = true; live.stop(); }};
     },
   };
 
   // ---- Runs
   PAGES.runs = {
-    title: "Runs", nav: "tasks", sub: "GitHub Actions jobs for the autonomous workforce",
+    title: "Runs", nav: "tasks",
     mount(root, r) {
       const f = RUN_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1392,7 +1530,7 @@
 
   // ---- Learning: is the workforce getting better?
   PAGES.learning = {
-    title: "Learning", sub: "Whether the agents are improving: build results, failures and lessons, week by week",
+    title: "Learning",
     mount(root) {
       const charts = h("div"), fails = h("div"), effect = h("div"), lessons = h("div", {}, stateBox("Loading lessons…")), note = h("p", {class: "muted"});
       // As drawn: the lessons first; the trends that were here stay below.
@@ -1450,7 +1588,7 @@
 
   // ---- Journal
   PAGES.journal = {
-    title: "Journal", nav: "tasks", sub: "Signed stage records written by the runtime",
+    title: "Journal", nav: "tasks",
     mount(root, r) {
       const f = JOURNAL_FILTERS[r.q.get("f")] ? r.q.get("f") : "all";
       const w = r.q.get("w") === "24h" ? "24h" : "all";
@@ -1511,7 +1649,7 @@
   }
 
   PAGES.ledger = {
-    title: "Spend", sub: "What the agents cost, by project and by model",
+    title: "Spend",
     mount(root) {
       const body = h("div", {class: "stack"}, stateBox("Loading the ledger…"));
       root.append(body);
@@ -1559,7 +1697,7 @@
 
   // ---- Controls
   PAGES.controls = {
-    title: "Safety", nav: "settings", sub: "Kill switches, pauses and the audit trail",
+    title: "Safety", nav: "settings",
     mount(root) {
       const body = h("div", {class: "stack"}, stateBox("Loading controls…"));
       root.append(body);
@@ -1592,7 +1730,7 @@
   // ---- Guide: how to run Quadrahelm, written for the person at the dashboard.
   // Agents keep it in step with docs/writing-agent-tasks.md and docs/troubleshooting.md.
   PAGES.guide = {
-    title: "Guide", nav: "guide", sub: "How to give the agents work, what runs on its own, and what each pause means",
+    title: "Guide", nav: "guide",
     mount(root) {
       // Governing docs live in Ledger's Lab, not whichever connected project is listed first.
       const repo = "LedgersLabAI/ledgerslab";
@@ -1627,7 +1765,7 @@
 
   // ---- Missions
   PAGES.missions = {
-    title: "Missions", nav: "projects", sub: "Plan work on connected repositories",
+    title: "Missions", nav: "projects",
     mount(root) {
       const app = h("p", {class: "muted"}), tenants = h("ul", {class: "items"}), list = h("ul", {class: "items"}), detail = h("section", {class: "glass panel", hidden: true});
       const install = h("a", {class: "primary", target: "_blank", rel: "noopener", hidden: true, text: "Connect a repository on GitHub ↗"});
@@ -1789,7 +1927,7 @@
   const moneyCap = (v) => v == null ? "no cap known" : "≤ $" + Number(v).toFixed(2);
 
   PAGES["connect-github"] = {
-    title: "Connect GitHub", nav: "projects", sub: "Pick the repositories the agents may work on",
+    title: "Connect GitHub", nav: "projects",
     mount(root) {
       const say = h("p", {class: "muted", role: "status"});
       const steps = h("div", {class: "cg-steps"}), lists = h("div", {class: "cg-lists"});
@@ -1887,7 +2025,7 @@
   };
 
   PAGES.projects = {
-    title: "Projects", sub: "Your connected repositories and their missions",
+    title: "Projects",
     mount(root, r) {
       // As drawn (Connected board): a banner, the connected repositories, and
       // what Quadrahelm suggests starting with. Each repository's full settings
@@ -2107,7 +2245,7 @@
   // ---- Map
   let agentFilter = null, showDone = false;
   PAGES.map = {
-    title: "Agent map", nav: "deploy", sub: "The dependency graph of agents, tasks and pull requests",
+    title: "Agent map", nav: "deploy",
     mount(root, r) {
       agentFilter = r.q.get("agent") ? "agent:" + r.q.get("agent") : null;
       const chips = h("div", {class: "chips"});
@@ -2347,7 +2485,7 @@
   }
 
   PAGES.replay = {
-    title: "History", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : "Time Machine · Historical replay",
+    title: "History", nav: "tasks", subFor: r => r.q.get("live") === "1" ? "Time Machine · Live" : null,
     mount(root, r) {
       if (r.q.get("live") === "1") return watchLive(root, r);
       const range = h("select", {"aria-label": "Window"}, [["6", "last 6 hours"], ["24", "last 24 hours"], ["72", "last 3 days"], ["168", "last 7 days"]].map(([v, t]) => h("option", {value: v, text: t})));
@@ -2567,7 +2705,7 @@
 
   // ---- Performance
   PAGES.performance = {
-    title: "Performance", nav: "ledger", sub: "Measured from observed journal outcomes",
+    title: "Performance", nav: "ledger",
     mount(root) {
       const box = h("div", {class: "card-grid"});
       root.append(h("p", {class: "lede", text: "Unknown values stay unknown. Single-agent baselines are not yet measured, so no comparison is claimed."}), box);
@@ -2600,7 +2738,7 @@
 
   // ---- Collective memory
   PAGES.memory = {
-    title: "Collective memory", nav: "learning", sub: "Lessons validated against real outcomes",
+    title: "Collective memory", nav: "learning",
     mount(root, r) {
       const f = ["all", "validated", "unverified"].includes(r.q.get("f")) ? r.q.get("f") : "all";
       let q = (r.q.get("q") || "").toLowerCase();
@@ -2636,7 +2774,7 @@
 
   // ---- Settings
   PAGES.settings = {
-    title: "Settings", sub: "Your preferences and where Quadrahelm gets its data",
+    title: "Settings",
     mount(root) {
       // As drawn: Voice and Appearance on the left, Data sources on the
       // right; capabilities and the session controls kept below them.
@@ -2645,11 +2783,15 @@
       root.append(panel("You and me", {note: "kept with your sign-in"}, youBox), h("div", {class: "grid-2 settings-grid"},
         h("div", {class: "stack"}, panel("Voice", {note: "kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
         h("div", {class: "stack"}, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
+      const tabs = root.querySelector(".tabs-row"); if (tabs) root.children[1].after(tabs);      // as drawn: you first, then the tabs
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));
-      const whoBox = h("label", {class: "pref wide", for: "company", hidden: ""}, h("span", {}, h("b", {text: "Who answers"}), h("br"), h("span", {class: "muted", text: "Or say “switch to Claude” or “go back to automatic”. On automatic, the LLM Layer picks for each question, and each answer shows who gave it and why."})),
-          h("select", {id: "company", on: {change: (e) => { const wrong = change({do: "company", to: e.target.value || "auto"}); saved.textContent = wrong || "Saved."; }}},
+      const whoBox = h("div", {class: "mrow", hidden: ""}, h("span", {}, h("b", {text: "Who answers: " + (maker() ? maker().name : "automatic, I choose")}), h("small", {text: "Or say “switch to Claude” or “go back to automatic”. On automatic, the LLM Layer picks for each question, and each answer shows who gave it and why."})),
+        h("button", {type: "button", class: "btn", text: "Change", on: {click: () => { choosing = !choosing; companies.hidden = !choosing; }}}));
+      let choosing = false;
+      const companies = h("label", {class: "pref wide", for: "company", hidden: ""}, h("span", {}, h("b", {text: "Who should answer?"})),
+          h("select", {id: "company", on: {change: (e) => { const wrong = change({do: "company", to: e.target.value || "auto"}); saved.textContent = wrong || "Saved."; whoBox.querySelector("b").textContent = "Who answers: " + (maker() ? maker().name : "automatic, I choose"); }}},
             [["", "Automatic"], ...Talk.makers.map((m) => [m.id, m.name])].map(([v, l]) => h("option", {value: v, selected: v === (prefs.company || "") ? "" : null, text: l}))));
       const nameBox = h("input", {type: "text", id: "call-me", maxlength: "30", autocomplete: "off", value: myName(), "aria-describedby": "call-me-help", on: {change: (e) => {
         const name = Talk.nameIn(e.target.value); if (e.target.value.trim() && !name) { saved.textContent = "That doesn't look like a name. Letters only, up to three words."; return; }
@@ -2667,11 +2809,11 @@
       naming.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
         h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox));
       youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
-        h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox);
+        h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox, companies);
       prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
         pref("dailyBrief", "Daily briefing", "The first time you open Quadrahelm each day it gives you the briefing."),
-        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap anywhere or clap twice to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
+        pref("intro", "Talking intro", "Plays as you sign in: music, the globe, a greeting and the briefing read aloud, and then it listens. If your browser holds sound back, tap once to start it. Uses ElevenLabs credits when it speaks. The greeting goes by your clock and how long you have used Quadrahelm this week, noted in this browser only and cleared when you switch this off.", (e) => { if (!e.target.checked) try { localStorage.removeItem("jarvis.used"); localStorage.removeItem("jarvis.greeted"); } catch (_) { /* private mode */ } slotNoted = 0; }),
         pref("introMusic", "Music in the intro", "Plays quietly behind the intro and stops when it ends."),
         h("div", {class: "btn-row"}, h("button", {type: "button", class: "btn", text: "Play the intro now", on: {click: () => { if (!openStage()) saved.textContent = "This browser can't draw the intro (it needs WebGL)."; }}})),
         h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!wake, on: {change: (e) => setWake(e.target)}}),
@@ -2687,7 +2829,7 @@
           const s = state.sources, row = (name, level, status, help) => h("li", {}, h("div", {}, h("b", {text: name}), h("small", {class: "muted", text: help})), h("span", {class: "pill " + (level === "ok" ? "good" : level), text: status}));
           const actions = Object.values(s.actions || {}), why = s.why || {};
           sources.replaceChildren(
-            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, `Issues and pull requests, read ${ago(g.fetched_at)} via ${s.github_access}.`)),
+            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, `Issues and pull requests, ${g.fetched_at ? "read " + ago(g.fetched_at) : "not read yet"} via ${s.github_access}.`)),
             row("Journal", s.journal.startsWith("signature") ? "ok" : "warn", s.journal.startsWith("signature") ? "verified" : "unverified", why.journal || s.journal),
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
@@ -2837,7 +2979,8 @@
     box.replaceChildren(...linkify(words)); box.className = [words.length > 150 && "long", it && it.busy && "busy", it && it.err && "err"].filter(Boolean).join(" ");
     const by = it && it.by && it !== said ? h("small", {id: "by", text: it.by}) : null; if ($("by")) $("by").remove(); if (by) box.after(by);
     const asks = it && it.proposal && pending === it.proposal ? it.proposal : null;
-    $("acts").replaceChildren(...(asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
+    const next = it && it.next;
+    $("acts").replaceChildren(...(next ? [h("button", {type: "button", class: "go", text: "Yes", on: {click: () => ask("Yes")}}), h("button", {type: "button", text: "Not now", on: {click: () => ask("Not now")}})] : asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
   }
   function say(who, text, extra = {}) {
     const m = {who, text, at: Date.now(), ...extra};
@@ -2907,7 +3050,7 @@
     sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
     remember(d) { const back = fact(d.to, true); return typeof back === "string" ? back : (d.back = back, ""); },
     forget(d) { const back = fact(d.to, false); return typeof back === "string" ? back : (d.back = back, ""); },
-    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; },
+    switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; if (d.name === "introMusic" && !d.on) stageMusic("end"); },
   };
   // One fact about you, kept or dropped at once and saved to your sign-in; says so if that didn't work. Returns how to take it back.
   function fact(text, on) {
@@ -2940,6 +3083,7 @@
     const words = text.trim().split(/\s+/).length; if (words > 12) return null;
     if (/^(?:please |can you |could you |ok(?:ay)? |no |quadrahelm )*(?:undo|undo (?:that|it|the last (?:one|change))|(?:change|put|turn) (?:it|that) back)(?: please)?[.!?]*$/i.test(text.replace(/,/g, ""))) return {do: "undo", say: "Done, I've put it back."};
     const b = Talk.basic(text);
+    if (b && b.do === "music") return b.intro ? {do: "switch", name: "introMusic", on: false, say: "Done. No music, in the intro either."} : {...b, say: "Done. The music's off."};
     if (b && b.do === "quiet") return {say: "Okay."};
     if (b && b.do === "bye") return {say: "Bye for now. Talk or type whenever you need me."};
     if (b && b.do === "leave") return {do: "place", to: "more", say: "Press your name here, then Sign out."};
@@ -2960,6 +3104,7 @@
   }
   // Moving about: a screen by name, the next one, home, or one panel on its own.
   function move(d) {
+    if (d.do === "music") { const on = !!music; stageMusic("end"); return on ? "" : "There's no music playing. To leave it out of the intro too, say “no intro music”."; }
     if (d.do === "place") go(link(d.to));
     else if (d.do === "go") go(d.to);
     else if (d.do === "turn") turn(d.by);
@@ -3089,7 +3234,7 @@
   let voiceTurn = false;  // was the latest request spoken (microphone or wake word)?
   async function ask(text, opts = {}) {
     text = (text || "").trim();
-    voiceTurn = !!opts.voice;
+    voiceTurn = !!opts.voice; wakeUp();
     if (touring && /^(?:ok(?:ay)?[,.]? )?(?:next|carry on|continue|go on|yes|ok(?:ay)?)[.!]?$/i.test(text)) return touring.next();
     if (touring && /^(?:skip|finish|end|stop|close)(?: the tour| it)?[.!]?$/i.test(text)) return touring.done();
     if (!text && attached) text = "Summarise this file.";
@@ -3098,6 +3243,10 @@
     say("you", text);
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
+    // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
+    const asked = messages[messages.length - 2], next = asked && asked.next;
+    if (next && !pending && Talk.reply(bare) === "yes") { go(next); return say("jarvis", "Here it is."); }
+    if (next && !pending && Talk.reply(bare) === "no") return say("jarvis", "OK. I'm here when you need me.");
     if (pending && Talk.agrees(bare)) return confirmPending();
     if (pending && Talk.refuses(bare)) return cancelPending();
     if (BRIEF.test(text) && !attached) { askTurn++; if (playBrief()) { pending = null; return; } }
@@ -3236,7 +3385,7 @@
         // One voice only: when its own fails, the words stay on screen long enough to read and no other voice takes over.
         audio = null;
         if (gen !== speakGen) { finished(); return ended; }
-        if (Date.now() - voiceFailedAt > 600000) say("jarvis", "My voice didn't come through, so I'm showing the words instead. " + (err && err.message ? err.message : ""), {err: true});
+        if (!asleep && Date.now() - voiceFailedAt > 600000) say("jarvis", "My voice didn't come through, so I'm showing the words instead. " + (err && err.message ? err.message : ""), {err: true});
         voiceFailedAt = Date.now();
         if (started) started();
         setTimeout(() => finished(), Math.min(9000, 900 + text.length * 45));
@@ -3366,9 +3515,15 @@
     if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
     if (live || from !== left) { stream.getTracks().forEach((t) => t.stop()); return true; }      // already open, or you left the page
     if (ctx.state !== "running") { stream.getTracks().forEach((t) => t.stop()); return false; }      // levels can't be read: one question at a time instead
+    let first;
+    try { first = liveRecorder(stream); }
+    catch (_) {      // a browser that offers recording but can't do it: say so, and don't leave the microphone open
+      stream.getTracks().forEach((t) => t.stop()); micRefused = true;
+      say("jarvis", "This browser can't record sound, so I can't listen here. Typing still works.", {err: true}); endConversation(); return false;
+    }
     if (listening() && !live) stopListening();
     const node = ctx.createMediaStreamSource(stream); micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024; node.connect(micAnalyser);   // analysed only, never played
-    const me = live = {stream, node, gate: new Talk.Gate(), rec: liveRecorder(stream), quiet: false, ignored: 0, heardAt: Date.now(), clip: 0, over: false, peak: 0, timer: 0};
+    const me = live = {stream, node, gate: new Talk.Gate(), rec: first, quiet: false, ignored: 0, heardAt: Date.now(), clip: 0, over: false, peak: 0, timer: 0};
     stream.getTracks().forEach((t) => { t.onended = () => { if (live === me) endLive("The microphone was closed, so hands-free is off."); }; });
     conversation = true;
     pauseWake(true); listenState(true);
@@ -3461,6 +3616,7 @@
   // One tap starts a live conversation, or asks one question where that isn't possible.
   // Tapping while Quadrahelm talks interrupts it; tapping while it only listens ends it.
   function askByVoice() {
+    wakeUp();
     try { ensureAudio(); } catch (_) { /* no Web Audio: level meter off */ }
     if (live) {
       if (live.quiet) { live.quiet = false; live.heardAt = Date.now(); listenState(true); liveSay("I'm here. What do you need?"); }
@@ -3499,14 +3655,18 @@
   }
 
   // ------------------------------------------------------------------ the buttons under the globe
+  function wakeUp() { if (asleep) { asleep = false; talkState(); renderChrome(); } }
   function talkState() {
     const on = listening() || !!(live && !live.quiet);
     $("mic").setAttribute("aria-pressed", String(on)); $("mic").textContent = on ? "Listening" : "Talk";
-    $("off").hidden = !(live || conversation);
-    const quiet = !!(live && live.quiet); $("space").classList.toggle("resting", quiet); if (window.QBall) window.QBall.rest = quiet;
+    const quiet = asleep || !!(live && live.quiet); $("off").hidden = quiet;
+    $("space").classList.toggle("resting", quiet); if (window.QBall) window.QBall.rest = quiet;
   }
   $("ballbtn").addEventListener("click", askByVoice);
-  $("off").addEventListener("click", () => { stopSpeaking(); if (live) endLive(); else endConversation(); speak("Bye.", true); });
+  $("off").addEventListener("click", () => {
+    stopSpeaking(); if (live) endLive(); else if (conversation) endConversation(); if (Home.open) go(link("dashboard"));
+    speak("Bye.", true); say("jarvis", "Tap to wake me"); asleep = true; talkState(); renderChrome();
+  });
   // Who answers: the company you chose, or automatic. The choices come up under the globe.
   function renderModel() {
     const pill = $("model"), m = maker(); pill.hidden = !chosenModels(); if (pill.hidden) return;
@@ -3529,7 +3689,7 @@
     const pulls = qaBoard && qaBoard.projects.length && qaBoard.projects.every((v) => v.status === "connected" && v.complete !== false && !v.waiting && !v.unread) ? qaBoard.projects.flatMap((v) => v.pulls) : null;
     const att = tasks().filter(needsYou), grave = (t) => t.attention.level === "critical", since = lastHere(), merged = prs().filter((p) => p.state === "merged").sort((x, y) => (isoTs(y.merged) || 0) - (isoTs(x.merged) || 0));
     const fresh = since && merged.filter((p) => (isoTs(p.merged) || 0) >= since);
-    return {spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
+    return {unread: nothingRead(), spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
       critical: att.filter(grave).length, urgent: att.sort((x, y) => grave(y) - grave(x)).map((t) => t.title), stuck: tasks().filter(TASK_FILTERS.blocked[1]).map((t) => t.title),
       running: tasks().filter(TASK_FILTERS["in-flight"][1]).map((t) => t.title), away: fresh ? {merged: fresh.length, latest: (fresh[0] || {}).title} : null,
       qa: pulls ? {open: pulls.length, passed: pulls.filter(QA_FILTERS.passed[1]).length, changes: pulls.filter(QA_FILTERS.changes[1]).length} : null,
@@ -3558,9 +3718,9 @@
       {id: "spend", node: panel("AI spending", {more: ["Spend", link("ledger")]}, h("div", {class: "stat-row"}, stat("This week", f.spent || "unknown"), stat("Weekly budget", !f.spent ? "unknown" : f.budget || "not set"), stat("Merged in 7 days", String(f.merged))),
         led && led.status === "connected" ? null : h("p", {class: "muted", text: "This host hasn't received the ledger, so no figure is shown rather than a zero."}))},
       {id: "activity", node: panel("Live activity", {more: ["History and replay", link("replay")], cls: "live"}, h("div", {}, done.length ? done.map(feedRow) : h("p", {class: "muted", text: "No events recorded yet."})))},
-      {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, stat("Open", String(f.open)), stat("Blocked", String(f.blocked)), stat("Need you", String(f.needs))),
-        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), "No task is open."))},
-      {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), "Nothing needs you right now."))},
+      {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, ...[["Open", f.open], ["Blocked", f.blocked], ["Need you", f.needs]].map(([k, n]) => stat(k, f.unread ? "unknown" : String(n)))),
+        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "No task is open."))},
+      {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "Nothing needs you right now."))},
       f.blocked && {id: "blocked", node: panel("Blocked", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS.blocked[1]).slice(0, 4).map((t) => row(t, "Blocked")), ""))},
       f.running.length && {id: "running", node: panel("Running now", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS["in-flight"][1]).slice(0, 4).map((t) => row(t, "Running")), ""))},
       f.qa && {id: "qa", node: panel("QA reviews", {more: ["All reviews", link("qa")]}, h("div", {class: "stat-row"}, stat("Open", String(f.qa.open)), stat("Passed", String(f.qa.passed)), stat("Changes needed", String(f.qa.changes))))},
@@ -3609,6 +3769,8 @@
     }
     if (cue === "last") { if (music && music.on) { clearInterval(music.duck); music.gain.gain.setTargetAtTime(0, audioCtx.currentTime, 1.8); } return; }
     if (!prefs.introMusic || !audioCtx || !window.Worker) return;
+    // Where sound is already allowed the intro starts by itself, so "rise" comes before "make": the music it began is the one.
+    if (cue === "make" && music) return;
     const play = (m, from) => {
       const src = audioCtx.createBufferSource(); src.buffer = m.clip; src.loop = true; src.loopStart = from ? m.build : 0; src.loopEnd = from ? m.clip.duration : m.build * 2 / 3;
       src.connect(m.gain); if (m.src) m.src.stop(); m.src = src; src.start(0, from);
@@ -3640,6 +3802,12 @@
   // Which small panel round the globe each of the intro's panels settles into.
   const STAGE_HOME = {spend: "ledger", activity: "replay", next: "tasks", needs: "needs-you", blocked: "tasks", running: "tasks", qa: "qa"};
   let stageLine = "";
+  // What "yes" opens after the briefing's last question: the first thing it was about, in the same order as brief() asks.
+  function stageNext() {
+    if (!/\?$/.test(stageLine)) return null;
+    const f = stageFigures(), first = f.needs ? tasks().find(needsYou) : f.blocked ? tasks().find(TASK_FILTERS.blocked[1]) : f.next ? tasks().find((t) => t.title === f.next) : null;
+    return first ? taskHref(first) : null;
+  }
   function openStage(start = "intro") {
     stageLine = "";
     if (!window.QuadrahelmStage || !state) return false;
@@ -3664,13 +3832,13 @@
         applyTheme();
       },
       panelSpot: (id) => Home.spot(STAGE_HOME[id] || (id.startsWith("agent:") ? "agents" : "")),
-      closed: () => { applyTheme(); if (stageLine) say("jarvis", stageLine); showTour(false); }});
+      closed: () => { applyTheme(); if (stageLine) say("jarvis", stageLine, {next: stageNext()}); showTour(false); }});
     if (!opened) applyTheme(); else stageMusic("make");
     return opened;
   }
-  // Once for each sign-in session, for the administrator, unless Settings turns it off or the device asks for less motion.
+  // Once for each sign-in in this browser (another tab does not play it again), for the administrator, unless Settings turns it off or the device asks for less motion.
   function introDue() {
-    try { return !!(state && state.operator && prefs.intro && !reduced() && !sessionStorage.getItem("jarvis.intro")); } catch (_) { return false; }
+    try { return !!(state && state.operator && prefs.intro && !reduced() && !localStorage.getItem("jarvis.intro")); } catch (_) { return false; }
   }
 
   // ------------------------------------------------------------------ map controls
@@ -3716,13 +3884,16 @@
   if (window.QBall) window.QBall.voice = stageVoice;
   applyLook(); talkState(); mount();
   setInterval(renderChrome, 10000);
+  // While the intro is on its way, the page behind it stays dark instead of showing for a moment first.
+  const arrived = () => document.body.classList.remove("arriving");
+  try { if (prefs.intro && !reduced() && !route().parts[1] && !localStorage.getItem("jarvis.intro")) { document.body.classList.add("arriving"); setTimeout(arrived, 8000); } } catch (_) { /* private mode */ }
   (async () => {
     const mine = loadMine();
     await refresh();
     await loadEvents();
     await Promise.race([mine, new Promise((r) => setTimeout(r, 2500))]);   // so the greeting has your name on a new device
-    const intro = introDue() && !route().parts[1] && openStage();
-    if (intro) { try { sessionStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
+    const intro = introDue() && !route().parts[1] && openStage(); arrived();
+    if (intro) { try { localStorage.setItem("jarvis.intro", "1"); } catch (_) { /* private mode */ } } else setTimeout(() => showTour(false), 600);
     // A screen opened by its own address was drawn before anything had been read: draw it again, unless you are already writing in it.
     if (current && ![...$("view").querySelectorAll("input:not([type=range]), textarea")].some((x) => x === document.activeElement && x.value)) mount();
     else if (current && current.update) current.update();
@@ -3730,8 +3901,9 @@
     setInterval(refresh, 30000); setInterval(readHome, 180000);
     const n = state ? tasks().filter(needsYou).length : 0;
     const w = state ? agents().filter((a) => a.availability === "working").length : 0;
-    if (!intro) say("jarvis", state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
+    if (!intro) say("jarvis", state && nothingRead() ? "Good to see you. I can’t read GitHub yet, so I can’t say what needs you. I’ll keep trying." : state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
+    if (intro) localStorage.setItem("jarvis.briefedOn", today);        // the intro reads the briefing, so today's is done
     if (prefs.dailyBrief && !intro && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }
   })();
 })();

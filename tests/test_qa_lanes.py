@@ -506,3 +506,109 @@ def test_taking_one_of_the_passs_slots_holds_the_lock():
     c.lock, c.taken = Lock(), Taken()
     qa._take_slot(replace(c), 7, qa.Spend(1.0))
     assert c.taken == {7}
+
+
+# -- what the lanes report while they work (runtime/qa_progress.py) ------------
+
+def _reporting(monkeypatch, c):
+    from runtime import qa_progress
+    r = qa_progress.Reporter({}, qa.PASS_S)                  # it has nowhere to send to
+    monkeypatch.setattr(qa_progress, "_active", r)
+    out = qa.run(c)
+    monkeypatch.setattr(qa_progress, "_active", None)
+    return out, r
+
+
+def _said(r, n):
+    return [(s["stage"], s["reason"], s["outcome"]) for s in r.steps if s["pr"] == n]
+
+
+def test_each_lane_reports_its_own_pull_request_and_qa_does_exactly_the_same(monkeypatch):
+    def work():
+        gh = GH([pr(n) for n in (7, 8)] + [pr(9, draft=True)])
+        c = ctx(gh, [Model("anthropic"), Together(2, "openai", [PASS] * 2)])
+        c.lanes = 2
+        return gh, c
+    quiet, c = work()
+    expected = qa.run(c)
+    gh, c = work()
+    out, r = _reporting(monkeypatch, c)
+    def text(g):                                             # a reservation's nonce is random, and so is what is signed over it
+        return {n: [b.split("<!--")[0] for b in g.all_bodies(n)] for n in (7, 8, 9)}
+    assert out == expected and text(gh) == text(quiet) and paid(gh, 7) == paid(quiet, 7) == ["review"]
+    for n in (7, 8):
+        assert _said(r, n) == [("Checking", "Reading the pull request, its tests and QA’s history", ""), ("Review", "Waiting for a model’s reply", ""),
+                               ("Review", "Recording the result", ""), ("Review", "", "passed")]
+    assert _said(r, 9) == []                                 # a draft is not QA's work
+
+
+def test_a_vendor_that_fails_then_a_fix_are_reported_with_the_limits_of_each_call(monkeypatch):
+    gh = GH([pr(7)])
+    class Once(Model):
+        def chat(self, *args):
+            if self.error:
+                error, self.error = self.error, None
+                raise error
+            return super().chat(*args)
+    broken = Once("openai", error=ProviderError("secret-host.example refused"))
+    works = Model("google", [CHANGES])
+    works.timeout = 90
+    c = ctx(gh, [broken, works, Model("x-ai")], qa_fixes=True, fixer_kw={"call_first": True})
+    c.chain = 1
+    seen = []
+    from runtime import qa_progress
+    real = qa_progress.Reporter.update
+    monkeypatch.setattr(qa_progress.Reporter, "update", lambda self, *a: (real(self, *a), seen.append(dict(self.lanes.get(a[0]) or {})))[0])
+    out, r = _reporting(monkeypatch, c)
+    assert out[0]["status"] == "fix pushed"
+    said = _said(r, 7)
+    assert ("Review", "No reply; the next model is asked", "") in said and ("Fix", "A model is writing and testing the fix", "") in said
+    assert said[-1] == ("Fix", "", "fix_pushed")
+    assert [x["wait_timeout"] for x in seen if x.get("reason") == "Waiting for a model’s reply"] == [0, 90]
+    assert "secret-host" not in str(r.steps) + str(r.lanes)
+
+
+def test_one_that_waits_for_the_others_money_stays_open_until_it_has_its_turn(monkeypatch):
+    gh = GH([pr(n) for n in range(7, 10)])
+    c = ctx(gh, [Model("anthropic"), Together(1, "openai", [PASS] * 3, cost=0.2)])
+    c.pass_usd, c.lanes = 4.0, 3
+    out, r = _reporting(monkeypatch, c)
+    assert [o["status"] for o in out] == ["reviewed: qa:pass"] * 3
+    assert all(x["status"] == "ended" and x["outcome"] == "passed" for x in r.lanes.values())
+    assert all(sum(o != "" for *_, o in _said(r, n)) == 1 for n in (7, 8, 9))
+
+
+def test_one_closed_while_it_waited_does_not_stay_open(monkeypatch):
+    monkeypatch.setattr(qa, "_afresh", lambda c, p: {**p, "state": "closed"})
+    c = ctx(GH([pr(7), pr(8)]), [Model("anthropic"), Model("openai", [PASS] * 2, cost=0.2)])
+    c.pass_usd, c.lanes = 3.0, 2
+    slow = threading.Event()
+    real = qa._one
+    def one(lane, p):                                        # 8 looks for room while 7 holds it
+        if p["number"] == 8:
+            slow.wait(5)
+            return {"pr": 8, "status": "deferred: this repository's limit for one pass", "busy": True}
+        qa.qa_progress.update("Checking")
+        slow.set()
+        return real(lane, p)
+    monkeypatch.setattr(qa, "_one", one)
+    _, r = _reporting(monkeypatch, c)
+    assert _said(r, 8)[0][0] == "Waiting" and _said(r, 8)[-1][2] == "closed"
+
+
+def test_the_command_says_how_it_ended_and_the_free_status_pass_says_nothing(monkeypatch, capsys):
+    from runtime import __main__ as m
+    from runtime import qa_progress
+    made, real = [], qa_progress.Reporter
+    monkeypatch.setattr(qa_progress, "Reporter", lambda *a: made.append(real(*a)) or made[-1])
+    for name in ("LEDGERSLAB_QA", "LEDGERSLAB_PAID_CALLS", "LEDGERSLAB_STOP", "LEDGERSLAB_TOWER_INGEST_URL"):
+        monkeypatch.delenv(name, raising=False)
+    args = SimpleNamespace(pending_only=False)
+    assert m.cmd_qa_reported(args) == 0 and (made[0].run["status"], made[0].run["outcome"]) == ("completed", "off")
+    monkeypatch.setenv("LEDGERSLAB_QA", "on")
+    assert m.cmd_qa_reported(args) == 2 and (made[1].run["status"], made[1].run["outcome"]) == ("failed", "error")
+    monkeypatch.setenv("LEDGERSLAB_PAID_CALLS", "enabled")
+    monkeypatch.setenv("LEDGERSLAB_STOP", "1")
+    assert m.cmd_qa_reported(args) == 0 and made[2].run["outcome"] == "stopped" and made[2].run["run_timeout"] == qa.PASS_S
+    m.cmd_qa_reported(SimpleNamespace(pending_only=True))
+    assert len(made) == 3

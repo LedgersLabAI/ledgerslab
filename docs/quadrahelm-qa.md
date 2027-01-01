@@ -56,11 +56,25 @@ AJ, 21 Dec 2026: *"A state-of-the-art QA agent that reviews PRs and comments on 
    - **Several at once:** up to four pull requests are worked on at the same time, as many as are waiting (`LANES` in `runtime/qa.py`). Each has its own reviewer, fixer, checkout and signed record. They share one weekly budget, one remaining credit (requests under way count against it) and the stop switches; a stop starts nothing more. A repository's limit for one pass (`LEDGERSLAB_QA_REPO_USD`) holds the full per-pull-request limit for each one being worked on, then counts what it really spent, so cheap reviews leave room for more.
 13. **Comment size.** Comments always fit GitHub's limit, and always keep their signed record.
 
+## What a run reports while it works
+
+With `LEDGERSLAB_TOWER_INGEST_URL` and `LEDGERSLAB_TOWER_INGEST_SECRET` set, the QA job tells Quadrahelm what it is doing (`runtime/qa_progress.py`). Each post is signed, like the ledger's. Without the two settings it says nothing and QA works the same.
+
+- **What is sent:** the run's ID, stage, status and limits; the same for each pull request that it is working on; and each change as a numbered step. Stages, reasons and outcomes are fixed words. No title, finding, code, model output or error text is sent. Repository names are, including private ones, so only an administrator can read them.
+- **Several at once:** each pull request has its own lane, so parallel work never overwrites itself. A lane can also name one part of a pull request. QA doesn't review in parts yet, so nothing reports one today: the change that adds such reviews must open a lane for each part.
+- **Failures:** a post that fails is sent again until it is accepted, and a step sent twice is kept once. At the end, a run has up to 20 seconds to deliver what is left. A run that is killed can't say so: it goes stale.
+- **Outcomes:** the process and each pull request end with a code. A finished process says whether it worked on pull requests, reviewed nothing, was switched off or was stopped. None of them is a verdict: the signed records on GitHub are.
+- **Three limits, never mixed:** `run_timeout` is the whole pass (50 minutes). `request_timeout` is one model request with its retries (10 minutes). `wait_timeout` is the longest silence during an attempt. 0 means unknown.
+- **It never decides anything:** a failure to report can't stop, delay or change a review, and reporting makes no model call. Records are kept for 30 days.
+
 ## Learning memory
 
 QA uses the signed collective memory (`runtime/memory.py`):
 - **Reading:** confirmed lessons that match a pull request go to the reviewer and the fixer, below the binding rules.
-- **Learning:** a checklist item that a pushed fix addressed, and that the independent reviewer then marked resolved, becomes a **candidate lesson** once the pull request is approved (after the sign-off where one runs). A trusted person's thumbs-up on the memory issue confirms it before anyone is told it.
+- **Learning:** a checklist item that a later version fixed, whoever fixed it (QA or the change's author), and that an independent reviewer then marked resolved, becomes a **candidate lesson** once the pull request is approved (after the sign-off where one runs). A trusted person's thumbs-up on the memory issue confirms it before anyone is told it.
+- **Failed fixes:** when no fixer is left for a head, why each one stopped becomes one candidate lesson, written from the runtime's own codes, never from a model's text.
+- **Reviews that never came:** when QA stops on a version because of the limit or because no vendor is left, and at least two calls brought no review (or, at the final sign-off, no sign-off), that becomes one candidate lesson: fixed reason codes, how often each happened, the vendors and the size of the change. It says the version is still unreviewed or not signed off, holds no pull request text, and never counts as a review or a pass.
+- **Mistakes that come back:** a blocking finding in a file a confirmed lesson is about, sharing at least half of that lesson's words, is reported once per pull request on the memory issue. It compares words only, so a person checks it, then rewords or withdraws a lesson that isn't helping. It never changes a verdict.
 
 ## Safety
 

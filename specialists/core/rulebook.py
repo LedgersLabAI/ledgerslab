@@ -21,6 +21,8 @@ STRICTEST = {
     "suspicion_report_hours": min,
     "keep_records_years": max,
     "marketing_needs_opt_in": any,
+    "complaint_answer_days": min,
+    "data_request_days": min,
 }
 # Places with a country code of their own that a rule about the larger country also covers.
 PART_OF = {**dict.fromkeys(("PR", "GU", "VI", "AS", "MP"), "US"),

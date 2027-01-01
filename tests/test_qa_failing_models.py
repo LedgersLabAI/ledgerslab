@@ -7,9 +7,9 @@ import pytest
 
 from runtime import qa
 from runtime.pilot_spend import pilot_providers
-from runtime.providers import ProviderError, ReplyTimeout
-from tests.test_qa import GH, LOGIN, PASS, SECRET, Model, ctx, pr
-from tests.test_qa_no_storage_round import ENV, OpenRouter, budget
+from runtime.providers import ProviderError, ReplyTimeout, generation_id
+from tests.test_qa import CHANGES, GH, HEAD2, LOGIN, PASS, SECRET, Model, ctx, pr
+from tests.test_qa_no_storage_round import ENV, OpenRouter, budget, quiet, round_ctx
 
 
 def failed(kind=ProviderError, text="openrouter HTTP 502 (upstream)"):
@@ -59,6 +59,43 @@ def test_a_failing_reviewer_does_not_keep_the_right_to_check_the_fix():
     assert [m.vendor for m in qa.failing_last(models, {"openai": 2, "x-ai": 1})] == ["x-ai", "z-ai", "openai"]
 
 
+def test_a_run_for_one_pull_request_also_knows_what_failed_on_the_others():
+    gh = GH([pr(7), pr(8), pr(9)])
+    for n in (7, 8):
+        qa.run(ctx(gh, [Model("anthropic"), Model("openai", error=failed()), Model("moonshotai", [PASS])]), only=n)
+    out = qa.run(ctx(gh, [Model("anthropic"), Model("openai", error=failed()), Model("moonshotai", [PASS])]), only=9)
+    assert [o["pr"] for o in out] == [9] and asked(gh, "openai") == [7, 8]
+
+
+@pytest.mark.parametrize("missed,checks", [(qa.MISSES_LAST - 1, "x-ai"), (qa.MISSES_LAST, "openai")])
+def test_the_reviewer_checks_the_next_version_unless_it_keeps_failing(missed, checks):
+    gh = GH([pr()])
+    qa.run(ctx(gh, [Model("anthropic"), Model("x-ai", [CHANGES])]))
+    gh.prs[7]["head"]["sha"] = HEAD2
+    later = ctx(gh, [Model("anthropic"), Model("openai", [PASS]), Model("x-ai", [PASS])])
+    gh.comments[8] = []
+    gh.prs[8] = pr(8)
+    for i in range(missed):                                 # x-ai gave no review elsewhere, after its answer here
+        gh.comments[8].append({"user": {"login": LOGIN}, "body": qa.seal(SECRET, {"repo": later.gh.repo.lower(), "pr": 8, "head": "f" * 40, "kind": "attempt",
+                                      "vendor": "x-ai", "at": later.clock() + 1 + i, "cost_usd": None, "counted_usd": 0.1})})
+    gh.prs[8]["draft"] = True
+    qa.run(later)
+    judge = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review" and r["head"] == HEAD2]
+    assert [r["qa_vendor"] for r in judge] == [checks]
+
+
+def test_a_failing_vendor_goes_last_in_a_review_once_round_too():
+    models = [quiet("openai"), quiet("z-ai")]
+    first = sorted(models, key=lambda m: m.vendor)[7 % 2].vendor       # whose turn it is on #7
+    for missed, expect in (({}, first), ({first: qa.MISSES_LAST}, ({"openai", "z-ai"} - {first}).pop())):
+        gh = GH([pr(branch="claude/x")])
+        c = round_ctx(gh, [quiet("openai"), quiet("z-ai")])
+        c.missed.update(missed)
+        qa.run(c)
+        [review] = [r for r in qa.records(gh, 7, LOGIN, SECRET) if r["kind"] == "review"]
+        assert review["qa_vendor"] == expect
+
+
 def rec(kind, vendor, at):
     return {"kind": kind, "vendor" if kind == "attempt" else "qa_vendor": vendor, "at": at}
 
@@ -70,6 +107,7 @@ def test_misses_count_back_to_the_last_answer_and_expire():
          {"kind": "attempt", "vendor": "deepseek"}, {"kind": "attempt", "vendor": "deepseek", "at": True}]
     assert qa.misses([a, b], now) == {"openai": 2}
     assert qa.misses([[rec("review", "openai", now - 50), *a]], now) == {"openai": 1}
+    assert qa.misses([[rec("signoff", "openai", now - 5), *a, *b]], now) == {}      # a sign-off is an answer too
 
 
 def test_a_request_that_was_never_sent_is_not_a_miss():
@@ -194,6 +232,23 @@ def test_anything_less_certain_still_counts_in_full(monkeypatch, transport):
 def test_a_cost_the_service_records_is_never_cut_to_our_estimate(monkeypatch):
     error, ledger, _ = refused(monkeypatch, Key(record={**FREE, "total_cost": 5.0, "native_tokens_completion": 9}))
     assert error.billed_usd == 5.0 and ledger.spent() == 5.0
+
+
+def test_the_larger_of_the_two_recorded_amounts_counts(monkeypatch):
+    for cost, usage in ((0.01, 0.03), (0.03, 0.01), (0, 0.03)):
+        error, _, _ = refused(monkeypatch, Key(record={**FREE, "total_cost": cost, "usage": usage}))
+        assert error.billed_usd == 0.03
+
+
+def test_no_reply_tokens_must_be_the_number_nought(monkeypatch):
+    for tokens in (False, 0.0, "0"):
+        assert in_full(*refused(monkeypatch, Key(record={**FREE, "native_tokens_completion": tokens})))
+
+
+def test_a_reply_that_names_two_calls_proves_neither():
+    two = {"id": "gen-aaaaaa-1", "request_id": "gen-bbbbbb-2"}
+    assert generation_id(json.dumps(two).encode()) is None
+    assert generation_id(json.dumps({**two, "request_id": two["id"]}).encode()) == two["id"]
 
 
 def test_an_unproven_refusal_keeps_its_worst_case_on_the_pull_request_in_later_runs():

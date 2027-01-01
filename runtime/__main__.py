@@ -1118,6 +1118,74 @@ def cmd_control(args) -> int:
         return 2
 
 
+def cmd_lessons(args) -> int:
+    """The team's lessons: list them with their references, say what became of them on
+    one task, judge them on paired results, or post a new wording of one. Free. A new wording waits for a trusted person's thumbs-up, like any
+    lesson, so this command decides nothing by itself."""
+    from . import elastic_cli
+    from .autonomous import apply, settings
+    from .memory import Lesson, Memory, lesson_outcomes, regressions
+
+    def switch(env):
+        if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("lessons are read and replaced only by the approved workflow on main")
+        if _env_stop():
+            raise ValueError("LEDGERSLAB_STOP is set")
+    try:
+        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        ctx = elastic_cli.setup(os.environ, paid=False, switch=switch, comments_only=True)
+        memory = Memory(ctx.gh, ctx.login, ctx.secret, trusted=ctx.authors)
+        if args.lessons_command == "add":
+            elastic_cli._check_stop(ctx)
+            new = Lesson(text=args.text, kind="correction", status="unverified", confidence=0.8,
+                         applies_to=[f.strip() for f in args.files.split(",") if f.strip()][:20],
+                         evidence={"issue": args.number, "source": "a person's correction"})
+            if not memory.record(new):
+                raise ValueError("not recorded: the text is empty, already a lesson, or reads like a standing "
+                                 "rule. A standing rule belongs in the repository's rule files")
+            _emit({"recorded": new.ref, "next": "a trusted person confirms it with a thumbs-up on its comment"})
+            return 0
+        if args.lessons_command == "replace":
+            elastic_cli._check_stop(ctx)
+            new = memory.replace(args.ref, args.text)
+            _emit({"recorded": new.ref, "replaces": args.ref, "next": "a trusted person confirms it "
+                   "with a thumbs-up on its comment; until then the current lesson stays in use"})
+            return 0
+        if args.lessons_command == "outcomes":
+            from .handover import Journal, task_digest
+            issue = ctx.gh.get(f"{ctx.gh.base}/issues/{args.issue}")
+            journal = Journal(ctx.gh, args.issue, task_digest(ctx.gh.repo, issue), ctx.login, ctx.secret,
+                              task=issue)
+            _emit({"issue": args.issue, **lesson_outcomes(journal.read())})
+            return 0
+        if args.lessons_command == "judge":
+            found = regressions(json.loads(Path(args.results).read_text()))
+            if args.flag:
+                elastic_cli._check_stop(ctx)
+                for item in found:
+                    item["flagged"] = memory.flag(dict(item))
+            _emit({"lessons": found})
+            return 0
+        _emit({"lessons": [{"ref": x.ref, "status": x.status, "replaces": x.supersedes or None,
+                            "issue": x.evidence.get("issue"), "text": x.text} for x in memory.read()]})
+        return 0
+    except (AppAuthError, ProviderError, ValueError, KeyError, RuntimeError, OSError) as exc:
+        _emit({"error": str(exc)})
+        return 2
+
+
+def cmd_qa_reported(args) -> int:
+    """``qa``, telling Quadrahelm what it is doing (runtime/qa_progress.py). The free
+    status pass reviews nothing, so it reports nothing."""
+    if getattr(args, "pending_only", False):
+        return cmd_qa(args)
+    from . import qa, qa_progress
+    with qa_progress.reporting(os.environ, run_timeout=qa.PASS_S) as progress:
+        code = cmd_qa(args)
+        progress.failed = code != 0
+    return code
+
+
 def cmd_qa(args) -> int:
     """Quadrahelm QA (#220): review every open pull request into staging, fix
     what an independent reviewer finds, and review again until it passes.
@@ -1126,9 +1194,10 @@ def cmd_qa(args) -> int:
     from .github_app import select_installation, write_client
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .projects import dispatch_project
-    from . import qa, qa_repos
+    from . import qa, qa_progress, qa_repos
     ends = time.time() + qa.PASS_S
     if os.environ.get("LEDGERSLAB_QA", "").strip().lower() != "on":
+        qa_progress.outcome("off")
         _emit({"qa": "off", "hint": "set the repository variable LEDGERSLAB_QA to on"})
         return 0
     pending_only = bool(getattr(args, "pending_only", False))
@@ -1136,6 +1205,7 @@ def cmd_qa(args) -> int:
         _emit({"error": "paid calls disabled"})
         return 2
     if _env_stop():
+        qa_progress.outcome("stopped")
         _emit({"stopped": True})
         return 0
     try:
@@ -1175,6 +1245,7 @@ def cmd_qa(args) -> int:
         # the paid environment deploys only from the base branch.
         verify_github_gates(gh, project, per_run_approval=False)
         if open_flag(gh, "team:stop"):
+            qa_progress.outcome("stopped")
             _emit({"stopped": True})
             return 0
         if pending_only:
@@ -1247,6 +1318,7 @@ def cmd_qa(args) -> int:
         _emit({"error": str(exc)[:200]})
         return 2
     out, code = qa_outcome(report, others, ctx.events)
+    qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
     _emit(out)
     return code
 
@@ -1973,7 +2045,23 @@ def main(argv=None) -> int:
                    help="with --pending-only: only the pull request from this branch of the repository")
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
-    s.set_defaults(fn=cmd_qa)
+    s.set_defaults(fn=cmd_qa_reported)
+    s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
+    lsub = s.add_subparsers(dest="lessons_command", required=True)
+    lsub.add_parser("list", help="every lesson with its reference and state")
+    x = lsub.add_parser("add", help="post a person's correction as a candidate lesson")
+    x.add_argument("--text", required=True)
+    x.add_argument("--number", type=int, required=True, help="the issue or pull request it came from")
+    x.add_argument("--files", default="", help="the files it is about, separated by commas")
+    x = lsub.add_parser("replace", help="post a new wording; it takes over once a trusted person confirms it")
+    x.add_argument("--ref", required=True, help="the lesson to replace, for example L-0123456789ab")
+    x.add_argument("--text", required=True)
+    x = lsub.add_parser("outcomes", help="what became of each lesson on one task, from its signed journal")
+    x.add_argument("--issue", type=int, required=True)
+    x = lsub.add_parser("judge", help="judge lessons on paired runs with and without them")
+    x.add_argument("--results", required=True, help="a JSON list of paired results")
+    x.add_argument("--flag", action="store_true", help="tell the maintainers about each that did harm")
+    s.set_defaults(fn=cmd_lessons)
     sub.add_parser("preflight", help="free, read-only: checks every setting the paid paths "
                    "need and lists everything missing in one go").set_defaults(fn=cmd_preflight)
     s = sub.add_parser("watchdog", help="read-only health check; alerts a person outside GitHub")

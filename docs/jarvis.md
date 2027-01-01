@@ -110,7 +110,7 @@ button work. Filters and searches are kept in the address (for example
 | `#/` | Home: the globe with small panels round it. Each opens the screen behind its figure |
 | `#/more` | Every screen, the project filter, light or dark, stop all agents, and your account |
 | `#/needs-you` | Decisions (tasks labelled `needs-human` or awaiting approval), warnings, security concerns and informational signals, kept apart. Decisions show the reason, the agent’s recommendation, issue and PR links, and the actions you are allowed to take |
-| | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and listed under Up next as "On hold", after the work that can start. This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. Up next shows the first six rows and says how many more are in All work |
+| | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and stays on Tasks with the reason "On hold: parked until you release it". This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. |
 | `#/agents`, `#/agents/<peer>` | The workforce and each agent’s profile: assignment, model and provider, tests, budget, blockers and retries, recent activity |
 | `#/tasks`, `#/tasks/<n>` | Searchable tasks with filters; each task’s facts, blockers, PRs and journal |
 | `#/merge` | Pull requests that passed QA and are yours to merge, on GitHub |
@@ -199,12 +199,12 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 
 ### The talking intro
 
-Once per sign-in session, the administrator gets a full-screen intro (`stage.js`,
+Once for each sign-in in a browser, however many tabs are open, the administrator gets a full-screen intro (`stage.js`,
 `stage.css`): a ball of light that moves with the voice, with live panels floating
 round it. It plays as you sign in, with its music. A browser may hold sound back until
 you touch the page: Chrome allows it after you press Sign in with a password, while Safari,
 Firefox and some returns from Google wait. The globe is then already turning, and a tap
-anywhere, a key or two claps starts the rest. It greets you, says
+anywhere or a key starts the rest. It greets you, says
 what Quadrahelm is (RSL-EAMAOL: recursive self-learning, elastic, autonomous,
 multi-agent orchestration layer), reads a briefing and waits for a question. Say or type
 “brief me” at any time to play the briefing again, panel by panel.
@@ -222,8 +222,10 @@ multi-agent orchestration layer), reads a briefing and waits for a question. Say
   read is called unknown. If QA’s results couldn’t all be read, QA is left out.
 - **Nothing in it is fixed.** The panels, their order, the words and the length are chosen from what the page holds at that moment, so a quiet day is short and an urgent one starts with the problem. The music follows the speech and fades under the last line, and the panels settle into the page behind.
 - **Microphone:** the browser asks for it only after you have touched the page. If it is
-  already allowed, claps work at once, and you can talk over the intro from its first word. Listening for claps happens in the
-  browser: no sound is kept or sent, and it stops when the intro wakes.
+  already allowed, you can talk over the intro from its first word.
+- **The last question** comes with Yes and Not now. Yes, pressed, typed or said, opens the task it was about; it changes nothing. Only a plain yes or no
+  counts: anything more, such as “please stop everything”, is carried out as a request of its own.
+- **Bye** closes the microphone and quiets the page until you press Talk, type or touch the globe.
 - **Decisions** are never taken on the intro. A proposal closes it, and the usual
   panel shows Confirm and Cancel. A panel’s link, or an answer that opens a page, also
   closes it.
@@ -309,6 +311,14 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   can be private. It needs no GitHub App connection: *Connect GitHub* is for agents
   that build, not for QA. Administrators only: as elsewhere in Quadrahelm, each one sees
   every project this host reads, and nobody else sees the page.
+  Above that table, **QA runs** (`runtime/qa_progress.py`) shows what each QA process last
+  reported: its stage, last heartbeat and limits, and each pull request it is working on, side by
+  side. A run reports at least every 15 seconds, so after 60 seconds of silence it is shown as
+  stale, and after an hour it moves to the earlier runs. “Process finished” means only that the job
+  ended, with what it did; it is never shown as a QA pass. **QA activity** lists the latest steps,
+  newest first, and a run's own page lists all of its steps. An older server, one that isn't set up to
+  receive reports, a record that can't be read, a lost connection and no reports each have
+  their own message. See [the QA guide](quadrahelm-qa.md#what-a-run-reports-while-it-works).
 - The emergency stop also stops every planned or active mission.
 - Repository names and plans are shown only to the signed-in administrator;
   the shared event stream records counts only.
