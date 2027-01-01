@@ -426,7 +426,7 @@
   }
   function agentsButton(p, name) {
     const b = el("button", p.agents ? "On · turn off" : "Off · turn on"); b.type = "button";
-    b.setAttribute("aria-label", (p.agents ? "Turn off" : "Turn on") + " agents for " + name);
+    b.setAttribute("aria-label", b.textContent + " agents for " + name);
     b.addEventListener("click", () => {
       if (!p.agents && !window.confirm("Let " + name + " run agents such as QA on their own repositories? You pay for what those agents use.")) return;
       changePeople({action: "agents", id: p.id, on: !p.agents}, "Agents are " + (p.agents ? "off" : "on") + " for " + name + ".");

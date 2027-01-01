@@ -24,13 +24,13 @@ try { localStorage.removeItem("jarvis.intro"); } catch (_) { /* private mode */ 
     const provider = params.get("via") === "google" ? "Google" : "GitHub";
     const error = document.getElementById("team-error");
     error.textContent = problem === "not-invited" && status.signup
-      ? `${who || "That account"} can't sign up at the moment. Try again tomorrow, or use another account.`
+      ? `${who || "That account"} can't sign up right now. If an administrator removed it, ask them for a new invitation. Otherwise try again tomorrow.`
       : problem === "not-invited"
       ? `${who || "That account"} hasn't been invited yet. Ask an administrator to invite it, then try again, or use another account.`
       : problem === "unproven"
       ? `Google can't confirm that ${who || "that address"} is still yours, because it isn't a Gmail or Google Workspace address. ${status.signup
-        ? `Use a Gmail address${status.github ? " or GitHub" : ""} instead.`
-        : `Ask an administrator to invite a Gmail address${status.github ? " or your GitHub username" : ""} instead.`}`
+        ? `Use a Gmail or Google Workspace address${status.github ? ", or a GitHub account," : ""} instead.`
+        : `Ask an administrator to invite a Gmail or Google Workspace address${status.github ? ", or your GitHub username," : ""} instead.`}`
       : `${provider} sign-in didn't finish. Please try again.`;
     error.hidden = false;
   }

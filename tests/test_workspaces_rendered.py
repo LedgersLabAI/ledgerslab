@@ -76,11 +76,21 @@ def test_an_administrator_turns_a_customers_agents_on(hosted, browser, tmp_path)
     page.reload()
     page.wait_for_selector("#people-hint:has-text('Anyone can sign up')")
     page.evaluate("window.confirm = (text) => { window.question = text; return false; }")
-    page.click("#people button[aria-label='Turn on agents for sam-customer']")
+    page.click("#people button[aria-label='Off · turn on agents for sam-customer']")
     assert "You pay" in page.evaluate("window.question") and not team["workspaces"].may_run(workspace)
     page.evaluate("window.confirm = () => true")
-    page.click("#people button[aria-label='Turn on agents for sam-customer']")
+    page.click("#people button[aria-label='Off · turn on agents for sam-customer']")
     page.wait_for_selector("#people-done:has-text('Agents are on for sam-customer.')")
-    page.wait_for_selector("#people button[aria-label='Turn off agents for sam-customer']")
+    page.wait_for_selector("#people button[aria-label='On · turn off agents for sam-customer']")
     assert team["workspaces"].may_run(workspace)
     page.locator("#people-block").screenshot(path="/tmp/people.png")
+
+
+@pytest.mark.parametrize("query, says", [
+    ("team=not-invited&via=github&as=sam", "ask them for a new invitation"),
+    ("team=unproven&as=sam@example.com", "Gmail or Google Workspace address, or a GitHub account"),
+])
+def test_a_refused_sign_up_says_what_to_do(site, browser, query, says):  # noqa: F811
+    page = browser.new_page(reduced_motion="reduce")
+    page.goto(site.base + "/login?" + query)
+    page.wait_for_selector(f"#team-error:has-text('{says}')")

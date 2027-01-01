@@ -14,13 +14,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from runtime.github_app import AppAuthError
 from runtime.hosting import SessionAuth
 from runtime.jarvis import EventLog
 from runtime.store import Store
 from runtime.team import GitHubSignIn, GoogleSignIn, Invites, TeamError, TeamSessions, team_from_env
 from runtime.tenancy import TenantRegistry
 from runtime.tower import Tower, make_handler
-from runtime.workspaces import CLAIM_SECONDS, PROOF_SECONDS, REFRESH_SECONDS, Workspaces, WorkspaceError
+from runtime.workspaces import CLAIM_SECONDS, PROOF_SECONDS, RECHECK_SECONDS, REFRESH_SECONDS, Workspaces, WorkspaceError
 from tests.test_hosting import HOST, SECRET, _call
 from tests.test_team import GOOGLE_CLIENT, USER_TOKEN, FakeGitHub, FakeGoogle
 
@@ -301,10 +302,58 @@ def test_without_the_app_the_page_says_so(site):
     assert _view(site, sam, refresh=True)[0] == 503
 
 
-def test_no_github_token_is_sent_or_stored(site):
+def test_uninstalling_on_github_or_taking_a_repository_out_ends_access(site):
+    sam = _sign_up(site)
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]
+    person, spaces = _person(site, sam), site.team["workspaces"]
+
+    def reach():
+        return {repo for _, repo in spaces.reach(person, site.registry).repositories}
+
+    whole, read = dict(site.world.shared), site.world.installation
+    site.world.shared[7] = ["acme/site"]
+    site.now[0] += RECHECK_SECONDS
+    assert reach() == set()                                              # taken out of the App
+    site.world.shared = whole
+    site.now[0] += RECHECK_SECONDS
+    assert reach() == {"acme/app"}                                       # and put back
+
+    def answers(status):
+        def installation(iid):
+            raise AppAuthError("GitHub GET app returned HTTP", status)
+        return installation
+    site.world.installation = answers(503)
+    site.now[0] += RECHECK_SECONDS
+    assert reach() == {"acme/app"}                                       # GitHub is down: the last answer stands
+    site.world.installation = answers(404)
+    assert reach() == {"acme/app"}                                       # not asked again within the minute
+    site.now[0] += RECHECK_SECONDS
+    assert reach() == set() and not site.registry.tenant(7).active       # uninstalled
+    site.world.installation = read
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]     # installed again
+
+
+@pytest.mark.parametrize("limit", ["MAX_PAGES", "MAX_INSTALLATIONS"])
+def test_a_list_too_long_to_read_is_refused_and_changes_nothing(site, monkeypatch, limit):
+    sam = _sign_up(site)
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]
+    monkeypatch.setattr("runtime.workspaces." + limit, 0)
+    status, answer = _view(site, sam, refresh=True)
+    assert status == 400 and "nothing was changed" in answer["error"]
+    assert _yours(_view(site, sam)[1]) == ["acme/app"]
+
+
+def test_no_github_token_is_sent_stored_or_logged(site, capfd, caplog):
+    caplog.set_level("DEBUG")
     sam = _sign_up(site)
     status, headers, body = _call(site.base, "/api/workspace/refresh", "POST", b"{}", {**sam, **POST})
     assert status == 200 and USER_TOKEN not in body.decode() + str(headers)
+    for failure in (500, 401):                                           # 401 last: it ends the connection
+        site.world.status = failure
+        status, answer = _view(site, sam, refresh=True)
+        assert status in (502, 409) and USER_TOKEN not in json.dumps(answer)
+    out, err = capfd.readouterr()
+    assert USER_TOKEN not in out + err + caplog.text
     assert all(USER_TOKEN.encode() not in f.read_bytes() for f in site.tmp.glob("*.db*"))
 
 

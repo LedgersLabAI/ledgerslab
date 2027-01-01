@@ -13,6 +13,9 @@ browser's:
   one of its repositories.
 - The tenant registry must still authorise the repository, so removing it from
   the App, or disconnecting the App, ends access at once.
+- Each installation is read again, as the App, at most ``RECHECK_SECONDS``
+  after the last time. So uninstalling it on GitHub, or taking a repository out
+  of it, ends access within a minute without a webhook.
 - The answer holds for ``PROOF_SECONDS``. After that GitHub is asked again.
 - A repository belongs to one workspace at a time. Another workspace gets it
   only once nobody in the first has proven it for ``CLAIM_SECONDS``.
@@ -30,12 +33,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .tenancy import HUMAN, SUSPENDED, TenantError
+from .tenancy import HUMAN, REVOKED, SUSPENDED, TenantError
 
 PROOF_SECONDS = 12 * 3600
 CLAIM_SECONDS = 30 * 86400
 REFRESH_SECONDS = 5      # between two questions to GitHub for one person
-PAGE, MAX_PAGES, MAX_INSTALLATIONS = 100, 10, 50
+RECHECK_SECONDS = 60     # between two looks at one installation
+PAGE, MAX_PAGES, MAX_INSTALLATIONS = 100, 50, 100
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workspaces (
@@ -64,6 +68,10 @@ BEGIN SELECT RAISE(ABORT, 'workspace history is append-only'); END;
 """
 
 
+TOO_MANY = ("GitHub lists more repositories for you than Quadrahelm can read, so nothing was changed."
+            " Ask an administrator for help.")
+
+
 class WorkspaceError(ValueError):
     """A request was refused. Messages are for the customer and never contain tokens."""
 
@@ -84,6 +92,8 @@ class Workspaces:
         self.path, self.clock = path, clock
         self._lock = threading.Lock()
         self._asked: dict[tuple, float] = {}
+        self._read: dict[int, float] = {}   # installation -> when it was last read as the App
+        self.app = lambda: None             # the GitHub App, set by the Tower
         # Called as f(workspace, what) after "removed" (a person lost access) and "agents" (switched on or off).
         self.changed: list = []
         with self._db() as db:
@@ -177,6 +187,8 @@ class Workspaces:
                 "SELECT p.*, c.workspace FROM proofs p LEFT JOIN claims c USING (repository)"
                 " WHERE provider=? AND account_id=? AND checked_at>? ORDER BY repository",
                 (person["via"], str(person["id"]), self.clock() - PROOF_SECONDS)).fetchall()
+        for iid in {r["installation_id"] for r in rows}:
+            self._recheck(registry, iid)
         out = []
         for r in rows:
             try:
@@ -185,6 +197,16 @@ class Workspaces:
                 continue   # taken out of the App, or the App was disconnected
             out.append((r["installation_id"], r["repository"], bool(r["private"]), r["checked_at"], r["workspace"]))
         return out
+
+    def _recheck(self, registry, iid: int) -> None:
+        app, now = self.app(), self.clock()
+        if app is None or 0 <= now - self._read.get(iid, -RECHECK_SECONDS) < RECHECK_SECONDS:
+            return
+        self._read[iid] = now
+        # If GitHub can't be read, the earlier answer stands: GitHub itself
+        # gives no token for an installation that has gone.
+        with contextlib.suppress(WorkspaceError):
+            _register(registry, app, iid)
 
     def reach(self, person, registry) -> Reach:
         workspace = self.of(person)
@@ -211,7 +233,10 @@ class Workspaces:
                 raise WorkspaceError("GitHub was asked a moment ago. Try again in a few seconds.", 429)
             self._asked[who] = now
         workspace, found = self.of(person), {}
-        for inst in _pages(ask, "/user/installations", "installations")[:MAX_INSTALLATIONS]:
+        installations = _pages(ask, "/user/installations", "installations")
+        if len(installations) > MAX_INSTALLATIONS:
+            raise WorkspaceError(TOO_MANY)
+        for inst in installations:
             iid = int(inst["id"])
             theirs = [r for r in _pages(ask, f"/user/installations/{iid}/repositories", "repositories")
                       if (r.get("permissions") or {}).get("admin") is True]
@@ -241,8 +266,8 @@ def _pages(ask, path: str, key: str) -> list[dict]:
             raise WorkspaceError("GitHub's answer couldn't be read. Please try again.", 502)
         out.extend(batch)
         if len(batch) < PAGE:
-            break
-    return out
+            return out
+    raise WorkspaceError(TOO_MANY)   # never a part of the list as if it were all of it
 
 
 def _register(registry, app, iid: int) -> bool:
@@ -260,5 +285,9 @@ def _register(registry, app, iid: int) -> bool:
         account = inst.get("account") or {}
         names = [r["full_name"] for r in app.installation_repositories(inst)]
         return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
-    except Exception as exc:   # whatever went wrong, no detail of it is for the customer
+    except Exception as exc:
+        if getattr(exc, "status", None) == 404 and known:   # uninstalled on GitHub
+            registry.set_status(iid, REVOKED, actor="customer")
+            return False
+        # Whatever else went wrong, no detail of it is for the customer.
         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc

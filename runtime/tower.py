@@ -526,6 +526,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     from .workspaces import Reach, WorkspaceError
     team = (hosting or {}).get("team")
+    if team and team.get("workspaces"):
+        team["workspaces"].app = lambda: getattr(getattr(jarvis, "missions", None), "app", None)
     public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
     assets = {
