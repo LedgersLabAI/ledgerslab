@@ -11,6 +11,7 @@ import shutil
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -87,6 +88,15 @@ def test_the_page_can_only_read():
     assert "http://" not in page and "https://" not in page and "style=" not in page and "<script>" not in page
 
 
+# Keeps every live stream the page opens, so a test can see which are still open.
+STREAMS = """window.streams = []; const Real = window.EventSource;
+window.EventSource = class extends Real { constructor(u) { super(u); window.streams.push(this); } };"""
+
+
+def open_streams(page):
+    return page.evaluate("window.streams.filter((s) => s.readyState !== 2).length")
+
+
 @pytest.fixture
 def glasses(dashboard):
     sync = pytest.importorskip("playwright.sync_api")
@@ -97,6 +107,7 @@ def glasses(dashboard):
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
         context = browser.new_context(viewport={"width": 600, "height": 600})
         context.add_cookies([{"name": "ll_session", "value": cookie, "domain": "127.0.0.1", "path": "/"}])
+        context.add_init_script(STREAMS)
         page = context.new_page()
         page.wrong, page.sent = [], []
         page.on("pageerror", lambda e: page.wrong.append(str(e)))
@@ -188,4 +199,57 @@ def test_a_session_that_ends_while_open_clears_the_lens(glasses):
     reader.issue["updated_at"] = "2027-01-15T08:07:00Z"
     j.poll()                                          # any event makes the page ask again, now without a session
     page.wait_for_selector(".say", timeout=8000)
+    assert open_streams(page) == 0                    # and gives the host its stream back
     assert "Signed out" in page.inner_text("#app") and "#34" not in page.inner_text("#app")
+
+
+def ended(route):
+    """A live stream that opens and that the server then ends, as it does about once a minute."""
+    route.fulfill(status=200, content_type="text/event-stream", body="retry: 100\n\n")
+
+
+def show(page, state, tasks):
+    """Reloads the page on ``state`` with these tasks, and returns the 24-hour spend as [amount, words]."""
+    page.unroute("**/api/jarvis/state")
+    page.route("**/api/jarvis/state", serve({**state, "tasks": tasks}))
+    page.route("**/api/jarvis/stream*", ended)        # each reload would hold one of the host's 8 streams for a while
+    page.reload()
+    page.wait_for_selector(".count")
+    return page.inner_text(".side.r").split("\n")[-2:]
+
+
+def test_spend_from_a_journal_that_was_not_read_is_unknown_not_zero(glasses):
+    page, _, j, _ = glasses
+    state = j.state()
+    now, task = state["now"], next(t for t in state["tasks"] if t["number"] == 34)
+    iso = lambda ts: datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    paid = {"action": "passed", "function": "build", "peer": "p", "vendor": "openai", "ts": now - 60, "usd": 0.42}
+    read = {**task, "agent_task": True, "journal_current": True, "updated_at": iso(now - 60), "journal": [paid]}
+    missed = {**read, "id": "task:x#35", "number": 35, "journal_current": False, "journal": []}
+    assert show(page, state, [read]) == ["$0.42", "spent, 24h"]
+    assert show(page, state, [read, missed]) == ["$0.42", "at least, 24h"]
+    # A task that last changed before the 24 hours can't have spent in them, and one agents never touch has no journal.
+    assert show(page, state, [read, {**missed, "updated_at": iso(now - 90000)}]) == ["$0.42", "spent, 24h"]
+    assert show(page, state, [read, {**missed, "agent_task": False}]) == ["$0.42", "spent, 24h"]
+    # Only the newest 30 records are sent: when all of them are recent, older recent ones may be missing.
+    assert show(page, state, [{**read, "journal": [paid] * 30}]) == ["$12.60", "at least, 24h"]
+    assert show(page, state, [missed])[0] == "unknown"
+    for key in ("ArrowLeft", "Enter", "Enter"):
+        page.keyboard.press(key)
+    assert page.inner_text("h1").startswith("#35") and page.inner_text(".why dd:last-child") == "unknown"
+    assert page.wrong == []
+
+
+def test_a_refused_live_stream_is_not_called_live_and_only_one_is_kept_open(glasses):
+    page, _, _, _ = glasses
+    header = lambda: page.inner_text("header span")  # noqa: E731
+    page.route("**/api/jarvis/stream*", lambda route: route.fulfill(status=503, body="busy"))
+    page.reload()
+    assert until(page, lambda: header() == "Not live", 12)
+    page.unroute("**/api/jarvis/stream*")
+    page.route("**/api/jarvis/stream*", ended)        # a place is free again
+    assert until(page, lambda: header() == "Live", 12)
+    # A stream that ends is closed before the next one opens, so the browser doesn't reopen it as well.
+    opened = page.evaluate("window.streams.length")
+    assert until(page, lambda: page.evaluate("window.streams.length") > opened, 12)
+    assert open_streams(page) <= 1 and header() == "Live"

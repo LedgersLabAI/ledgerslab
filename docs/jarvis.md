@@ -364,8 +364,11 @@ the wrist band's swipes and pinch arrive. In a browser, swipe and tap work too.
   in 24 hours. A figure that wasn't read shows as unknown, never 0, and old data
   says how old it is.
 - **Spend is what finished stages cost in the last 24 hours**, in dollars, from
-  their journal records. When a stage didn't say, or a task has more records
-  than the page is sent, it reads "at least".
+  their journal records. When a stage didn't say, a task's journal wasn't read, or
+  a task has more records than the page is sent, it reads "at least", or "unknown"
+  when no cost is known at all.
+- **"Live" means the live stream is open.** If it breaks or is refused twice
+  running, the page says "Not live" and still reads the figures every 30 seconds.
 - **The small graphs** show only what the page has seen since it was opened.
 
 **Not proven yet.** It has been tried in Chrome, not on real glasses. A sign-in

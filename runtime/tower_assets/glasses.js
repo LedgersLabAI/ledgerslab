@@ -18,6 +18,7 @@
   const ORDER = ["working", "open", "needs", "passed", "feed"];
 
   let state = null, problem = "", lastSeq = 0, fresh = null, toast = null, toastTimer = 0, note = "", noteTimer = 0;
+  let lost = 0;   // live streams broken or refused in a row
   let feed = [], stack = [{view: "glance", at: 2}];
   const seen = {working: [], open: [], needs: [], passed: []};   // what this page has watched since it opened, for the small graphs
 
@@ -64,10 +65,13 @@
     return out;
   }
   // What finished stages cost, from their signed records. A stage that didn't say what it cost makes the total a minimum.
+  // So does a task whose journal wasn't read at its latest change, unless it last changed before the time asked about.
+  const unreadJournal = (t, since) => !t.journal_current && (t.agent_task || (t.journal || []).length > 0) && !(Date.parse(t.updated_at) / 1000 < since);
   function spent(tasks, since) {
     let usd = 0, known = 0, missing = 0;
     for (const t of tasks) {
       const j = t.journal || [];
+      if (unreadJournal(t, since)) missing++;
       if (j.length >= 30 && (j[0].ts || 0) >= since) missing++;   // only the newest 30 records are sent
       for (const r of j) {
         if ((r.ts || 0) < since || !["passed", "rejected", "failed"].includes(r.action)) continue;
@@ -153,6 +157,7 @@
     if (problem) return [problem, "old"];
     if (unread()) return ["GitHub not read", "old"];
     if (state.stale) return [`Old, ${Math.max(1, Math.round((state.age_seconds || 0) / 60))} min`, "old"];
+    if (lost > 1) return ["Not live", "old"];   // one break is the server ending a stream, as it does each minute
     return ["Live", ""];
   }
   function draw() {
@@ -239,6 +244,10 @@
     return r.json();
   }
   let source = null, busy = false;
+  function streamed(ok) {
+    const was = lost > 1; lost = ok ? 0 : lost + 1;
+    if (was !== lost > 1) draw();
+  }
   function signedOut() {
     // Nothing read while signed in stays on the lens.
     if (source) { source.close(); source = null; }
@@ -264,12 +273,13 @@
   function listen() {
     if (top().view === "out") return;
     source = new EventSource("/api/jarvis/stream?after=" + lastSeq);
+    source.onopen = () => streamed(true);
     source.addEventListener("jarvis", (m) => {
       let e; try { e = JSON.parse(m.data); } catch (_) { return; }   // ignore a malformed event
       take([e], true); clearTimeout(soon); soon = setTimeout(refresh, 1200);   // after the slide and the ripple have played
     });
     // The server ends each stream after about a minute; this opens the next one where the last stopped.
-    source.onerror = () => { if (source) source.close(); source = null; setTimeout(listen, 4000); };
+    source.onerror = () => { if (source) source.close(); source = null; streamed(false); setTimeout(listen, 4000); };
   }
   let soon = 0;
   async function start() {
