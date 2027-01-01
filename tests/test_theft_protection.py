@@ -59,7 +59,7 @@ def test_the_same_payment_seen_twice_counts_once():
 
 
 @pytest.mark.parametrize("changes", [
-    {"status": "waiting"}, {"status": "refused"}, {"amount": D(499)}, {"asset": DAI}, {"tx": "0xother"},
+    {"status": "waiting"}, {"status": "refused"}, {"status": PAID}, {"amount": D(499)}, {"asset": DAI}, {"tx": "0xother"},
     {"address": address("elsewhere")}, {"chain": "bsc"}])
 def test_a_withdrawal_that_does_not_fit_the_payment_does_not_cover_it(changes):
     c = Casino()

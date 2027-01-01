@@ -154,10 +154,11 @@ class Guard:
 
     def _match(self, m: Move) -> bool:
         """Whether an approved withdrawal stands behind this payment. Each one counts once. The
-        smallest that covers the payment is used, because a network fee may have been taken off."""
+        smallest that covers the payment is used, because a network fee may have been taken off.
+        One already paid covers only the transaction its record names, so it can't hide a second."""
         try:
             behind = [w for w in self.book.to_address(m.chain, m.receiver)
-                      if w.status in (APPROVED, PAID) and w.asset == m.asset and w.amount >= m.amount
+                      if (w.status == APPROVED or w.status == PAID and w.tx) and w.asset == m.asset and w.amount >= m.amount
                       and place(w.chain, w.address) == (m.chain, m.receiver)
                       and w.tx in ("", m.tx) and w.id not in self._matched]
         except Exception:

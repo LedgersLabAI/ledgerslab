@@ -81,7 +81,7 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 ## What the host must supply
 
 - **A chain feed** that calls `alive`, `balance`, `move`, `approval`, `change` and `call`, and `tick` every minute. After a restart, it replays the last hour.
-- **The withdrawal records**, read only.
+- **The withdrawal records**, read only. Once a withdrawal is marked paid, its record must name the transaction.
 - **`ask_hold`**, which returns `True` once the payout system confirms.
 - **`planned`**, which says whether a person approved exactly that change.
 - **Sign-in** for the people who close incidents and approve drafts, and storage for the case file. The operator's wallets and limits are private and never go in this repository.
@@ -92,6 +92,7 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 
 - It sees a payment only once it is on the chain. Stopping the first one needs `Guard.check` and limits inside the signing system.
 - Live histories cover seven Ethereum-style chains. Bitcoin, Solana and Tron need another source, although the rules accept their payments.
+- Etherscan's terms limit its cheaper plans to personal and research use, so a sold product needs a higher one or another source.
 - No live bridge records or owner labels are connected, so a live trace stops at a bridge or a large service and says so.
 - A signed permission that isn't on the chain yet (a "permit") can't be seen.
 - The fees that some second-layer chains add aren't counted, so a balance there can look slightly high.
