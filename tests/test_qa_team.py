@@ -10,6 +10,7 @@ import pytest
 
 from runtime import qa, qa_team
 from tests.test_qa import GH, HEAD1, LOGIN, SECRET, WS, AJ, answer, pr
+from tests.test_qa_no_credit import refused
 
 
 def patch(lines, start=1, hunks=1):
@@ -457,6 +458,50 @@ def test_parts_refused_for_the_limit_end_the_review_and_never_loop(monkeypatch):
         gh, ctx = setup(three(pause=0.01, cost=0.45), files=big(8), per_pr_usd=limit)
         assert "limit" in qa.step(ctx, pr())["status"]
         assert not recs(gh, "review")
+
+
+# ----------------------------------------------------------- refused payment ---
+
+@pytest.mark.rule("QH-5")
+def test_a_limit_on_the_key_ends_a_team_and_no_new_request_is_sent():
+    refusing = Vendor("openai", reply=lambda t: refused(limit="openrouter_key_limit"))
+    others = three(pause=0.1)[1:]
+    gh, ctx = setup([refusing, *others], files=big(8))
+    with pytest.raises(qa.NoCredit):
+        qa.step(ctx, pr())
+    running = 1 + len(others)
+    assert len(refusing.calls) == 1 and sum(len(p.calls) for p in others) < running
+    assert not recs(gh, "review") and not recs(gh, "stop")
+    assert qa.misses([recs(gh)], 1000.0) == {}
+
+
+@pytest.mark.rule("QH-5")
+def test_a_part_only_refused_payment_waits_and_is_not_given_to_a_person():
+    clock = [1000.0]
+    vendors = [Vendor(v, reply=lambda t: refused(billed=0.0, limit="openrouter_credits"))
+               for v in ("openai", "x-ai")]
+    gh, ctx = setup(vendors, clock=lambda: clock[0])
+    with pytest.raises(qa.Deferred, match="not every part"):
+        qa.step(ctx, pr())
+    calls = sum(len(p.calls) for p in vendors)
+    assert calls and not recs(gh, "stop") and qa.misses([recs(gh)], clock[0]) == {}
+    clock[0] += 60                               # a pass within the hour waits too
+    try:
+        assert not qa.step(ctx, pr())["status"].startswith("a person decides")
+    except qa.Deferred:
+        pass
+    assert not recs(gh, "stop")
+    for p in vendors:
+        p.reply = lambda t: answer()
+    clock[0] += max(qa.PAYMENT_WAIT_S, qa.BUDGET_WAIT_S) + 1
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+
+
+def test_a_refused_part_goes_to_another_vendor():
+    short = Vendor("openai", reply=lambda t: refused(limit="openrouter_credits"))
+    gh, ctx = setup([short, *three()[1:]])
+    assert qa.step(ctx, pr())["status"] == "reviewed: qa:pass"
+    assert len(short.calls) == 1
 
 
 def test_a_part_counts_what_the_others_hold_but_not_its_own():

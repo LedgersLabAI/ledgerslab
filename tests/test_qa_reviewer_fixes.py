@@ -244,6 +244,13 @@ def test_an_older_review_that_does_not_say_who_wrote_it_is_never_fixed():
         last = {"kind": "review", "head": HEAD1, "qa_vendor": "x-ai", "authors": ["anthropic"], "items": [], **known}
         assert "authorship unknown" in str(qa._fix(c, gh.prs[7], last, 0, set(), [last])["status"])
         assert "agent" not in c.made
+        gh.write("POST", "/issues/7/comments", {"body": qa.note_comment("review", "x", SECRET, {
+            "repo": gh.repo.lower(), "pr": 7, **last})})
+        assert qa.fixer_left(c, gh.prs[7]) is False
+        # The earlier flow never asks who wrote it: the author may fix (Grok on #405, N1 and N2).
+        c = test_qa_loop.ctx(gh, [Model("anthropic"), Model("x-ai"), Model("openai")])
+        assert qa.fixer_left(c, gh.prs[7]) is True
+        assert qa._fix(c, gh.prs[7], last, 0, set(), [last])["status"] == "fix pushed"
 
 
 def test_the_earlier_flow_prefers_the_author_as_fixer():

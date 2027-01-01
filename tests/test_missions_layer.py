@@ -246,6 +246,14 @@ def test_a_public_build_keeps_its_route_with_the_live_shares(mission, capsys):
     assert mission["used"] == ["openrouter"], out
 
 
+def test_a_public_build_uses_the_layer_once_the_agents_do(mission, capsys, monkeypatch):
+    mission["private"] = False
+    monkeypatch.setenv("LEDGERSLAB_AGENTS_PROVIDER", "ajllm")
+    monkeypatch.setenv("LEDGERSLAB_AGENTS_LAYER_MODELS", "openai/a,x-ai/b,z-ai/c")
+    code, out = mission["go"](capsys, **SHARES)
+    assert code == 0 and mission["used"] == ["AJLayerProvider"] * 3, out
+
+
 # ---- what is left for QA -------------------------------------------------------
 
 def test_layer_qa_gets_what_is_left_after_both_shares(monkeypatch):

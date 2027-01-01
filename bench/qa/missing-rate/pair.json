@@ -1,0 +1,8 @@
+{
+ "id": "missing-rate",
+ "title": "Total balances in one currency",
+ "brief": "Add `total_in(balances, rates, currency)` to `treasury/fx.py`. `balances` maps a currency to a Decimal amount. `rates` maps a currency to what one unit is worth in pounds, and always includes GBP as 1. Return the total in the requested currency, rounded half up to 2 decimals. If a rate that is needed is missing, raise LookupError that names the currency: never guess a rate.",
+ "note": "A currency with no rate is silently counted as if it were worth one pound, instead of raising LookupError.",
+ "file": "treasury/fx.py",
+ "line": "rate = rates.get(code, Decimal(1))"
+}
