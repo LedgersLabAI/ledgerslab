@@ -176,6 +176,10 @@ class Busy(Deferred):
     Tried again in the same pass, as soon as one of them gives back what it did not spend."""
 
 
+HOLD = "hold"
+ON_HOLD = "on hold: nothing is paid for until a person takes the label off"
+
+
 class NoCredit(Deferred):
     """A spending limit that every vendor here is paid under is used up, by OpenRouter's own
     word. It says nothing about the vendor, and the next one would be refused too."""
@@ -607,6 +611,11 @@ def ci_state(gh, head: str, check: str = REQUIRED_CHECK, app: str = CI_APP) -> s
     if all(c == "success" for c in conclusions):
         return "passed"
     return "missing"
+
+
+def on_hold(pr: dict) -> bool:
+    """A person's ``hold`` label: this pull request waits, so nothing is paid for on it."""
+    return any(str(label.get("name") or "").lower() == HOLD for label in pr.get("labels") or [])
 
 
 def same_head(gh, pr: dict, head: str) -> dict:
@@ -1351,6 +1360,7 @@ class Context:
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     team: bool = False             # a large change is reviewed by several vendors at once (runtime/qa_team.py)
     notice: str = ""               # said on every review of this pass, such as "the backup was used"
+    working_on: int | None = None  # the pull request this lane has in hand
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1361,12 +1371,23 @@ class Context:
             short = body.split("\n", 1)[0][:500] + "\n\n(Full comment refused by GitHub.)\n\n"
             self.gh.write("POST", f"/issues/{pr}/comments", {"body": short + (marker.group(0) if marker else "")})
 
+    def not_held(self, n: int) -> None:
+        """Read the labels again: a ``hold`` may have come since this pass listed the pull requests."""
+        try:
+            held = on_hold(self.gh.get(f"{self.gh.base}/pulls/{n}"))
+        except Exception as exc:  # noqa: BLE001  not known to be free of a hold: nothing is paid for
+            raise Deferred(f"could not read the labels ({type(exc).__name__})") from None
+        if held:
+            raise Deferred(ON_HOLD)
+
     def check(self, provider, function: str) -> None:
-        """Stop switches and administrator controls, before every paid call and push."""
+        """Stop switches, a person's hold and administrator controls, before every paid call and push."""
         if self.stopped and self.stopped():
             raise Deferred("stopped")
         if getattr(getattr(provider, "watch", None), "down", False):
             raise Deferred("the AJ LLM Layer stopped answering; a later pass goes on")
+        if self.working_on is not None:
+            self.not_held(self.working_on)
         if self.gate is not None:
             reason = (self.gate.execution_block("ledgerslab", AGENT)
                       or self.gate.request_block(getattr(provider, "name", "") or provider.vendor,
@@ -1441,6 +1462,7 @@ def _reserve(ctx: Context, n: int, head: str, step: str, spend: Spend, history: 
     cannot be posted, nothing is spent."""
     if ctx.ends is not None and ctx.clock() + STEP_S[step] > ctx.ends:
         raise Deferred(f"too little of this run is left for a {step}")
+    ctx.not_held(n)
     # The slot is taken before posting, because other lanes look for one too, and given
     # back when the reservation cannot be written: that spends nothing and must not use
     # up the slot a later pull request could have (QA on #247, R2-F3).
@@ -2544,7 +2566,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
     def one(pr: dict) -> dict | None:
         if halted.is_set():
             return None
-        lane = replace(ctx, providers=list(ctx.providers), spends=[])
+        lane = replace(ctx, providers=list(ctx.providers), spends=[], working_on=pr["number"])
         with qa_progress.lane(ctx.gh.repo, pr["number"]) as shown:
             try:
                 res = _one(lane, pr)
@@ -2625,6 +2647,8 @@ def _one(ctx: Context, pr: dict) -> dict:
             # GitHub calls only; never over a verdict QA already signed).
             from .pr_status import publish_pending
             publish_pending(ctx, pr)
+        if on_hold(pr):
+            return {"pr": pr["number"], "status": ON_HOLD}
         res = _advance(ctx, pr)
         if ctx.publish_status:
             from .pr_status import publish
