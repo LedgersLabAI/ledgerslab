@@ -23,6 +23,7 @@ import re
 import threading
 import time
 
+from .github_app import AppAuthError
 from .mission_records import (BRANCH, MAX_PAGES, REPO, RecordError, _canonical, missions_repository, seal,
                               unseal)
 from .qa_repos import LEDGERSLAB_REPOS, QA_REQUIRED
@@ -256,7 +257,7 @@ class QADeployments:
         self.missions, self.channel, self.missing = missions, channel, list(missing)
         self.key, self.events, self.clock = handover_key, events, clock
         self._records: tuple[float, dict] | None = None
-        self._readers: dict[tuple, tuple[float, object]] = {}
+        self._readers: dict[tuple, tuple[float, object, dict]] = {}
         self._lock, self._seen = threading.RLock(), set()
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board = None
@@ -282,17 +283,19 @@ class QADeployments:
             return found
 
     def _reader(self, iid: int, repo: str):
-        """A read-only client for one repository. The registry is asked every time."""
+        """A read-only client for one repository. The registry is asked every time. A token keeps
+        the permissions it was made with, so it is used again only while those are still granted."""
         if self.missions._broker is None:
             raise DeployError("The Quadrahelm GitHub app isn't set up on this host yet.", 503)
         self.missions.registry.authorise(iid, repo)
+        granted = dict(self._granted(iid))
         with self._lock:
             hit = self._readers.get((iid, repo))
-            if hit and self.clock() - hit[0] < READER_S:
+            if hit and self.clock() - hit[0] < READER_S and hit[2] == granted:
                 return hit[1]
         reader = self.missions._broker.reader(iid, repo)
         with self._lock:
-            self._readers[(iid, repo)] = (self.clock(), reader)
+            self._readers[(iid, repo)] = (self.clock(), reader, granted)
         return reader
 
     def _granted(self, iid: int) -> dict:
@@ -326,11 +329,25 @@ class QADeployments:
                 out["deployments"].append({**rec, "problem": self.problem(rec) if rec["state"] == "on" else None})
         return out
 
+    @staticmethod
+    def _empty(reader, base: str, exc: AppAuthError) -> bool:
+        """Whether a refused read means a repository without a commit. GitHub says so with 409. For a
+        branch that isn't there it can answer 404 or 422, as it does for much else, so the commits are asked."""
+        if exc.status not in (404, 422):
+            return exc.status == 409
+        try:
+            reader.get(f"{base}/commits?per_page=1")
+        except AppAuthError as why:
+            return why.status == 409
+        return False
+
     def inspect(self, installation, repository: str) -> dict:
         """What the set-up needs to know about one repository. GitHub reads only."""
         iid, repo = int(installation), str(repository or "").lower()
         if repo in LEDGERSLAB_REPOS:
             return {"repository": repo, "own": True}
+        if self.missions._broker is not None:
+            self.missions._broker.forget()            # asked again after "Allow it on GitHub": never the answer from before
         reader = self._reader(iid, repo)
         base = reader.repo_path(repo)
         about = reader.get(base) or {}
@@ -347,7 +364,12 @@ class QADeployments:
         granted = self._granted(iid)
         if "checks" in granted:
             for head in heads:
-                runs = (reader.get(f"{base}/commits/{head}/check-runs?per_page=100") or {}).get("check_runs") or []
+                try:
+                    runs = (reader.get(f"{base}/commits/{head}/check-runs?per_page=100") or {}).get("check_runs") or []
+                except AppAuthError as exc:
+                    if mine or not self._empty(reader, base, exc):
+                        raise
+                    runs = []                        # no pull request and no commit yet: there is nothing to have checks
                 for key in {(r.get("name"), (r.get("app") or {}).get("slug")) for r in runs}:
                     if all(isinstance(x, str) and x for x in key) and CHECK.fullmatch(key[0]) and APP.fullmatch(key[1]):
                         checks[key] = checks.get(key, 0) + 1
@@ -418,18 +440,23 @@ class QADeployments:
             raise DeployError(f"The most it can spend in a week is ${total:.2f}. Check it and press Deploy again.")
         return self._send(channel, planned)
 
-    def set_state(self, repository, state: str, actor: str) -> dict:
-        """Pause, resume or remove QA on one repository, or on every one (``repository`` None)."""
+    def set_state(self, repository, state: str, actor: str, seen: float | None = None) -> dict:
+        """Pause, resume or remove QA on one repository, or on every one (``repository`` None). With
+        ``seen``, only if its record is still the one issued then, so what was shown is what goes on."""
         with self._change:
-            return self._set_state(repository, state, actor)
+            return self._set_state(repository, state, actor, seen)
 
-    def _set_state(self, repository, state: str, actor: str) -> dict:
+    def _set_state(self, repository, state: str, actor: str, seen: float | None) -> dict:
         channel, current = self._need(), self.records(fresh=True)
         if state not in STATES:
             raise DeployError("Unknown change.", 400)
         names = [str(repository).lower()] if repository else list(current)
         if repository and current.get(names[0], {"state": "removed"})["state"] == "removed":
             raise DeployError("QA isn't deployed on that repository.", 404)
+        if seen is not None and not repository:
+            raise DeployError("Name the repository.", 400)
+        if seen is not None and current[names[0]]["issued_at"] != seen:
+            raise DeployError("QA on that repository was changed since you were asked, so its limits may differ. Ask again.", 409)
         now = self.clock()
         return self._send(channel, [
             {**current[n], "state": state, "actor": actor, "issued_at": max(now, current[n]["issued_at"] + 0.001)}
