@@ -10,7 +10,7 @@ Three agents in `specialists/` that help an operator find and stop attacks. This
 
 ## Website health check
 
-It reads up to 20 pages that the site itself links to, at most one request a second, and keeps to the site's rules for robots (RFC 9309), which can name it as `LedgersLab-website-check`. Only the home page is read whatever they say. It checks 18 things: the certificate and encryption, security headers, cookies, four common public libraries, linked files that look private, and email protection. The report puts the worst fault first, each with its evidence, the risk and the fix. Anything that couldn't be checked is listed, and never counted as fine.
+It reads up to 20 pages that the site itself links to, at most one request a second, and keeps to the site's rules for robots (RFC 9309), which can name it as `LedgersLab-website-check`. Only the home page is read whatever they say. Linked files they keep out aren't asked for either, and are listed as not checked. It checks 18 things: the certificate and encryption, security headers, cookies, four common public libraries, linked files that look private, and email protection. The report puts the worst fault first, each with its evidence, the risk and the fix. Anything that couldn't be checked is listed, and never counted as fine.
 
 It doesn't guess passwords, submit forms, send attack text, look for hidden pages, log in or download a private file. Deeper testing would be a separate tool, with its own written permission for each site.
 

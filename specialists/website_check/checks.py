@@ -83,11 +83,12 @@ class Fault:
     rule: str
     where: str
     evidence: str
+    path: str = ""   # the exact file, for the defender to watch. Never shown: a site chose it
 
 
 def clean(text: str, size: int = 120) -> str:
     """Text from the site, safe to show in a report: one line, with no marks a page could abuse."""
-    return re.sub(r"[^\w .,:;/@=+()'-]", "?", " ".join(text.split()))[:size]
+    return re.sub(r"[^\w .,:;/@=+()%'-]", "?", " ".join(text.split()))[:size]
 
 
 def place(url: str) -> str:
@@ -104,6 +105,19 @@ def real_path(path: str) -> str:
             break
         path = decoded
     return posixpath.normpath("/" + re.sub("/+", "/", path).strip("/"))
+
+
+def readings(path: str) -> tuple[str, ...]:
+    """Every way a server may read this path. Some drop a last dot or space, or what follows a semicolon."""
+    real = real_path(path)
+    loose = real_path(re.sub(";[^/]*", "", real.replace("\\", "/")))
+    return path, real, real_path("/".join(part.rstrip(". \t\r\n\0") for part in loose.split("/")))
+
+
+def settled(path: str) -> bool:
+    """False for a path too long, or encoded too many times over, to judge."""
+    real = real_path(path) if len(path) <= 2000 else "%25"
+    return unquote(real) == real
 
 
 def addresses(base: str, found: list[str]) -> list[str]:
@@ -160,7 +174,7 @@ LIBRARIES = {
     "moment": [((2, 18, 0), (2, 29, 4), "GHSA-wc69-rhjr-hc9g")],
 }
 LIBRARY = re.compile(r"(?:^|/)(%s)(?:\.js)?[@/-]v?(\d+(?:\.\d+){1,2})(?=[/.]|$)" % "|".join(LIBRARIES), re.I)
-PRIVATE = re.compile(r"(?:\.(?:sql|bak|old|env|log|pem|key|pfx|sqlite|dump)(?:\.(?:gz|zip))?|/\.env|/\.git/\S*)$", re.I)
+PRIVATE = re.compile(r"(?:\.(?:sql|bak|old|env|log|pem|key|pfx|sqlite|dump)(?:\.(?:gz|zip))?|/\.env)$|/\.git(?:/|$)", re.I)
 SIGN_IN = re.compile(r"sess|sid$|auth|token|jwt|login", re.I)
 VERSION = re.compile(r"/\d+\.\d+")
 

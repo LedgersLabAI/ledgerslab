@@ -6,9 +6,8 @@ import json
 from collections import Counter, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
-from ..website_check.checks import real_path
+from ..website_check.checks import readings, real_path
 
 KINDS = ("sign_in", "request", "admin_sign_in", "alive")
 SEVERITIES = ("critical", "high", "warn")
@@ -54,8 +53,7 @@ class Settings:
 
 def watched_from(faults: Iterable) -> frozenset[str]:
     """Pages the website health check found open. See ``Report.faults``."""
-    # The evidence reads "links to <address>, which opens".
-    return frozenset(real_path(urlsplit(f.evidence.split(" ")[2].rstrip(",")).path) for f in faults if f.rule == "WC-13")
+    return frozenset(f.path for f in faults if f.rule == "WC-13" and f.path)
 
 
 def read_log(lines: Iterable[str]) -> tuple[list[Event], int]:
@@ -192,7 +190,7 @@ class Watcher:
             if pages >= limits.missing_pages:
                 found += self._alert(e.at, "DF-5", "warn", e.address, "One address is searching for hidden pages.",
                                      f"it asked for {pages} pages that don't exist, in 10 minutes")
-        elif real_path(e.path.split("?")[0]).casefold() in self._watched:
+        elif self._watched & {way.casefold() for way in readings(e.path.split("?")[0])}:
             found += self._alert(e.at, "DF-7", "critical", e.path,
                                  "A file that the health check found exposed has been opened.",
                                  f"by {_show(e.address)}")

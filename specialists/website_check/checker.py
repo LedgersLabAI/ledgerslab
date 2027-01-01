@@ -94,7 +94,8 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
         # Headers only: the file itself may hold private details, so it is never downloaded.
         reply = attempt(f"File {place(url)}", lambda: gateway.read(url, only_headers=True))
         if reply and reply.status == 200:
-            faults.append(Fault("WC-13", place(linked_from), f"links to {place(url)}, which opens"))
+            faults.append(Fault("WC-13", place(linked_from), f"links to {place(url)}, which opens",
+                                checks.real_path(urlsplit(url).path)))
     if len(files) > MAX_FILES:
         missed.append(f"{len(files) - MAX_FILES} more linked files that look private")
 
@@ -119,7 +120,7 @@ def check(gateway: Gateway, host: str, records: Records | None = None, clock=tim
 def _read_pages(gateway, home, robots, attempt, missed, faults):
     """Follow the site's own links, in order, from its home page."""
     queue, known, files, read, origin = deque([home]), {home}, {}, 0, urlsplit(home).netloc
-    kept_out, full = 0, False
+    kept_out, odd, full = {False: 0, True: 0}, 0, False
     while queue and read < MAX_PAGES:
         url = queue.popleft()
         reply = attempt(f"Page {place(url)}", lambda: gateway.read(url))
@@ -148,18 +149,25 @@ def _read_pages(gateway, home, robots, attempt, missed, faults):
                 full = True
                 break
             known.add(link)
-            # Judged by what the server would open, however the address is written.
-            real = checks.real_path(parts.path)
-            if checks.PRIVATE.search(real):
+            if not checks.settled(parts.path):
+                odd += 1
+                continue
+            # Judged by every way a server may read it, however the address is written.
+            ways = checks.readings(parts.path)
+            private = any(map(checks.PRIVATE.search, ways))
+            if not (robots.allows(parts.path) and robots.allows(ways[1])):
+                kept_out[private] += 1
+            elif private:
                 files[link] = url
-            elif not (robots.allows(parts.path) and robots.allows(real)):
-                kept_out += 1
-            elif not CHANGES.search(real):
+            elif not any(map(CHANGES.search, ways)):
                 queue.append(link)
+    if odd:
+        missed.append(f"{odd} links whose address is too long or too oddly written to judge")
     if full:
         missed.append(f"Links after the first {MAX_LINKS}")
-    if kept_out:
-        missed.append(f"{kept_out} linked pages that the site's rules for robots keep out")
+    for private, what in ((False, "pages"), (True, "files that look private")):
+        if kept_out[private]:
+            missed.append(f"{kept_out[private]} linked {what} that the site's rules for robots keep out")
     if not read:
         missed.append("Pages: none could be read, so headers, cookies and libraries were not checked")
     elif queue:
