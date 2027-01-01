@@ -477,22 +477,25 @@ class PublishRefused(RuntimeError):
     """GitHub refused a record. The message is our own words and the HTTP status, never a credential."""
 
 
-def post_record(transport, repository: str, issue: int, token: str, body: str, agent: str) -> None:
-    """Post one signed record as a comment. A moved repository answers a POST with 307 and
-    its new address, which urllib doesn't follow: one step, on GitHub's own API only."""
-    url = f"https://api.github.com/repos/{repository}/issues/{issue}/comments"
+def post_record(transport, repository: str, issue: int, token: str, body: str, agent: str,
+                edit: int | None = None) -> None:
+    """Post one signed record as a comment, or rewrite comment ``edit``. A moved repository answers
+    a change with 307 and its new address, which urllib doesn't follow: one step, on GitHub's own
+    API only."""
+    method, path = ("POST", f"issues/{int(issue)}/comments") if edit is None else ("PATCH", f"issues/comments/{int(edit)}")
+    url = f"https://api.github.com/repos/{repository}/{path}"
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": agent,
                "Content-Type": "application/json"}
     data = json.dumps({"body": body}).encode()
-    status, raw = transport("POST", url, headers, data, 30.0)
+    status, raw = transport(method, url, headers, data, 30.0)
     if status in (307, 308):
         try:
             moved = str(json.loads(raw).get("url", ""))
         except (ValueError, AttributeError, TypeError):
             moved = ""
-        if re.fullmatch(rf"https://api\.github\.com/repositories/[0-9]+/issues/{int(issue)}/comments", moved):
-            status, raw = transport("POST", moved, headers, data, 30.0)
+        if re.fullmatch(rf"https://api\.github\.com/repositories/[0-9]+/{path}", moved):
+            status, raw = transport(method, moved, headers, data, 30.0)
     if status < 300:
         return
     if status in (403, 429) and b"rate limit" in (raw or b"").lower():

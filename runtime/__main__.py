@@ -1027,6 +1027,12 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
             reader.use(jarvis.missions)
     except Exception as exc:  # missions are optional; Quadrahelm still runs
         _emit({"warning": "missions unavailable", "reason": type(exc).__name__})
+    from .qa_deploy import from_env as qa_deploy_from_env
+    jarvis.qa_deploy = qa_deploy_from_env(jarvis.missions, jarvis.key, jarvis.events)
+    if jarvis.qa_deploy is not None:
+        if jarvis.missions is not None:
+            jarvis.missions.on_disabled = jarvis.qa_deploy.project_off
+        jarvis.qa_deploy.start()
     jarvis.start()
     return jarvis, Voice(urllib_transport)
 
@@ -1375,6 +1381,14 @@ def cmd_qa(args) -> int:
     return code
 
 
+def cmd_qa_deployed(args) -> int:
+    """QA on every repository it is deployed to from Quadrahelm (``qa_deploy_run``)."""
+    from .qa_deploy_run import command
+    out, code = command(args)
+    _emit(out)
+    return code
+
+
 def qa_ended_badly(why: str) -> None:
     """The reason in the run's log as well: the run summary can only be read in a browser."""
     logging.getLogger("ledgerslab").error("QA ended with an error: %s", why[:200])
@@ -1447,8 +1461,9 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
     enforced before every call against the key's weekly usage. The key's own limit
     may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
-    weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
-    private repositories have one. Neither is derived from a key, so having no key yet,
+    weekly budget minus it, minus ``missions_weekly_usd`` where builds on
+    private repositories have one, and minus ``deployments_weekly_usd`` where QA
+    deployed from Quadrahelm has one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
     neither share, and the two together never pass the weekly budget. Without a
     stated share Layer QA spends nothing. Once the agents are on the Layer too,
@@ -1490,7 +1505,10 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     missions = budget.policy.missions_weekly_usd or 0.0
     if missions:
         budget.carry(missions, "missions:layer")      # kept for private builds, whether or not they use it
-    return round(earlier + agents + missions, 4)
+    deployed = budget.policy.deployments_weekly_usd or 0.0
+    if deployed:
+        budget.carry(deployed, "qa-deployments:layer")     # the same, for QA deployed from Quadrahelm
+    return round(earlier + agents + missions + deployed, 4)
 
 
 def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
@@ -1508,7 +1526,7 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
     share, cap = budget.policy.agents_weekly_usd, budget.policy.weekly_cap
     if cap is None:
         return 0.0                         # no weekly limit to pass
-    share = cap if share is None else share + (budget.policy.missions_weekly_usd or 0.0)
+    share = cap if share is None else share + budget.policy.layer_shares
     now = _time.time() if now is None else now
     try:
         spent = qa.weekly_spent(gh, login, secret, now, route="ajllm")
@@ -2113,6 +2131,10 @@ def main(argv=None) -> int:
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
     s.set_defaults(fn=cmd_qa_reported)
+    s = sub.add_parser("qa-deployed", help="QA on the repositories it is deployed to from Quadrahelm "
+                       "(paid; its own workflow on main only)")
+    s.add_argument("--max-steps", type=int, default=40)
+    s.set_defaults(fn=cmd_qa_deployed)
     s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
     lsub = s.add_subparsers(dest="lessons_command", required=True)
     lsub.add_parser("list", help="every lesson with its reference and state")

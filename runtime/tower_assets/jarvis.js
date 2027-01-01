@@ -7,7 +7,7 @@
 (() => {
   // Half a page is worse than none: with a part missing, restart.js opens the page again instead.
   const Restart = window.QuadrahelmRestart;
-  if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QBall)) Restart.missing();
+  if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QuadrahelmQaDeploy && window.QBall)) Restart.missing();
   if (Restart && Restart.incomplete) return;
   // ------------------------------------------------------------------ helpers
   const $ = (id) => document.getElementById(id);
@@ -1077,15 +1077,16 @@
 
   // ---- Agents
   PAGES.agents = {
-    title: (r) => r.parts[1] ? "Agent" : "Agents", nav: "agents",
-    mount(root, r) { return r.parts[1] ? agentDetail(root, r.parts[1]) : agentList(root, r); },
+    title: (r) => r.parts[1] === "qa" ? "QA" : r.parts[1] ? "Agent" : "Agents", nav: "agents",
+    mount(root, r) { return r.parts[1] === "qa" ? QaDeploy.mount(root, r) : r.parts[1] ? agentDetail(root, r.parts[1]) : agentList(root, r); },
   };
+  const QaDeploy = window.QuadrahelmQaDeploy({h, api, panel, badge, link, go, plural, ago, cgBox, stateBox, refresh, qaState: () => QA_STATE, state: () => state});
   function agentList(root, r) {
     const f = r.q.get("f") || "all";
     const filters = {all: ["All", () => true], working: ["Working", (a) => a.availability === "working"], idle: ["Not working", (a) => a.availability !== "working"]};
     const head = h("div", {class: "toolbar"}), grid = h("div", {class: "agent-grid"});
     const board = h("div"), feed = h("div", {id: "agents-feed"});
-    root.append(head, grid, h("div", {class: "grid-2"},
+    root.append(panel("Agents you can deploy", {}, QaDeploy.card()), h("h2", {class: "qa-results", text: "Your builders"}), head, grid, h("div", {class: "grid-2"},
       panel("Leaderboard", {note: "all recorded work"}, board),
       panel("Live activity", {more: ["History and replay", link("replay")], cls: "live"}, feed)));
     return {
