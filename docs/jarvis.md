@@ -329,7 +329,7 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 
 | Name | Kind | Purpose |
 |---|---|---|
-| `LEDGERSLAB_TOWER_TOKEN` | secret | Fine-grained token, **read** access to Issues, Pull requests, Checks and **Actions** on the configured repositories. Without it Quadrahelm falls back to anonymous reads of public repositories, which GitHub rate-limits per IP |
+| `LEDGERSLAB_TOWER_TOKEN` | secret | Fine-grained token, **read** access to Issues, Pull requests, Checks and **Actions** on the configured repositories. Without it Quadrahelm falls back to anonymous reads of public repositories, which GitHub rate-limits per IP. A client repository (`CALIBER_REPOSITORY`) that is connected on the Projects page is read through that connection instead, with a read-only token for that one repository, so this token needn't cover it. Disconnecting it there stops those reads at once. |
 | `LEDGERSLAB_JARVIS_TOKEN` | secret | Fine-grained token, Issues **read and write** on Ledger’s Lab only. Enables task creation and labels. Falls back to `LEDGERSLAB_CONTROL_PUBLISH_TOKEN` |
 | `ELEVENLABS_API_KEY` | secret | ElevenLabs key restricted to Text to Speech and Speech to Text |
 | `JARVIS_VOICE_ID`, `JARVIS_VOICE_TTS_MODEL`, `JARVIS_VOICE_STT_MODEL`, `JARVIS_VOICE_DAILY_LIMIT` | setting | Optional; default voice is Daniel, a steady, formal British voice |

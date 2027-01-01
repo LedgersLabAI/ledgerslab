@@ -3086,6 +3086,7 @@
       else if (d.id.startsWith("agent:")) go(agentHref(peerOf(d.id)));
     } else if (d.do === "filter") { project = d.project; $("project").value = project; sessionStorage.setItem("jarvis.project", project); mount(); }
     else if (d.do === "section") go(link(SECTION_ROUTES[d.section] || d.section));
+    else if (d.do === "qa") go(link("agents/qa", {step: d.step || "", repo: d.repo}));       // one step of it, with the repository chosen
     else if (d.do === "mission") { go(link("missions")); setTimeout(() => PAGES.missions.open && PAGES.missions.open(d.installation, d.id), 300); }
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
@@ -3273,7 +3274,9 @@
   let lastSubject = null;
   // The last few turns, so "why?" and "the other one" make sense. Kept in this page only, for half an hour.
   let recent = [];
-  function remember(who, text) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at}].slice(-10); }
+  // open: an AI company may be shown it again later (jarvis_brain.may_replay). Yours are, unless you were on Private.
+  const modelsNow = () => (chosenModels() || {id: prefs.models}).id;
+  function remember(who, text, open = who === "you" && ["all", "open"].includes(modelsNow())) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at, open: open === true}].slice(-10); }
   let askTurn = 0, askedName = 0;
   // Your name and what is kept about you are answered here, from this device: no model is asked.
   async function aboutYou(p, said, opts) {
@@ -3342,19 +3345,19 @@
     try {
       const file = attached; attached = null; renderAttachment();
       const context = {selected, last_subject: lastSubject, project, view: map ? map.view : "execution",
-        recent: recent.map(({who, text}) => ({who, text})), spoken: opts.voice ? "yes" : undefined, called: myName() || undefined, look: lookNow()};
+        recent: recent.map(({who, text, open}) => ({who, text, open})), spoken: opts.voice ? "yes" : undefined, called: myName() || undefined, look: lookNow()};
       remember("you", text);
       if (previous && previous.filter === project && Date.now() - previous.at < 120000) {
         context.activity_window = previous.window;
         context.activity_project = previous.project;
       }
-      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: (chosenModels() || {id: prefs.models}).id, company: prefs.company || undefined});
+      const res = await api("/api/jarvis/command", {text, attachment: file || undefined, context, models: modelsNow(), company: prefs.company || undefined});
       // You asked something else before this answer came: show it, but don't say it, act on it or let a
       // later "yes" confirm what it proposed.
       if (turn !== askTurn) { Object.assign(busy, {busy: false, text: res.reply + (res.proposal ? " (Not proposed: you moved on. Ask again if you want it.)" : ""), at: Date.now()}); renderConvo(); return; }
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
-      remember("it", res.reply);
+      remember("it", res.reply, res.open);
       const spoken = reply(res, busy);
       // Two-way conversation: once the answer has been spoken, listen again.
       if (opts.voice && conversation) { const done = await spoken; if (conversation && !pending && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350); }
