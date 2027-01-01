@@ -449,3 +449,127 @@ def test_the_command_does_nothing_while_switched_off(monkeypatch, capsys, pem):
         monkeypatch.setenv(k, v)
     assert main(["--state", ":memory:", "qa-deployed"]) == 0
     assert json.loads(capsys.readouterr().out) == {"stopped": "switched off"}
+
+
+def test_when_the_layer_has_no_room_left_this_week_every_repository_says_so(world, monkeypatch):
+    """The Layer's own limit isn't the operator's limit here: it gets its own words, and nobody else is tried."""
+    said, asked = [], []
+    monkeypatch.setattr(run.qa_progress, "update", lambda stage, why="", **_: said.append((stage, why)))
+    records = {r: {**world.item(), "repository": r, "state": "on", "issued_at": world.at} for r in ("acme/app", "acme/b")}
+    monkeypatch.setattr(run, "spent_this_week", lambda *a: ({r: 0.0 for r in records}, {r: (7, world.gh_client) for r in records}))
+    monkeypatch.setattr(run, "context", lambda *a, **k: None)
+    world.gh_client = type("C", (), {"secret_values": lambda self: []})()
+
+    def one(ctx, **kw):
+        asked.append(1)
+        return [{"pr": 3, "status": f"deferred: {run.qa.LAYER_WEEK}"}]
+    out = run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, type("O", (), {"now": lambda self: records})(), world.app,
+                      policy=BudgetPolicy(weekly_usd=100.0), secret=SECRET, state=str(world.tmp / "w.db"),
+                      halted=lambda: False, qa_run=one)
+    assert len(asked) == 1 and set(out) == set(records)
+    assert sorted(w for s, w in said if s == run.CANT) == [f"{r}: {run.LAYER_FULL}" for r in sorted(records)]
+
+
+def test_the_shares_of_the_agents_and_missions_are_never_spent_by_deployments():
+    assert run.week_share(BudgetPolicy(weekly_usd=100.0)) == 100.0
+    assert run.week_share(BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=30.0)) == 10.0
+
+
+@pytest.fixture
+def site(world, tmp_path):
+    """The real host's routes, in front of the same pretend GitHub."""
+    import hashlib
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from runtime.control import LocalControlStore
+    from runtime.control_centre import AdminAuth, ControlCentre
+    from runtime.hosting import SessionAuth
+    from runtime.jarvis_voice import Voice
+    from runtime.store import Store
+    from runtime.tower import make_handler
+    from tests.test_jarvis import HOST, PASSWORD, Writer, make_jarvis
+    ledger = str(tmp_path / "ledger.db")
+    Store(ledger).db.close()
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), ledger,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    session = SessionAuth()
+    j, _ = make_jarvis(tmp_path, writer=Writer(), centre=centre)
+    j.missions, j.qa_deploy = world.missions, world.host
+    hosting = {"session": session, "auth": centre.auth, "secure": False, "importer": None, "ingest_secret": b""}
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(j.tower, {"127.0.0.1", HOST}, centre, hosting, j,
+                                                                Voice(lambda *a: (500, b""), env={})))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+    def ask(path, body=None, signed=True):
+        import urllib.error
+        import urllib.request
+        headers = {"Content-Type": "application/json", "Origin": base, "X-Requested-With": "ledgerslab-admin",
+                   **({"Cookie": "ll_session=" + session.issue()} if signed else {})}
+        req = urllib.request.Request(base + path, None if body is None else json.dumps(body).encode(), headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read() or b"{}")
+    yield ask
+    httpd.shutdown()
+    httpd.server_close()
+
+
+API = "/api/jarvis/qa/deployments"
+
+
+def test_the_routes_are_the_operators_alone(site, world):
+    for path, body in ((API, None), (API + "/results", None), (API + "/repository?installation=7&repository=" + REPO, None),
+                       ("/api/jarvis/qa/deploy", {"repositories": [world.item()], "confirm_weekly_usd": 20}),
+                       ("/api/jarvis/qa/deployment", {"repository": REPO, "state": "paused"}), ("/api/jarvis/qa/run-now", {})):
+        assert site(path, body, signed=False)[0] in (401, 403), path
+    assert world.gh.orders == []
+
+
+def test_the_screens_way_through_the_routes(site, world):
+    assert site(API)[1]["deployments"] == []
+    code, about = site(API + "/repository?installation=7&repository=" + REPO)
+    assert code == 200 and about["checks"][0]["name"] == "tests"
+    deploy = "/api/jarvis/qa/deploy"
+    assert site(deploy, {"repositories": [world.item()], "confirm_weekly_usd": 5})[0] >= 400      # not the total that was shown
+    assert world.gh.orders == []
+    code, out = site(deploy, {"repositories": [world.item()], "confirm_weekly_usd": 20})
+    assert code == 200 and out["sent"] == [REPO], out
+    assert [d["state"] for d in site(API)[1]["deployments"]] == ["on"]
+    assert site("/api/jarvis/qa/deployment", {"repository": REPO, "state": "paused"})[1]["sent"] == [REPO]
+    assert [d["state"] for d in site(API)[1]["deployments"]] == ["paused"]
+    assert site("/api/jarvis/qa/deployment", {"state": "paused"})[0] == 400
+    assert site("/api/jarvis/qa/deployment", {"repository": REPO, "state": "removed"})[0] == 200
+    assert site(API)[1]["deployments"] == []
+
+
+def test_the_screens_files_are_served_and_loaded_first():
+    from pathlib import Path
+    assets = Path(run.__file__).parent / "tower_assets"
+    page = (assets / "jarvis.html").read_text()
+    assert page.index("/qa-deploy.js") < page.index("/jarvis.js") and "/qa-deploy.css" in page
+    js = (assets / "qa-deploy.js").read_text()
+    assert run.CANT in js                                  # the page looks for the words the run says
+    assert "innerHTML" not in js and "style=" not in js
+
+
+def test_fixing_gets_the_operators_commands_and_reviewing_gets_no_way_to_push(world, monkeypatch):
+    made = []
+    monkeypatch.setattr(run.qa_repos, "fix_tools", lambda app, inst, repo, fix, image, **kw: made.append((repo, fix, kw["base"])) or {})
+    gh = type("G", (), {"base": "/repos/" + REPO, "get": lambda self, path: {"default_branch": "main"}})()
+    monkeypatch.setattr(run, "trusted_authors", lambda *a: None)
+
+    def build(**kw):
+        rec = {**world.item(**kw), "check_app": "github-actions", "state": "on", "issued_at": world.at}
+        budget = type("B", (), {"control": None})()
+        monkeypatch.setattr(run.qa_repos, "layer_providers", lambda *a: {})
+        return run.context({}, rec, None, {}, gh, "quadrahelm[bot]", SECRET, budget, halted=lambda: False, orders=None,
+                           redact=None, transport=None, max_steps=5, ends=None)
+    ctx = build()
+    assert made == [] and ctx.fix_fallbacks == 0
+    build(mode="fix", test_command="pytest -q", setup_command="pip install -r requirements.txt")
+    [(repo, fix, base)] = made
+    assert (repo, base) == (REPO, "main") and "pytest -q" in str(fix) and run.PYTHON_IMAGE in str(fix)

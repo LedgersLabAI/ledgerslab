@@ -34,6 +34,7 @@ TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 STOP_TTL, STOP_MAX_AGE = 20.0, 120.0
 PASS_USD = 6.0
 CANT = "Can’t start"
+LAYER_FULL = "the AJ LLM Layer’s own limit for this week is used up"
 
 
 def verify_context(env) -> None:
@@ -141,12 +142,15 @@ def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halt
         return {r["repository"]: refuse(r["repository"], "the AJ LLM Layer isn’t set up for deployed QA") for r in on}
     login = app.app()["slug"] + "[bot]"
     spent, clients = spent_this_week(app, records, login, secret, now)
-    out = {}
+    out, full = {}, False                                # full: the Layer itself has no room left this week
     for i, rec in enumerate(on):
         repo = rec["repository"]
         if halted():
             out[repo] = [{"status": "stopped"}]
             break
+        if full:
+            out[repo] = refuse(repo, LAYER_FULL)
+            continue
         if repo in elsewhere or repo in qa_repos.LEDGERSLAB_REPOS:
             out[repo] = refuse(repo, "QA already reviews it from GitHub’s settings")
             continue
@@ -170,6 +174,9 @@ def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halt
                         redact=redact, transport=transport, max_steps=max_steps, ends=ends), only=rec["only"],
                 base=rec["base"])
             spent[repo] = max(spent[repo], budget.spent())
+            if any(r.get("status") == f"deferred: {qa.LAYER_WEEK}" for r in out[repo]):
+                full = True
+                refuse(repo, LAYER_FULL)                 # the results already there are kept
         except Exception as exc:  # noqa: BLE001
             logging.getLogger("ledgerslab").warning("a deployed repository's pass failed: %s", type(exc).__name__)
             spent[repo] = rec["weekly_usd"]              # what it spent isn't known: no room is made from it

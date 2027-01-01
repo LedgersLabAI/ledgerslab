@@ -4,6 +4,7 @@
 .qd-stack { display: grid; gap: 14px; align-content: start; }
 .qd-cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .qd .btn, .qd-card .btn { min-height: 40px; border-radius: 99px; padding: 0 18px; justify-content: center; }
+#view .qd .btn.primary, #view .qd-card .btn.primary { background: var(--grad); border-color: transparent; color: #fff; }
 .qd .btn:disabled { opacity: .5; cursor: default; }
 .qd a:not(.btn):not(.qd-result) { color: var(--indigo); font-weight: 600; }
 .qd .panel p { margin: 0 0 10px; }

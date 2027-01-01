@@ -212,8 +212,8 @@
       const runsOf = (d) => (((state() || {}).qa_progress || {}).runs || []).filter((r) => /-qa-deployed$/.test(r.run_id) && r.received > d.issued_at).sort((a, b) => b.started - a.started);
       function refusal(d) {
         const last = runsOf(d)[0], start = key(d.repository) + ": ";
-        const e = last && (((state() || {}).qa_events || {}).steps || []).find((x) => x.run_id === last.run_id && x.stage === "Can’t start" && key(x.reason || "").startsWith(start));
-        return e ? e.reason.slice(start.length) : null;
+        const e = last && (((state() || {}).qa_events || {}).steps || []).find((x) => x.run_id === last.run_id && x.stage === "Can’t start" && x.reason && (key(x.reason).startsWith(start) || !/^[\w.-]+\/[\w.-]+: /.test(x.reason)));
+        return e ? (key(e.reason).startsWith(start) ? e.reason.slice(start.length) : e.reason) : null;
       }
       const heard = (d) => { const p = (state() || {}).qa_progress || {}; return p.status !== "ok" || !p.receiving || runsOf(d).length > 0; };
       const pullsOf = (d) => { const v = board && board.projects.find((x) => x.project === key(d.repository)); return v && v.status === "connected" ? v.pulls.filter((p) => !d.only || p.number === d.only) : null; };
@@ -243,7 +243,7 @@
       }
       function again(text) { const b = button(text, () => act(b, {}, "/api/jarvis/qa/run-now"), "btn primary"); return b; }
       function draw() {
-        if (lanes().length) note = "";
+        if (lanes().length || s.deployments.some((d) => d.state === "on" && refusal(d))) note = "";
         const working = lanes(), rows = s.deployments.flatMap((d) => (pullsOf(d) || []).map((p) => ({...p, repo: d.repository}))), need = s.deployments.filter((d) => d.state === "on" && (d.problem || refusal(d))).length;
         const yours = rows.filter((p) => YOURS.includes(p.state)).length, known = s.deployments.every(pullsOf);
         lead.replaceChildren(badge(on.length ? "Deployed" : "Paused", on.length ? "good" : "warn"), h("span", {text: note || (on.length ? `QA is watching ${plural(on.length, "repository", "repositories")}. ` + (need ? `${plural(need, "repository needs", "repositories need")} you.` : "") : "QA is paused everywhere.")}));
