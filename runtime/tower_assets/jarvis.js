@@ -626,7 +626,7 @@
   const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");
   const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
-    const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
+    const all = tasks(), att = all.filter(needsYou), yours = pullsForYou(), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
     const pulls = prs().filter((p) => p.state === "open"), totals = pullTotals(), merged = totals ? totals.merged.map(isoTs).filter((t) => t >= nowS() - 7 * 86400) : [];
     const row = (t) => ({text: `${t.number} ${t.title}`}), team = agents(), on = team.filter((a) => a.availability === "working");
     const reads = qaBoard ? qaBoard.projects.filter((v) => v.status === "connected" && !v.waiting) : [], checks = reads.flatMap((v) => v.pulls), person = checks.filter((p) => p.state === "person" || p.state === "unfinished"), now = checks.filter((p) => p.state === "reviewing"), fix = checks.filter((p) => p.state === "changes");
@@ -636,7 +636,7 @@
     const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised"), dark = unreadProjects();
     const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
-      {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
+      {page: "needs-you", name: "Needs you", big: count(att.length + yours.length), small: about(att.length + yours.length ? "waiting for your answer" : qaBoard ? "nothing waiting" : "no task waiting"), rows: [...att, ...yours].slice(0, 3).map(row), loud: att.length + yours.length ? 2 : 1},
       {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
       {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
@@ -653,7 +653,7 @@
   }
   function renderHome() {
     if (!state) { Home.health(stateError ? "bad" : "", stateError ? "Can’t reach Quadrahelm" : "Connecting…"); return; }
-    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
+    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length + pullsForYou().length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
     if (!stateError && nothingRead()) Home.health("bad", ((state.sources || {}).why || {}).github || "GitHub can’t be read");
@@ -716,6 +716,9 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
+  // The ones no task card on "Needs you" already speaks for.
+  const pullsForYou = () => { const said = new Set(tasks().filter(needsYou).flatMap((t) => t.prs.map((p) => t.project + "#" + p.number)));
+    return awaiting(qaBoard).filter((p) => (!project || p.project === project) && !said.has(p.project + "#" + p.number)); };
   PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
@@ -997,15 +1000,16 @@
       const tab = r.q.get("tab") || "decisions";
       const head = h("div", {class: "toolbar"}), body = h("div", {class: "stack"});
       root.append(head, body);
+      if (!qaBoard) readHome();      // the pull requests come from QA's results
       return {
         update() {
           if (!needState(body)) return;
           const ts = tasks();
-          const decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
+          const pulls = pullsForYou(), decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
           const signals = (state.signals || []).filter((x) => !project || !x.project || x.project === project);
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
-          const tabs = {decisions: ["Decisions", decisions.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
+          const tabs = {decisions: ["Decisions", decisions.length + pulls.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
           head.replaceChildren(h("div", {class: "chips"}, Object.entries(tabs).map(([k, [label, n]]) =>
             h("a", {class: "chip" + (k === tab ? " on" : ""), href: link("needs-you", {tab: k})}, label, h("em", {text: n})))));
           body.replaceChildren();
@@ -1023,9 +1027,11 @@
             body.append(signals.length ? h("ul", {class: "items"}, signals.map(signalItem)) : stateBox("No stalls, failed runs, bottlenecks or repeated rejections noticed."));
             return;
           }
+          if (tab === "decisions" && pulls.length) body.append(panel("Pull requests for you", {more: ["Open", link("merge")]}, h("div", {class: "drows"}, pulls.map((p) =>
+            drillRow(recordHref("qa", p.project + "#" + p.number), p.title, `Pull request ${p.number} · ${p.project}`, badge(p.state === "passed" ? "passed QA" : "you decide", p.state === "passed" ? "good" : "warn"))))));
           const list = tab === "decisions" ? decisions : tab === "warnings" ? warnings : security;
           if (tab === "security") body.append(h("p", {class: "muted", text: "Items whose reason or reviewer findings mention security, secrets, credentials, permissions or vulnerabilities. Quadrahelm matches the text; it does not run its own security scan."}));
-          if (!list.length) { body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
+          if (!list.length) { if (tab !== "decisions" || !pulls.length) body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
           for (const t of list) body.append(decisionCard(t));
         },
       };
@@ -1122,7 +1128,7 @@
     const stat = (k, val) => h("div", {class: "stat-box"}, h("span", {text: k}), h("b", {class: "mono", text: val}));
     const card = h("article", {class: "glass agent-card " + a.availability},
       h("header", {}, v ? vav(v, 48) : null,
-        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: v ? vendorName(v) : a.label})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
+        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: (v ? vendorName(v) : a.label) + (a.peer.startsWith("unidentified-") ? ", unidentified" : "")})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
         badge(a.availability === "working" ? (FN[(a.current || {}).function] || "Working") : "Ready", a.availability === "working" ? "live" : "")),
       ((cur, ct) => cur && ct ? h("a", {class: "doing", href: taskHref(ct), title: "See what it is doing"}, `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title} →`)
         : h("p", {class: "doing", text: cur ? `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title}` : `Free to deploy · last active ${ago(a.last_active)}`}))(a.current, a.current && state.tasks.find((x) => x.id === a.current.task)),
@@ -1708,6 +1714,9 @@
           fill.style.width = Math.max(1, Math.min(100, Math.round(100 * (p.committed_usd || 0) / maxP))) + "%";
           return h("a", {class: "sp-row", href: link("calls", {project: p.project})}, h("b", {text: p.project}), h("span", {class: "sp-bar"}, fill), h("span", {class: "mono muted", text: `${usd(p.committed_usd)}${b ? " / " + usd(b.limit_usd) : ""} · ${p.calls} calls`})); })
           : [h("p", {class: "muted", text: "No project spend this week."})];
+        // Calls no project can be charged for, such as the assistant's own answers.
+        const loose = led.windows.week.calls - led.projects.reduce((n, p) => n + p.calls, 0);
+        if (loose > 0) byProject.push(h("div", {class: "sp-row"}, h("b", {text: "no project"}), h("span", {class: "sp-bar"}), h("span", {class: "mono muted", text: `${usd(Math.max(0, led.windows.week.committed_usd - led.projects.reduce((n, p) => n + (p.committed_usd || 0), 0)))} · ${plural(loose, "call")}`})));
         const byModel = led.models.length ? h("div", {class: "table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Model", "Spend", "Calls", "Error rate", "p50"].map((x) => h("th", {text: x})))),
             h("tbody", {}, led.models.map((m) => { const v = vendorOf({vendor: String(m.model).split("/")[0]});
               return h("tr", {}, h("td", {}, h("span", {class: "who-link"}, v ? vav(v, 24) : null, h("a", {class: "rec mono", href: link("calls", {model: m.model}), text: m.model}))), h("td", {"data-label": "Spend", class: "mono", text: usd(m.committed_usd)}), h("td", {"data-label": "Calls", text: m.calls}),
@@ -2108,7 +2117,7 @@
         }));
         const rest = ps.length - on.length;
         others.replaceChildren(...(!on.length ? ["Nothing connected. Connect GitHub to pick repositories."] : []),
-          ...(rest ? [`${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
+          ...(rest ? [`${on.length ? "" : " "}${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
         others.hidden = !rest && !!on.length;
       }
       function drawDetail() {
