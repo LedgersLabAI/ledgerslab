@@ -125,6 +125,41 @@ def test_disconnecting_while_a_read_waits_or_gets_its_token_stops_it(tmp_path, w
         assert r.get("/repos/acme/app/issues") == "host" and not seen
 
 
+@pytest.mark.parametrize("cached", [True, False])
+def test_an_answer_that_arrives_after_disconnecting_is_dropped(tmp_path, cached):
+    r, m, _, _, _, _, _ = setup(tmp_path)
+    off = []
+
+    def opener(url, headers):
+        if off:
+            m.set_project(7, CLIENT, {"enabled": False}, "op")
+        return (304, {}, b"") if headers.get("If-None-Match") else (200, {"ETag": "v1"}, b'"client"')
+    r._connections[CLIENT]._opener = opener
+    if cached:
+        assert r.get("/repos/acme/app/issues") == "client"
+    off.append(1)
+    assert r.get("/repos/acme/app/issues") == "host"
+
+
+def test_another_installation_never_reuses_the_old_ones_answers(tmp_path, monkeypatch):
+    """Also after a 401, which drops the old token first."""
+    r, _, _, _, _, _, _ = setup(tmp_path)
+    connection, sent, status = r._connections[CLIENT], [], [200]
+
+    def opener(url, headers):
+        sent.append(headers.get("If-None-Match"))
+        return status[0], {"ETag": "v1"}, b'"client"'
+    connection._opener = opener
+    r.get("/repos/acme/app/issues")
+    status[0] = 401
+    with pytest.raises(LookupError):
+        r.get("/repos/acme/app/issues")
+    status[0] = 200
+    monkeypatch.setattr(connection, "where", lambda: (8, CLIENT))
+    monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client("other"))
+    assert r.get("/repos/acme/app/issues") == "client" and sent == [None, "v1", None]
+
+
 def test_without_a_connection_or_the_app_the_hosts_token_is_used(tmp_path):
     r, m, app, _, seen, _, _ = setup(tmp_path, connect=False)
     assert r.get("/repos/acme/app/issues") == "host"

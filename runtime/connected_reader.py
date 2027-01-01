@@ -29,6 +29,7 @@ class _Connection(PublicReader):
         self._missions, self.repository = missions, repository.lower()
         self._minted = None            # (installation, name, token, when)
         self._refused = None           # (installation, name, when)
+        self._cached_for = None        # (installation, name) the kept answers came through
         self._minting = threading.Lock()
 
     def __repr__(self):
@@ -63,22 +64,26 @@ class _Connection(PublicReader):
                     self._refused = (iid, name, now)
                     raise
                 with self._lock:
-                    if held and held[:2] != (iid, name):
+                    if self._cached_for != (iid, name):     # outlives the token, which a 401 drops
                         self._cache.clear()
                         self._moved.clear()
+                        self._cached_for = (iid, name)
                     held = self._minted = (iid, name, client._token, now)
                     self._refused = None
                 if self.where() != (iid, name):     # asking GitHub for a token can take a while
                     raise LookupError("the connection changed during this read")
         try:
-            return super().get(f"/repos/{name}" + path[len("/repos/" + self.repository):],
-                               {"Authorization": f"token {held[2]}"})
+            found = super().get(f"/repos/{name}" + path[len("/repos/" + self.repository):],
+                                {"Authorization": f"token {held[2]}"})
         except LookupError as exc:
             if "HTTP 401" in str(exc):     # GitHub ended the token early: the next read asks for another
                 with self._minting:
                     if self._minted is held:
                         self._minted = None
             raise
+        if self.where() != (iid, name):        # GitHub can take a while to answer, too
+            raise LookupError("the connection changed during this read")
+        return found
 
 
 class ConnectedReader:
