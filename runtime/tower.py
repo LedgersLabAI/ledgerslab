@@ -535,6 +535,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/tower": ("text/html; charset=utf-8", "index.html"),
         "/jarvis.css": ("text/css; charset=utf-8", "jarvis.css"),
         "/jarvis.js": ("text/javascript; charset=utf-8", "jarvis.js"),
+        "/restart.js": ("text/javascript; charset=utf-8", "restart.js"),
         "/bugs.js": ("text/javascript; charset=utf-8", "bugs.js"),
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),

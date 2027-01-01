@@ -368,6 +368,49 @@ def test_the_typing_box_never_covers_a_panel(page, width, height):
     assert covered == []
 
 
+@pytest.mark.parametrize("width,height", [(1440, 900), (952, 719), (800, 600)])
+def test_a_long_answer_stays_above_the_typing_box_beside_an_open_screen(page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    said = "what is blocked, and who does each of those tasks need to hear from today"
+    answers(page, {said: {"reply": "Four tasks are blocked. " + "This one waits for a person to answer a question. " * 12,
+                          "proposal": proposal("P1")}})
+    page.evaluate("() => { location.hash = '#/agents'; }")
+    page.wait_for_function("() => document.getElementById('space').classList.contains('open')")
+    if page.locator("#ask").is_hidden():
+        page.click("#kbd")
+    type_in(page, said)
+    page.wait_for_selector("#acts button")
+    page.wait_for_timeout(500)
+    words, foot, shown, line = page.evaluate("""() => { const box = (id) => document.getElementById(id).getBoundingClientRect(), it = document.getElementById('it');
+      const last = Math.max(...[...document.querySelectorAll('#talkbox > *')].map((e) => e.getBoundingClientRect().bottom));
+      return [last, box('foot').top, it.clientHeight, parseFloat(getComputedStyle(it).lineHeight)]; }""")
+    assert words <= foot
+    assert shown >= 2 * line - 1        # still readable, and it scrolls to the rest
+
+
+@pytest.mark.parametrize("width", [1440, 1206, 952, 800, 390])
+def test_long_names_in_settings_stay_inside_their_card(page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+
+    def state(route):
+        answer = route.fetch()
+        body = answer.json()
+        body["sources"].update(controls="saved here, not yet published", why={"controls": "Set LEDGERSLAB_CONTROL_PUBLISH_TOKEN_FOR_THIS_HOST to publish."})
+        route.fulfill(response=answer, body=json.dumps(body))
+    page.route("**/api/jarvis/state*", state)
+    page.goto(page.base + "/#/settings")
+    page.reload()
+    page.wait_for_function("() => (document.querySelector('.src-list') || {}).textContent?.includes('PUBLISH_TOKEN')")
+    page.wait_for_timeout(700)
+    out, column = page.evaluate("""() => { const list = document.querySelector('.src-list'), card = list.closest('.panel').getBoundingClientRect(), out = [];
+      const walk = document.createTreeWalker(list, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) { const r = document.createRange(); r.selectNodeContents(walk.currentNode);
+        for (const b of r.getClientRects()) if (b.right > card.right - 8 || b.left < card.left + 8) out.push(walk.currentNode.data.slice(0, 40)); }
+      return [out, Math.min(...[...list.querySelectorAll('li > div')].map((d) => d.getBoundingClientRect().width))]; }""")
+    assert out == []
+    assert column >= 130                # the words keep a readable width beside the status
+
+
 @pytest.mark.parametrize("width", [320, 390])
 def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
     page.context.clear_cookies()
@@ -379,3 +422,113 @@ def test_the_sign_in_card_and_its_form_fit_a_phone(page, width):
     assert card[0] >= 14 and card[1] <= width - 14
     for inside in (button, field):
         assert inside[0] >= card[0] + 14 and inside[1] <= card[1] - 14
+
+
+@pytest.mark.parametrize("width,height,screen", [(320, 568, ""), (360, 640, ""), (390, 844, ""), (800, 600, "spend"), (1440, 900, "spend")])
+def test_the_hint_in_the_typing_box_is_never_cut(page, width, height, screen):
+    page.set_viewport_size({"width": width, "height": height})
+    if screen:
+        page.evaluate("(s) => { location.hash = '#' + s; }", screen)
+        page.wait_for_selector("#space.open")
+    if not page.locator("#ask-text").is_visible():
+        page.click("#kbd")
+    page.wait_for_timeout(700)
+    hint, needs, room = page.evaluate("""() => { const t = document.getElementById('ask-text'), s = getComputedStyle(t), c = document.createElement('canvas').getContext('2d');
+      c.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+      return [t.placeholder, c.measureText(t.placeholder).width, t.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)]; }""")
+    assert hint and needs <= room, (hint, needs, room)
+    if width in (390, 1440):
+        assert hint == "Type to Quadrahelm"
+
+
+@pytest.mark.parametrize("aloud", [True, False])
+def test_closing_the_open_screen_needs_no_model(page, aloud):
+    """Said over an open task while the model gives nothing usable: the screen closes and the model isn't asked."""
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "My language model did not answer.", "ui": []}))
+    page.route("**/api/jarvis/voice/transcribe", lambda r: r.fulfill(json={"text": "Okay, close the screen."}))
+    page.evaluate("() => { location.hash = document.querySelector('a[href^=\"#/tasks/\"]')?.getAttribute('href') || '#tasks'; }")
+    page.wait_for_selector("#space.open")
+    if aloud:                                       # you speak once: heard after half a second, finished a second later
+        page.evaluate("""() => { let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+          if (n === 10) { this.speech = true; return 'start'; } if (n === 30) { this.speech = false; return 'end'; } return ''; }; }""")
+        page.click("#mic")
+    else:
+        type_in(page, "Okay, close the screen")
+    page.wait_for_function("() => !document.getElementById('space').classList.contains('open')", timeout=15000)
+    assert page.evaluate("() => document.getElementById('win').hidden || !!document.getElementById('win').getAnimations().length")
+    assert page.evaluate("() => document.getElementById('it').textContent") == "Here's everything."
+    assert asked == []
+
+
+def says(page, words, aloud):
+    if not aloud:
+        return type_in(page, words)
+    page.unroute("**/api/jarvis/voice/**")
+    page.route("**/api/jarvis/voice/**", lambda r: r.fulfill(json={"text": words}) if "transcribe" in r.request.url else r.fulfill(status=503, json={"error": "no voice here"}))
+    page.evaluate("""() => { let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+      if (n === 10) { this.speech = true; return 'start'; } if (n === 30) { this.speech = false; return 'end'; } return ''; }; }""")
+    page.click("#mic")
+
+
+@pytest.mark.parametrize("aloud", [True, False])
+def test_asking_to_sign_out_signs_you_out_without_the_model(page, aloud):
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "There's no sign-out control on my side.", "ui": []}))
+    says(page, "Can you sign out for me?", aloud)
+    page.wait_for_url("**/login", timeout=15000)
+    assert not [c for c in page.context.cookies() if c["name"] == "ll_session" and c["value"]]
+    assert asked == []
+
+
+def test_a_sign_out_that_failed_says_you_are_still_signed_in(page):
+    page.route("**/logout", lambda r: r.fulfill(status=503, body="<html>restarting</html>"))
+    type_in(page, "sign out")
+    page.wait_for_function("() => document.getElementById('it').textContent.includes('still signed in')")
+    assert "/login" not in page.url
+
+
+def test_something_else_said_before_it_signs_out_keeps_you_signed_in(page):
+    out = []
+    page.route("**/logout", lambda r: out.append(1) or r.fulfill(json={"ok": True}))
+    page.evaluate("() => { type = (t) => { document.getElementById('ask-text').value = t; document.getElementById('ask').requestSubmit(); }; type('sign out'); type('open settings'); }")
+    page.wait_for_function("() => location.hash.includes('settings')")
+    page.wait_for_timeout(500)
+    assert out == [] and "/login" not in page.url
+
+
+def test_signing_out_while_a_question_waits_for_a_yes_drops_the_question(page):
+    answers(page, {"pause #12": {"reply": "Shall I pause 12?", "proposal": proposal("P1")}})
+    type_in(page, "pause #12")
+    page.wait_for_timeout(300)
+    type_in(page, "sign me out")
+    page.wait_for_url("**/login", timeout=15000)
+    assert page.confirmed == []
+
+
+def test_each_settings_button_can_be_asked_for(page):
+    asked = []
+    page.route("**/api/jarvis/command", lambda r: asked.append(r.request.post_data_json["text"]) or r.fulfill(json={"reply": "No.", "ui": []}))
+    page.evaluate("() => { localStorage.setItem('jarvis.used', '[1]'); window.confirm = () => true; window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { window.hearing = true; } stop() { window.hearing = false; } }; location.hash = '#settings'; }")
+    page.wait_for_selector("text=Wake word")
+    prefs = "() => JSON.parse(localStorage.getItem('jarvis.prefs'))"
+    for words, key, value in [("turn on the daily briefing", "dailyBrief", True), ("read every reply aloud", "speakAll", True), ("stop reading every reply aloud", "speakAll", False),
+                              ("match my system", "theme", "system"), ("turn on the intro", "intro", True), ("turn off the intro", "intro", False), ("no intro music", "introMusic", False)]:
+        type_in(page, words)
+        page.wait_for_timeout(150)
+        assert page.evaluate(prefs)[key] == value, words
+    assert page.evaluate("() => localStorage.getItem('jarvis.used')") is None        # as its switch promises
+    wake = page.locator("label.pref", has_text="Wake word").locator("input")
+    for words, on in (("turn on the wake word", True), ("turn off the wake word", False)):
+        type_in(page, words)
+        page.wait_for_timeout(150)
+        assert page.evaluate("() => window.hearing") is on and wake.is_checked() is on
+    type_in(page, "play the intro")
+    page.wait_for_selector(".stage")
+    page.goto(page.base + "/#dashboard")
+    page.reload()
+    page.wait_for_selector("#ask-text", state="attached")
+    page.wait_for_timeout(800)
+    type_in(page, "open the control centre")
+    page.wait_for_url("**/admin", timeout=15000)
+    assert asked == []

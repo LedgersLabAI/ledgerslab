@@ -16,6 +16,7 @@ see [Autonomous execution](autonomous.md) and [Quadrahelm](jarvis.md).
 | `depends on #N` | The task waits until #N is closed as completed. |
 | `Budget: $N` | A line on its own sets the task budget in dollars (capped at $1000). |
 | label `size:small`, `size:medium` or `size:large` | Sets the budget ($5, $15 or $40) when there is no `Budget:` line. |
+| label `tests:failing` | Says the project's tests fail today and this task is to repair them. Without it, such a task pauses before a builder is paid. |
 | label `agent:<vendor>` | A preference for who builds first. |
 | label `reviewer:<vendor>` | A preference for who reviews. |
 

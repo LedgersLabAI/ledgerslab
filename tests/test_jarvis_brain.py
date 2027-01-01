@@ -189,12 +189,12 @@ def test_a_failed_file_read_says_so_and_is_flagged(tmp_path):
 def test_an_empty_answer_is_a_failure_not_an_answer(tmp_path):
     """Codex review of b1d3f39, 5: HTTP 200 with no text read as a successful answer."""
     for empty in ("", "   ", {"answer": ""}, {"answer": None}):
-        j, model, _ = brainy(tmp_path, empty, {"answer": "should not be used"})
+        j, model, _ = brainy(tmp_path, empty, empty, {"answer": "should not be used"})
         r = respond(j, "what needs me?")
         assert r["assistant_failed"] is True and not r.get("assistant"), empty
-        assert "it answered with nothing I could use" in r["reply"] and len(model.prompts) == 1
-        # Counted once as an answer with no cost reported, not again as a failed call.
-        assert j.assistant.usage()["calls"] == 1 and j.assistant.usage()["failed"] == 0
+        assert "it answered with nothing I could use" in r["reply"] and len(model.prompts) == 2
+        # Each counted once as an answer with no cost reported, not again as a failed call.
+        assert j.assistant.usage()["calls"] == 2 and j.assistant.usage()["failed"] == 0
     j, model, _ = brainy(tmp_path, "  ", "unused")
     r = respond(j, "", attachment={"name": "a.txt", "text": "x"})
     assert r["assistant_failed"] is True and not r.get("assistant") and len(model.prompts) == 1
@@ -211,15 +211,15 @@ def test_an_empty_answer_is_a_failure_not_an_answer(tmp_path):
     for wrapped in ('```json\n{"answer": ""}\n```', '```JSON\n{"answer":""}\n```', '```Json\n{"answer": null}\n```',
                     '```\n{"answer":""}\n```', '~~~JSON\n{"answer":""}\n~~~', '`{"answer":""}`',
                     'JSON\n{"answer":""}', '  ```jsonc\n{"answer": "  "}\n```  '):
-        j, model, _ = brainy(tmp_path, wrapped, {"answer": "should not be used"})
+        j, model, _ = brainy(tmp_path, wrapped, wrapped, {"answer": "should not be used"})
         r = respond(j, "hello there")
         assert r["assistant_failed"] is True and not r.get("assistant"), wrapped
-        assert "```" not in r["reply"] and len(model.prompts) == 1, wrapped
+        assert "```" not in r["reply"] and len(model.prompts) == 2, wrapped
     # Fence markers around nothing are nothing, with or without the envelope.
     for nothing in ("```\n```", "```JSON\n```", "~~~\n~~~", "``", {"answer": "```\n```"}):
-        j, model, _ = brainy(tmp_path, nothing, {"answer": "should not be used"})
+        j, model, _ = brainy(tmp_path, nothing, nothing, {"answer": "should not be used"})
         r = respond(j, "hello there")
-        assert r["assistant_failed"] is True and len(model.prompts) == 1, nothing
+        assert r["assistant_failed"] is True and len(model.prompts) == 2, nothing
         j, model, _ = brainy(tmp_path, nothing if isinstance(nothing, str) else "```\n```", "unused")
         r = respond(j, "", attachment={"name": "a.txt", "text": "x"})
         assert r["assistant_failed"] is True and len(model.prompts) == 1, nothing
@@ -258,11 +258,11 @@ REAL = ["```ok```", "`ok`", "```\nok\n```", "~~~\nok\n~~~", "```text\nok\n```", 
         {"answer": [0]}, {"answer": ["", "yes"]}, {"answer": {"value": False}}, '[{"answer":""}, {"answer":0}]', "[]", ","]
 
 
-def _ask(tmp_path, reply):
+def _ask(tmp_path, reply, again=False):
     """One reply through each of the three paths: the brain, the main model
     reading a file, and the cheap model reading a file."""
     from runtime.jarvis_commands import Assistant
-    j, model, _ = brainy(tmp_path, reply, {"answer": "should not be used"})
+    j, model, _ = brainy(tmp_path, reply, *([reply] if again else []), {"answer": "should not be used"})
     yield "brain", respond(j, "hello there"), model.prompts, []
     reply = reply if isinstance(reply, str) else json.dumps(reply)
     if True:
@@ -276,11 +276,11 @@ def _ask(tmp_path, reply):
 
 def test_a_reply_nobody_could_read_is_a_failure_on_every_path(tmp_path):
     for reply in INVISIBLE + EMPTY_ENVELOPES:
-        for path, r, calls, second in _ask(tmp_path, reply):
+        for path, r, calls, second in _ask(tmp_path, reply, again=True):
             where = (path, reply)
             assert r.get("assistant_failed") is True and not r.get("assistant"), where
             assert "it answered with nothing I could use" in r["reply"], where
-            assert len(calls) == 1 and not second, where
+            assert len(calls) == (2 if path == "brain" else 1) and not second, where
 
 
 def test_a_real_reply_is_never_rejected_for_how_it_is_wrapped(tmp_path):
@@ -327,8 +327,8 @@ def test_the_whole_reply_is_judged_before_it_is_cut(tmp_path):
         j.assistant = Assistant(main, cheap=cheap)
         r = respond(j, "", attachment={"name": "a.txt", "text": "x"})
         assert r.get("assistant_failed") is True and len(cheap.prompts) == 1 and not main.prompts
-        j, model, _ = brainy(tmp_path, reply, {"answer": "unused"})
-        assert respond(j, "hello there").get("assistant_failed") is True and len(model.prompts) == 1
+        j, model, _ = brainy(tmp_path, reply, reply, {"answer": "unused"})
+        assert respond(j, "hello there").get("assistant_failed") is True and len(model.prompts) == 2
     # A long real reply is still cut for display, and succeeds.
     j, _, _ = brainy(tmp_path, "word " * 400)
     r = respond(j, "", attachment={"name": "a.txt", "text": "x"})
@@ -585,6 +585,14 @@ def test_it_changes_the_page_at_once_and_opens_one_too(tmp_path):
     assert r["proposal"] is None
 
 
+def test_it_can_press_the_other_settings_buttons(tmp_path):
+    asked = [{"act": "signout"}, {"act": "intro"}, {"act": "tour"}, {"act": "wake", "on": True}, {"act": "away", "to": "control-centre"},
+             {"act": "away", "to": "https://evil.example"}, {"act": "away", "to": "/logout"}, {"act": "wake", "on": "yes"}]
+    j, model, _ = brainy(tmp_path, *({"answer": "Done.", "do": [a]} for a in asked))
+    assert [respond(j, "do it")["ui"] for _ in asked] == [[{"do": "signout"}], [{"do": "intro"}], [{"do": "tour"}], [{"do": "wake", "on": True}],
+                                                         [{"do": "away", "to": "/admin"}], [], [], []]
+
+
 def test_changes_outside_the_list_are_dropped(tmp_path):
     asked = [{"act": "merge", "to": "358"}, {"act": "colour", "to": "red;} body{"}, {"act": "model", "to": "evil"},
              {"act": "switch", "name": "models", "on": True}, {"act": "switch", "name": "intro", "on": "yes"},
@@ -654,3 +662,46 @@ def test_any_name_can_be_used_and_corrected(name):
 def test_what_is_not_a_name_is_refused(name):
     from runtime.jarvis_brain import changes
     assert changes([{"act": "name", "to": name}, {"act": "sound", "to": name}]) == []
+
+
+class Graded(Scripted):
+    """A Layer that is told how its answers did, and can cut a reply off."""
+    def __init__(self, *replies, cut=()):
+        super().__init__(*replies)
+        self.grades, self.cut = [], cut
+
+    def complete(self, *a, **k):
+        from dataclasses import replace
+        n = len(self.prompts)
+        return replace(super().complete(*a, **k), call_id=f"call-{n}", truncated=n in self.cut)
+
+    def grade(self, call_id, correct):
+        self.grades.append((call_id, correct))
+
+
+def test_an_unusable_reply_is_asked_for_once_more(tmp_path, caplog):
+    """1 Jan 2027: a reply with nothing in it ended the turn, though the next model would have answered."""
+    for bad, cut in (("", ()), ('{"answer": ""}', ()), ('{"answer": "The screen is', (0,)),
+                     ('```json\n{"answer": "The screen is', (0,))):
+        j, _, _ = brainy(tmp_path)
+        j.assistant.provider = model = Graded(bad, {"answer": "Here you are."}, cut=cut)
+        r = respond(j, "hello there")
+        assert r["reply"] == "Here you are." and not r.get("assistant_failed"), bad
+        assert model.grades == [("call-0", False)] and "nothing in it to read" in model.prompts[1][1]
+        assert j.assistant.usage()["calls"] == 2
+    assert "unusable reply: model=test/brain" in caplog.text and "The screen is" not in caplog.text
+
+
+def test_a_second_unusable_reply_ends_the_turn(tmp_path):
+    j, _, _ = brainy(tmp_path)
+    j.assistant.provider = model = Graded("", " ", {"answer": "not reached"})
+    assert respond(j, "hello there")["assistant_failed"] is True
+    assert len(model.prompts) == 2 and model.grades == [("call-0", False), ("call-1", False)]
+
+
+def test_a_page_change_with_no_words_is_done_not_failed(tmp_path):
+    from runtime.jarvis_brain import PAGES
+    page = sorted(PAGES)[0]
+    j, model, _ = brainy(tmp_path, {"answer": "", "open": page})
+    r = respond(j, "hello there")
+    assert r["reply"] == "Done." and r["ui"] == [{"do": "section", "section": page}] and len(model.prompts) == 1

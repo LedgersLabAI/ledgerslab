@@ -124,7 +124,8 @@ class WorkspaceError(Exception):
 
 
 class NeedsPerson(Exception):
-    """Only a person can judge this change: no agent may be shown all of it."""
+    """Only a person can take this further, and no model was asked: an agent may not be
+    shown all of the change, or the project's own tests already fail."""
 
 
 class Workspace:
@@ -399,10 +400,13 @@ class Workspace:
             if self.writes_source:
                 command = "cp -R /src /tmp/src && cd /tmp/src && " + command
                 memory, tmp_size = "4g", "2g"      # /tmp is memory, and now holds the source too
+            # Docker mounts a tmpfs noexec unless told otherwise. Tests run commands they
+            # write there, and ``writes_source`` puts the whole source there.
             args = ["docker", "run", "--pull=never", "--cidfile", str(cidfile), *labels,
                     "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                     "--user", "65534:65534", "--memory", memory, "--cpus", "2",
-                    "--pids-limit", "256", "--read-only", "--tmpfs", f"/tmp:rw,size={tmp_size}",
+                    "--pids-limit", "256", "--read-only", "--tmpfs",
+                    f"/tmp:rw,exec,nosuid,nodev,size={tmp_size}",
                     "-e", "CI=true", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
                     *withheld,
                     "--mount", f"type=bind,source={source},target=/src,readonly",

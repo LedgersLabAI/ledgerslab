@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .cases import Cases
 from .engine import Screener, case_note
+from .policy import Policy
 from .providers import TRM, Arkham, Chainalysis
 from .records import Payout
 
@@ -93,6 +94,10 @@ class World:
                    Arkham("made-up-key", self.transport, sleep=lambda seconds: None),
                    TRM("made-up-key", self.transport)]
         return Screener(clients, cases or Cases(), incoming=clients[1].incoming, **settings)
+
+    def chainalysis_only(self) -> Screener:
+        return Screener([Chainalysis("made-up-key", self.transport)], Cases(),
+                        Policy(providers=("chainalysis",)))
 
 
 def story() -> tuple[World, list[Payout]]:

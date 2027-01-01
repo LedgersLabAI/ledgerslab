@@ -5,8 +5,7 @@ never raises into QA, spends nothing and decides nothing. The signed records on 
 only source of a verdict (docs/quadrahelm-qa.md).
 
 A **run** is one QA process. Each pull request it works on is a **lane**, so nothing overwrites
-anything else. A lane can also be one part of a pull request. QA doesn't review in parts yet, so it
-opens none of those: a review in parts must open one in each of its workers.
+anything else. Each part of one that a team reviews (`runtime/qa_team.py`) is a lane too.
 Every change of a run or lane is a numbered **step**. One post carries what the server has not yet
 acknowledged; a post that fails is sent again, and the server keeps each step once.
 """

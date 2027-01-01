@@ -321,7 +321,10 @@ def test_the_check_can_be_started_by_hand_without_starting_anything_else():
                          # the job that can be started by hand isn't given the signing secret.
                          "LEDGERSLAB_TOWER_INGEST_URL", "LEDGERSLAB_TOWER_INGEST_SECRET")}
     assert "TOWER_INGEST" not in (folder.parents[1] / "runtime" / "preflight.py").read_text()
-    assert _env(code) == paid and len(paid) > 20
+    # And the two that send the agents through the AJ LLM Layer, as the agents' own job has them.
+    work = _env((folder / "ledgerslab.yml").read_text().split("\n  work:\n", 1)[1].split("\n  qa:\n", 1)[0])
+    agents = {k: work[k] for k in ("LEDGERSLAB_AGENTS_PROVIDER", "LEDGERSLAB_AGENTS_LAYER_MODELS")}
+    assert _env(code) == {**paid, **agents} and len(paid) > 20
 
 
 def test_the_layer_model_is_checked_for_other_repositories_too(control_issue):

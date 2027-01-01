@@ -58,7 +58,9 @@ class FakeRepoAPI:
     def __init__(self, bare, checks=None):
         self.bare = str(bare)
         self.issues = {7: {"number": 7, "title": "add() subtracts", "body": "Fix add.",
-                           "state": "open", "labels": [{"name": "agent-task"}, {"name": "ready"}]}}
+                           "state": "open", "labels": [{"name": "agent-task"}, {"name": "ready"},
+                                      # These tasks start with failing tests, and repair them.
+                                      {"name": "tests:failing"}]}}
         self.prs, self.comments, self.reviews = {}, {}, {}
         self.checks = checks if checks is not None else [
             {"name": name, "status": "completed", "conclusion": "success",

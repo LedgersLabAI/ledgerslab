@@ -17,6 +17,8 @@ The model works in short steps. Each step it returns one JSON object:
 - ``{"answer": "...", "do": [...]}`` to change the administrator's own page: its
   colour, theme, who answers, the name it uses, a few switches (``changes``).
   Nothing outside that page changes, so these happen at once and can be undone.
+  It can also press that page's other buttons: the intro, the tour, the wake
+  word, the two pages outside Quadrahelm, and signing out of this browser.
 - ``{"answer": "...", "open": "ledger"}`` to reply, and optionally to bring one
   of the dashboard's own pages to the front (``PAGES``, or a task it names).
 
@@ -42,7 +44,7 @@ from datetime import datetime, timezone
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
-MAX_TOKENS = 600
+MAX_TOKENS = 600          # a budget policy may cap max_output_tokens: a higher figure here could be refused outright
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
@@ -51,6 +53,7 @@ PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs"
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
 SWITCHES = ("speakAll", "dailyBrief", "intro", "introMusic")
+AWAY = {"control-centre": "/admin", "classic-tables": "/tower"}     # the pages outside Quadrahelm's own
 MAX_CHANGES = 5
 NOT_UNDERSTOOD = "I didn't recognise an instruction I can carry out."
 
@@ -107,6 +110,11 @@ again. Never passwords, card or account numbers, health, or anything about someb
     {"act": "switch", "name": SWITCH, "on": true|false}  SWITCH is speakAll (read every reply aloud), \
 dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "brief"}                    play the spoken briefing
+    {"act": "intro"}                    play the talking intro now
+    {"act": "tour"}                     show the tour of the screens
+    {"act": "wake", "on": true|false}   listen for your name while the microphone is closed. Their browser asks them first
+    {"act": "away", "to": "control-centre"|"classic-tables"}   leave this page for the Control Centre, or for the plain tables
+    {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
     {"act": "undo"}                     take back the last change to the page
 
 Tools (all read-only):
@@ -318,7 +326,25 @@ class Brain:
             transcript.append("This was spoken, and your answer will be spoken: one to three short sentences.")
         transcript.append("ADMINISTRATOR: " + text[:2000])
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_commands import EmptyAnswer, blank, empty_envelope, empty_value, unusable
         head = len(transcript)  # the time, the screen and the request are always kept
+        asked_again = False
+
+        def nothing(step):
+            # Nothing usable came back. The Layer is told, so it learns which model to leave out, and may pick
+            # another for the one further try. A second failure is reported by the caller, not shown as an answer.
+            nonlocal asked_again
+            # Which model and how much it wrote, never what it wrote.
+            log.warning("unusable reply: model=%s output_tokens=%s truncated=%s",
+                        re.sub(r"[^\w./:-]", "", str(getattr(done, "model", "")))[:80],
+                        getattr(done, "output_tokens", None), getattr(done, "truncated", False))
+            if grade:
+                grade(call_id, False)
+            if asked_again or step == self.max_steps - 1:
+                raise EmptyAnswer()
+            asked_again = True
+            transcript.append("RESULT: your last reply had nothing in it to read. Reply again with one short, complete "
+                              "JSON object, and put your words in \"answer\".")
         for step in range(self.max_steps):
             while len("\n\n".join(transcript)) > MAX_PROMPT and len(transcript) > head + 1:
                 del transcript[head]  # drop the oldest reads first
@@ -331,34 +357,31 @@ class Brain:
             assistant._count(done)
             grade, call_id = getattr(assistant.provider, "grade", None), getattr(done, "call_id", None)
             move = _parse(done.text)
-            from .jarvis_commands import (
-                EmptyAnswer,
-                blank,
-                empty_envelope,
-                empty_value,
-                unusable,
-            )
             if move is None:
                 reply = (done.text or "").strip()
-                if unusable(reply) or blank(reply[:1200]):
-                    # Nothing usable came back: a failure the caller reports,
-                    # not an answer. No second call is made for it.
-                    raise EmptyAnswer()
+                cut_off = getattr(done, "truncated", False) and re.match(r"(```\w*\s*)?\{", reply)
+                if cut_off or unusable(reply) or blank(reply[:1200]):
+                    nothing(step)
+                    continue
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
+                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                if ui and (empty_value(move["answer"]) or blank(reply[:1200])):
+                    return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
                     prose = (done.text or "").strip()
                     if not empty_envelope(prose) and not blank(prose[:1200]):
                         # Prose that merely contains an empty example object
                         # is a real answer: show the prose.
                         return {"reply": prose[:1200]}
-                    raise EmptyAnswer()
+                    nothing(step)
+                    continue
                 if blank(reply[:1200]):
-                    raise EmptyAnswer()
+                    nothing(step)
+                    continue
                 missing(jarvis, move.get("ability"))
-                return {"reply": reply[:1200],
-                        "ui": changes(move.get("do")) + opened(move.get("open"), state)}
+                return {"reply": reply[:1200], "ui": ui}
             if "command" in move:
                 command = str(move["command"]).strip()[:2100]
                 result = run_command(command)
@@ -431,7 +454,11 @@ def changes(asked) -> list[dict]:
             out.append({"do": act, "to": to})
         elif act == "switch" and c.get("name") in SWITCHES and isinstance(c.get("on"), bool):
             out.append({"do": "switch", "name": c["name"], "on": c["on"]})
-        elif act in ("brief", "undo"):
+        elif act == "away" and low in AWAY:
+            out.append({"do": "away", "to": AWAY[low]})
+        elif act == "wake" and isinstance(c.get("on"), bool):
+            out.append({"do": "wake", "on": c["on"]})
+        elif act in ("brief", "undo", "intro", "tour", "signout"):
             out.append({"do": act})
     return out
 
