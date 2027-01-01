@@ -12,7 +12,7 @@ from .caliber import (MODE, TaskRunner, merge_gate, open_flag, safe_model_text, 
 from . import compete
 from .agent_definition import current, fill
 from .budget import BudgetPolicy, BudgetRefused
-from .policy import GAVE_UP, gave_up
+from .policy import BROKEN_MODEL, GAVE_UP, SILENT_FAILURE, gave_up
 from .workspace import HUMAN_REVIEWED, WRITABLE_HINT, is_safeguard, needs_human_review
 from .control import FUNCTION_OF_STAGE, ControlBlocked, gate_from_env, project_of
 from .dispatcher import Job, Peer, Result
@@ -788,8 +788,11 @@ def failure_summary(events: list[dict], vendor: str | None, stage: str = READY) 
     if not mine:
         return budget[0] if budget else "no signed result"
     parts = list(dict.fromkeys(budget))
+    # Both end a build's attempts at once. A reviewer is barred from the head's later
+    # stages too, so there only silence counts; unreadable replies use up its attempts.
+    broken = BROKEN_MODEL if stage == READY else (SILENT_FAILURE,)
     reasons = sorted({str(e.get("failure")) for e in mine
-                      if e.get("failure") in ("step limit reached", "the model kept sending empty replies")})
+                      if e.get("failure") in ("step limit reached", *broken)})
     parts += reasons
     blocked = sorted({f for e in mine for f in (e.get("blocked_by") or [])
                       if isinstance(f, str) and _PROTECTED_TEST.fullmatch(f)})
