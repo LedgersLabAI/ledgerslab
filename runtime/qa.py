@@ -96,7 +96,7 @@ OLD_PATCH_CHARS = 120_000   # the limit in force when a skip record names none
 MAX_CONTEXT_CHARS = 60_000
 MAX_FINDINGS = 25
 REFIX_AFTER_S = 3600        # a pushed fix that vanished (force-push) may be redone after this
-BUDGET_WAIT_S = 6 * 3600    # a fix the budget cut short is not started again sooner
+BUDGET_WAIT_S = 6 * 3600    # a step the budget or the account's credit cut short is not started again sooner
 UNKNOWN_USD = 1.0           # a review whose cost is unknown counts as this much against the limit
 UNKNOWN_FIX_USD = 1.5       # a fix whose cost is unknown (it ran a whole agent) counts as this much
 EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
@@ -174,6 +174,11 @@ class Deferred(Exception):
 class Busy(Deferred):
     """The repository's money for this pass is held by pull requests still being worked on.
     Tried again in the same pass, as soon as one of them gives back what it did not spend."""
+
+
+class NoCredit(Deferred):
+    """A spending limit that every vendor here is paid under is used up, by OpenRouter's own
+    word. It says nothing about the vendor, and the next one would be refused too."""
 
 
 class OutOfTime(Deferred):
@@ -524,7 +529,8 @@ def misses(histories: list, now: float) -> dict:
         if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > MISS_WINDOW_S:
             continue
         if kind == "attempt" and r.get("vendor"):
-            seen.append((at, r["vendor"], False))
+            if r.get("reason") != "payment":           # the account's refusal, not the vendor's silence
+                seen.append((at, r["vendor"], False))
         elif kind in ("review", "signoff") and r.get("qa_vendor"):
             seen.append((at, r["qa_vendor"], True))
     count, answered = {}, set()
@@ -540,6 +546,11 @@ def failing_last(providers: list, missed: dict) -> list:
     """The same order, with every vendor that keeps giving no review after the others.
     It is still asked when nobody else is left, and its place comes back with an answer."""
     return sorted(providers, key=lambda p: missed.get(p.vendor, 0) >= MISSES_LAST)
+
+
+NO_CREDIT = "OpenRouter says that a spending limit on QA's key or workspace is used up"
+KEY_WIDE = {"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget"}
+PAYMENT_WAIT_S = 3600       # a vendor whose call was refused payment is asked again for the same head after this
 
 
 def pick(providers: list, excluded: set, prefer: str | None = None):
@@ -1478,21 +1489,28 @@ def _return_slot(ctx: Context, n: int, spend: Spend, sent: bool | None = None) -
         spend.took_slot = False
 
 
-def _release(ctx: Context, n: int, head: str, spend: Spend, unfinished: bool = False) -> None:
+def _release(ctx: Context, n: int, head: str, spend: Spend, exc: Deferred) -> None:
     """A deferred step spent nothing more: resolve its reservation at what the
     step's records already carry (usually nothing), so a wait for a budget or
     an outage never eats the pull request's limit. If this cannot be posted,
     the reservation stays counted: conservative, never free. ``unfinished``: the run
-    ended between two vendors, so a one-off round may finish this head's review."""
+    ended between two vendors, so a one-off round may finish this head's review. A refusal
+    for lack of credit is no vendor's miss; it only sets when this head is tried again."""
+    unfinished, broke = isinstance(exc, OutOfTime), isinstance(exc, NoCredit)
+    said = (("stopped: spending limit used up", f"{safe(exc)}. No other vendor was asked, and this says nothing about the "
+             f"model. {money(spend.counted)} counts against this pull request's limit, because the refused call's "
+             "charge is not proven to be nothing. A person raises that limit in OpenRouter, or it resets; "
+             "a later pass tries again.") if broke else
+            ("paid step released", "deferred with nothing more spent; the reservation is resolved."))
     _return_slot(ctx, n, spend)
     if not spend.nonce:
         return
     with contextlib.suppress(Exception):
-        ctx.say(n, note_comment("paid step released", "deferred with nothing more spent; the reservation "
-                                "is resolved.", ctx.secret,
+        ctx.say(n, note_comment(*said, ctx.secret,
                                 spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                             "kind": "release", "at": ctx.clock(),
-                                            **({"unfinished": True} if unfinished else {})}, remainder=True)))
+                                            **({"unfinished": True} if unfinished else {}),
+                                            **({"reason": "budget"} if broke else {})}, remainder=True)))
 
 
 def _counted(history: list) -> float:
@@ -1626,7 +1644,11 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             raise Deferred(f"budget: {exc}"[:160]) from None
         except Exception as exc:  # noqa: BLE001  an outage: the next vendor may still answer
             ctx.events.append({"pr": n, "vendor": provider.vendor, "error": type(exc).__name__,
-                               "why": failure_reason(exc)})
+                               "why": failure_reason(exc), **({"payment": True} if refused_payment(exc) else {})})
+            if no_credit(exc):
+                if getattr(exc, "possibly_billed", False):
+                    spend.add(reported_charge(exc), worst)
+                raise NoCredit(NO_CREDIT) from None
             errors += 1
             qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked")
             _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
@@ -1648,7 +1670,9 @@ def _call_failed(ctx, n, head, provider, exc, worst, spend, signoff=False) -> No
     # its own signed record (QA on #227, B3). A charge the service reported, or one its own
     # record of this call proves, is measured: it is signed and said as such; only an
     # unknown one counts at its worst case (QA on #247, R2-F6).
-    ctx.no_answer(provider.vendor)
+    payment = refused_payment(exc)
+    if not payment:
+        ctx.no_answer(provider.vendor)
     billed = reported_charge(exc)
     spend.add(billed, worst)
     charge = (f"the call was billed {money(billed)} (the charge the service reported), "
@@ -1659,6 +1683,7 @@ def _call_failed(ctx, n, head, provider, exc, worst, spend, signoff=False) -> No
                             ctx.secret, spend.note({"repo": ctx.gh.repo.lower(), "pr": n, "head": head,
                                                     "kind": "attempt", "vendor": provider.vendor,
                                                     "signoff": signoff, "error": type(exc).__name__,
+                                                    **({"reason": "payment"} if payment else {}),
                                                     "cost_usd": billed, "at": ctx.clock()})))
 
 
@@ -1705,14 +1730,17 @@ def step(ctx: Context, pr: dict) -> dict:
     ctx.providers = failing_last(ranked(ctx.providers, ctx.ranking), ctx.missed)
     reviews = [r for r in history if r.get("kind") == "review"]
     fixes = [r for r in history if r.get("kind") == "fix" and r.get("started") is not False]
+    # One the budget or the account cut short was no round of fixing; its money still counts.
+    rounds = sum(f.get("reason") not in ("budget", "payment") for f in fixes)
     here = [r for r in history if r.get("head") == head]
     # Any round's attempt counts, whatever came of it: neither a changed last day nor a
     # review nobody could read may send the code out again. The attempt is signed before
     # the first request; one given back unused (_release) was never sent.
     unused = ({r.get("reserve") for r in history if r.get("kind") == "release"}
               - {r.get("reserve") for r in history if r.get("kind") == "attempt"}
-              # Cut off between two vendors: the same head's review goes on with the others.
-              | {r.get("reserve") for r in here if r.get("kind") == "release" and r.get("unfinished")})
+              # Cut off between two vendors, or a limit used up: the same head's review goes on later.
+              | {r.get("reserve") for r in here if r.get("kind") == "release"
+                 and (r.get("unfinished") or r.get("reason") == "budget")})
     if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
         return {"pr": n, "status": "reviewed once in this round"}
     if any(r.get("kind") in ("stop", "skip") and not _outgrown(r) for r in here):
@@ -1729,6 +1757,9 @@ def step(ctx: Context, pr: dict) -> dict:
     total = _counted(history)
     if total >= ctx.per_pr_usd:
         return _limit(ctx, n, head, history, None)
+    if any(r.get("kind") in ("fix", "release") and r.get("reason") == "budget"
+           and ctx.clock() - (r.get("at") or 0) < BUDGET_WAIT_S for r in here):
+        return {"pr": n, "status": "waiting for the budget"}         # never paid for again and again
     if done and done[-1].get("verdict") == "pass":
         return _signoff(ctx, pr, done[-1], history)
     if done:
@@ -1739,14 +1770,11 @@ def step(ctx: Context, pr: dict) -> dict:
         ok = [f for f in tried if f.get("ok")]
         if ok and ctx.clock() - (ok[-1].get("at") or 0) < REFIX_AFTER_S:
             return {"pr": n, "status": "fix pushed; waiting for the new head"}
-        if any(f.get("reason") == "budget" and ctx.clock() - (f.get("at") or 0) < BUDGET_WAIT_S for f in tried):
-            return {"pr": n, "status": "waiting for the budget"}     # never paid for again and again
-        if len(fixes) >= ctx.max_rounds:
-            return _stop(ctx, n, head, "a person decides", f"{len(fixes)} rounds of fixes did not reach "
+        if rounds >= ctx.max_rounds:
+            return _stop(ctx, n, head, "a person decides", f"{rounds} rounds of fixes did not reach "
                          "`qa:pass`. The checklist above stands.", "rounds")
-        # A fix cut short by a stop switch says nothing against its vendor.
-        failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
-        return _fix(ctx, pr, last, len(fixes), failed, history)
+        failed = _failed_fixers(ctx, tried)
+        return _fix(ctx, pr, last, rounds, failed, history)
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
     if ci in ("pending", "missing"):
         return {"pr": n, "status": f"waiting for CI ({ci})"}
@@ -1773,8 +1801,10 @@ def step(ctx: Context, pr: dict) -> dict:
     fixers = fixed_by(fixes)
     team = qa_team.wanted(ctx, m)
     # A vendor whose reply a team could not read is left out of that part only.
-    silent = {r.get("vendor") for r in here if r.get("kind") == "attempt"
-              and not (team and r.get("part"))}
+    whole = [r for r in here if not (team and r.get("part"))]
+    silent = _silent(ctx, whole)
+    if any(_refused_lately(ctx, r) for r in whole) and pick(ctx.providers, authors | fixers | silent) is None:
+        return {"pr": n, "status": "waiting for the budget"}      # not "no reviewer": one was only refused payment
     sticky = next((r.get("qa_vendor") for r in reversed(reviews) if r.get("qa_vendor")), None)
     checked = [r for r in history if r.get("kind") in ("review", "signoff")]
     previous = checked[-1].get("items") or [] if checked else []   # a sign-off's objections carry over
@@ -1794,7 +1824,7 @@ def step(ctx: Context, pr: dict) -> dict:
         _learn_missing_reviews(ctx, pr)
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
-        _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
+        _release(ctx, n, head, spend, exc)
         raise
     if result is None:
         _learn_missing_reviews(ctx, pr)
@@ -1868,7 +1898,8 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     n, head = pr["number"], pr["head"]["sha"]
     reviewers = judges([r for r in history if r.get("kind") == "review"])
     fixers = fixed_by([r for r in history if r.get("kind") == "fix"])
-    silent = {r.get("vendor") for r in history if r.get("kind") == "attempt" and r.get("head") == head}
+    here = [r for r in history if r.get("head") == head]
+    silent = _silent(ctx, here)
     excluded = set(last.get("authors") or []) | reviewers | fixers | silent
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
     if ci != "passed":
@@ -1882,6 +1913,8 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
                        else ("not whole",)))
     same_head(ctx.gh, pr, head)
     if pick(ctx.providers, excluded) is None:
+        if any(_refused_lately(ctx, r) for r in here):
+            return {"pr": n, "status": "waiting for the budget"}
         return _stop(ctx, n, head, "sign-off by a person", "No independent third vendor is available. "
                      "A person gives the final sign-off.", "no third vendor")
     total, spend = _counted(history), Spend(UNKNOWN_USD)
@@ -1893,7 +1926,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
         _learn_missing_reviews(ctx, pr, signoff=True)
         return _limit(ctx, n, head, history, spend, str(exc))
     except Deferred as exc:
-        _release(ctx, n, head, spend, unfinished=isinstance(exc, OutOfTime))
+        _release(ctx, n, head, spend, exc)
         raise
     if result is None:
         _learn_missing_reviews(ctx, pr, signoff=True)
@@ -1937,6 +1970,23 @@ def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = Fal
     return {*judged, *failed, *((last.get("authors") or []) if qa_fixes else [])}
 
 
+def _refused_lately(ctx: Context, r: dict) -> bool:
+    return r.get("reason") == "payment" and ctx.clock() - (r.get("at") or 0) < PAYMENT_WAIT_S
+
+
+def _failed_fixers(ctx: Context, tried: list) -> set:
+    """Who may not try this head's fix again. One cut short by a stop switch says nothing
+    against its vendor; one refused payment lets the others go first for a while."""
+    return {f.get("fixer_vendor") for f in tried if not f.get("ok")
+            and (_refused_lately(ctx, f) if f.get("reason") == "payment" else not f.get("stopped"))}
+
+
+def _silent(ctx: Context, here: list) -> set:
+    """Who gave this head no readable review, and may not be asked again for it."""
+    return {r.get("vendor") for r in here if r.get("kind") == "attempt"
+            and (r.get("reason") != "payment" or _refused_lately(ctx, r))}
+
+
 def fixer_left(ctx: Context, pr: dict) -> bool:
     """True when some vendor could still fix this head (no paid call)."""
     head = pr["head"]["sha"]
@@ -1945,7 +1995,9 @@ def fixer_left(ctx: Context, pr: dict) -> bool:
     if not done:
         return True
     tried = [f for f in history if f.get("kind") == "fix" and f.get("from_head") == head]
-    failed = {f.get("fixer_vendor") for f in tried if not f.get("ok") and not f.get("stopped")}
+    if any(_refused_lately(ctx, f) for f in tried):
+        return True                     # one was only refused payment, and may be asked again later
+    failed = _failed_fixers(ctx, tried)
     if ctx.qa_fixes and done[-1].get("authors_known") is not True:
         return False                    # any fixer might be the author: a person decides
     return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.qa_fixes)) is not None
@@ -1975,6 +2027,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     prefer = None if ctx.qa_fixes else (authors[0] if authors else None)
     provider = pick(ctx.providers, excluded, prefer=prefer)
     if provider is None:
+        if any(r.get("kind") == "fix" and r.get("from_head") == head and _refused_lately(ctx, r) for r in history):
+            return {"pr": n, "status": "waiting for the budget"}      # one was only refused payment
         return _no_fixer(ctx, pr)
     ctx.check(provider, "build")
     qa_progress.update("Fix", "Preparing the checkout")
@@ -2120,15 +2174,17 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
     except Exception as exc:  # noqa: BLE001  incl. a budget refusal mid-fix: recorded, never repeated blindly
         from .budget import BudgetRefused
         from .providers import ProviderError
-        if incurred() and (isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
-            # The shared budget or the key's credit ran out under it: that says nothing about this fixer.
+        broke = no_credit(exc)
+        if incurred() and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
+            # The shared budget or the key's limit ran out under it: that says nothing about this fixer.
             ctx.say(n, note_comment("fix stopped, not pushed", "the next call of the fix by "
-                                    f"`{provider.vendor}` was not sent ({safe(str(exc)[:120])}), after "
+                                    f"`{provider.vendor}` was " + (f"not answered: {NO_CREDIT}" if broke else
+                                    f"not sent ({safe(str(exc)[:120])})") + ", after "
                                     f"{counted.completed} model call(s). Nothing was pushed. Its cost so "
                                     f"far is {money(charged()['cost_usd'])}, and it stays on this pull request's record.", ctx.secret,
                                     {**base_record, "pushed": None, **charged(), "ok": False, "stopped": True,
                                      "reason": "budget"}))
-            raise Deferred(f"not sent: {exc}"[:160]) from None
+            raise (NoCredit(NO_CREDIT) if broke else Deferred(f"not sent: {exc}"[:160])) from None
         if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred():
             _return_slot(ctx, n, spend, sent=False)
             # Refused or unreachable with nothing spent and nothing possibly billed:
@@ -2141,11 +2197,13 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                                      "started": False, "stopped": True,
                                                      "reason": "could not start"}))
             raise Deferred(f"the fixer could not start ({type(exc).__name__})") from None
+        payment = refused_payment(exc)
         ctx.say(n, note_comment("fix not pushed", f"the fix by `{provider.vendor}` stopped with "
-                                f"{type(exc).__name__}. Each of its model calls is counted (an unmeasured "
+                                f"{type(exc).__name__}{': OpenRouter refused payment for a call' if payment else ''}. Each of its model calls is counted (an unmeasured "
                                 "one at its worst case); no flat allowance is added on top. Another vendor "
                                 "may try.", ctx.secret,
-                                {**base_record, "pushed": None, **charged(), "ok": False}))
+                                {**base_record, "pushed": None, **charged(), "ok": False,
+                                 **({"reason": "payment"} if payment else {})}))
         return {"pr": n, "status": "fix error", "vendor": provider.vendor}
     finally:
         try:
@@ -2163,6 +2221,22 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                             {**base_record, "pushed": sha, **charged(), "ok": True,
                              **({"tests": "not run"} if untested else {})}))
     return {"pr": n, "status": "fix pushed", "vendor": provider.vendor, "sha": sha}
+
+
+def refused_payment(exc) -> bool:
+    """OpenRouter's HTTP 402. It rarely means an empty account: one request may be too dear for
+    what is left, or for the room beside the running ones, while a cheaper model still answers.
+    So the next vendor is asked, and the refused one is not blamed."""
+    from .providers import ProviderError
+    return (isinstance(exc, ProviderError) and getattr(exc, "status", None) == 402
+            and str(exc).startswith("openrouter "))
+
+
+def no_credit(exc) -> bool:
+    """OpenRouter names a limit that covers every vendor here: asking another is pointless."""
+    from .providers import ProviderError
+    return (isinstance(exc, ProviderError) and getattr(exc, "status", None) in (402, 403)
+            and str(exc).startswith("openrouter ") and getattr(exc, "limit", "") in KEY_WIDE)
 
 
 def failure_reason(exc) -> str:
@@ -2456,7 +2530,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
                 qa_progress.update("Waiting", "Waiting for room in this repository’s limit for one pass")
             else:
                 shown.result(res)
-        if res.get("status") == "deferred: stopped":
+        if res.get("status") in ("deferred: stopped", f"deferred: {NO_CREDIT}"):
             halted.set()                  # no other pull request is started
         return res
     lanes = min(max(1, ctx.lanes), len(prs) or 1)

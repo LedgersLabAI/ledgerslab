@@ -41,6 +41,7 @@ Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
 # succeeds or fails. It is not retried: the model may have been billed.
 MAX_REPLY_S = 600.0
 _CALL_ENDS: contextvars.ContextVar = contextvars.ContextVar("call_ends", default=None)   # one call, retries included
+_RETRY_AFTER: contextvars.ContextVar = contextvars.ContextVar("retry_after", default=None)   # the last reply's header
 
 
 class _Limit:
@@ -99,6 +100,7 @@ def _exchange(method, url, headers, body, timeout, *handlers):
                     done["reply"] = resp.status, resp.read()
             except urllib.error.HTTPError as exc:
                 with exc:
+                    done["after"] = exc.headers.get("Retry-After") if exc.headers else None
                     done["reply"] = exc.code, exc.read()
         except BaseException as exc:  # noqa: BLE001  raised again in the caller
             done["error"] = exc
@@ -111,6 +113,7 @@ def _exchange(method, url, headers, body, timeout, *handlers):
         raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
     if "error" in done:
         raise done["error"]
+    _RETRY_AFTER.set(done.get("after"))
     return done["reply"]
 
 
@@ -147,6 +150,44 @@ class ReplyTimeout(ProviderError, TimeoutError):
 # for the same reason.
 RETRYABLE = frozenset({429, 503, 529})
 RETRY_DELAYS = (2.0, 8.0)  # seconds before the second and third attempts, plus a little jitter
+
+
+# OpenRouter holds the worst case of every running request against a share of the account's
+# credit. A request that doesn't fit beside the others is refused with HTTP 402 before any
+# model sees it, although the account has credit (its "limits" page). Room comes back as the
+# others end, so that refusal alone is waited out, inside the same call and time limit.
+IN_FLIGHT = "openrouter_in_flight_budget"
+ROOM_WAIT_S = 180.0         # the most one call waits for room
+ROOM_PAUSE_S = (5.0, 60.0)  # one pause: the service's Retry-After, kept between these
+
+
+def limit_source(body: bytes) -> tuple[str, str]:
+    """Which limit OpenRouter says refused a call, and why: short codes only, else blank."""
+    try:
+        said = json.loads(body)["error"]["metadata"]
+        found = [said.get("limit_source"), said.get("reason")]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "", ""
+    return tuple(x if isinstance(x, str) and re.fullmatch(r"[a-z_]{1,60}", x) else "" for x in found)
+
+
+def refusal_codes(body: bytes) -> list[str]:
+    """What the log may say about a refusal: the service's own short codes, and which kind of
+    block it describes. Never its text, which can quote what was sent."""
+    try:
+        said = json.loads(body)["error"]["metadata"]
+        kind = said.get("error_type")
+        blocks = [name for key, name in (("reasons", "moderation"), ("patterns", "guardrail")) if key in said]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    kind = [kind] if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,60}", kind) else []
+    return [x for x in (*limit_source(body), *kind, *blocks) if x]
+
+
+def room_pause() -> float:
+    said = str(_RETRY_AFTER.get() or "")
+    least, most = ROOM_PAUSE_S
+    return min(max(float(said) if re.fullmatch(r"[0-9]{1,6}", said) else 20.0, least), most)
 
 
 @dataclass(frozen=True)
@@ -252,11 +293,13 @@ class Provider:
             raise ProviderError("refusing to send credentials to an unexpected host")
         data = self._encode(json.dumps(payload).encode())
         ends = time.monotonic() + MAX_REPLY_S        # the whole call: every attempt and the waits between
-        sent = 0
-        for delay in (*RETRY_DELAYS, None):
+        sent, waited, delays = 0, 0.0, [*RETRY_DELAYS, None]
+        while delays:
+            delay = delays.pop(0)
             pause = delay and delay + random.uniform(0, delay / 4)   # jitter: do not retry in step
             try:
                 token = _CALL_ENDS.set(ends)
+                _RETRY_AFTER.set(None)
                 try:
                     status, body = self.transport("POST", url, headers, data, self.timeout)
                 finally:
@@ -275,6 +318,16 @@ class Provider:
                     raise error from None
                 status, body = 0, b""
             sent += status != 0
+            if status == 402 and limit_source(body)[0] == IN_FLIGHT:
+                room = room_pause()
+                room += random.uniform(0, room / 4)
+                if waited + room <= ROOM_WAIT_S and time.monotonic() + room < ends:
+                    waited += room
+                    log.warning("%s has no room for %s beside the calls now running; trying again in %.0f s",
+                                self.name, self.model, room)
+                    self.sleep(room)
+                    delays.insert(0, delay)          # not one of the three attempts
+                    continue
             if status not in RETRYABLE and status != 0 or delay is None or time.monotonic() + pause >= ends:
                 break
             self.retries += 1
@@ -296,9 +349,10 @@ class Provider:
                     host = f" from {name}"          # which of OpenRouter's hosts refused
             except (ValueError, AttributeError):
                 pass
-            log.warning("%s refused %s: HTTP %s (%s)%s", self.name, self.model, status, str(kind)[:60], host)
+            log.warning("%s refused %s: HTTP %s (%s)%s%s", self.name, self.model, status, str(kind)[:60], host,
+                        "".join(f", {x}" for x in refusal_codes(body)))
             error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
-            error.kind, error.status = str(kind), status
+            error.kind, error.status, error.limit = str(kind), status, limit_source(body)[0]
             # Of the last attempt alone, so of no use once an earlier one was also sent.
             error.generation = generation_id(body) if sent == 1 else None
             raise error
