@@ -632,7 +632,7 @@
     const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
-    if (!stateError && nothingRead()) Home.health("bad", "GitHub can’t be read");
+    if (!stateError && nothingRead()) Home.health("bad", ((state.sources || {}).why || {}).github || "GitHub can’t be read");
     else if (stateError || state.stale) Home.health("bad", `Last updated ${ago(stateError ? state._received : state.observed_at)}`);
     else if (stopped) Home.health("bad", list.find((m) => m.loud === 3).big === "Stopped" ? "All agents are stopped" : "AI requests are off");
     else if (asleep) Home.health("", "Off. Your agents carry on");
@@ -2836,7 +2836,7 @@
           const s = state.sources, row = (name, level, status, help) => h("li", {}, h("div", {}, h("b", {text: name}), h("small", {class: "muted", text: help})), h("span", {class: "pill " + (level === "ok" ? "good" : level), text: status}));
           const actions = Object.values(s.actions || {}), why = s.why || {};
           sources.replaceChildren(
-            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, `Issues and pull requests, ${g.fetched_at ? "read " + ago(g.fetched_at) : "not read yet"} via ${s.github_access}.`)),
+            ...s.github.filter((g) => g.status !== "not authorised").map((g) => row("GitHub · " + g.project, g.status === "connected" ? "ok" : g.status === "stale" ? "warn" : "bad", g.status, g.status !== "connected" && why.github ? why.github : `Issues and pull requests, ${g.fetched_at ? "read " + ago(g.fetched_at) : "not read yet"} via ${s.github_access}.`)),
             row("Journal", s.journal.startsWith("signature") ? "ok" : "warn", s.journal.startsWith("signature") ? "verified" : "unverified", why.journal || s.journal),
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
