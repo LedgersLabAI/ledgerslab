@@ -163,24 +163,22 @@ class Channel:
                               and (c.get("body") or "").startswith("QA wake") and WAKE in c["body"]), None)
         return read(found, self._key, self.trusted)
 
-    def _send(self, method: str, path: str, body: str) -> None:
-        status, _ = self.transport(
-            method, f"https://api.github.com/repos/{self.repository}/issues/{path}",
-            {"Authorization": f"Bearer {self._token}", "Accept": "application/vnd.github+json",
-             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-qa-deploy",
-             "Content-Type": "application/json"}, json.dumps({"body": body}).encode(), 30.0)
-        if status >= 300:
-            raise RuntimeError(f"GitHub returned HTTP {status}")
+    def _send(self, body: str, edit: int | None = None) -> None:
+        from .control import post_record
+        post_record(self.transport, self.repository, self.issue, self._token, body, "ledgerslab-qa-deploy", edit)
 
     def publish(self, payload: dict) -> None:
-        self._send("POST", f"{self.issue}/comments", comment(payload, self._key))
+        self._send(comment(payload, self._key))
 
     def wake(self, now: float) -> None:
         body = f"QA wake\n\n{WAKE}{now:.0f} -->"
-        if self._wake_id:
-            self._send("PATCH", f"comments/{int(self._wake_id)}", body)
-        else:
-            self._send("POST", f"{self.issue}/comments", body)
+        self._send(body, self._wake_id)
+
+
+def said(exc: Exception) -> str:
+    """Why a record wasn't sent: our own words for a refusal, otherwise only the kind of failure."""
+    from .control import PublishRefused
+    return str(exc) if isinstance(exc, PublishRefused) else f"GitHub didn't answer ({type(exc).__name__})"
 
 
 def missing_settings(env=os.environ) -> list[str]:
@@ -424,7 +422,7 @@ class QADeployments:
                 channel.publish(rec)
                 sent.append(rec["repository"])
             except Exception as exc:  # noqa: BLE001  said per repository; the screen re-reads what GitHub holds
-                failed.append({"repository": rec["repository"], "error": type(exc).__name__})
+                failed.append({"repository": rec["repository"], "error": said(exc)})
         with self._lock:
             self._records = None
             for rec in planned:                       # a changed deployment is looked at afresh
@@ -433,8 +431,8 @@ class QADeployments:
             self.events.add(f"qa-deploy:{time.time_ns()}", self.clock(), "qa.deployment_changed",
                             {"repositories": len(sent)})          # counts only in the shared stream
         if failed and not sent:
-            raise DeployError("GitHub didn't confirm the change, so it may not have been made. Check the list below, "
-                              "then try again.", 502)
+            raise DeployError(f"The change wasn't confirmed, so it may not have been made: {failed[0]['error']}. Check the "
+                              "list, then try again.", 502)
         return {"sent": sent, "failed": failed}
 
     def run_now(self) -> dict:
@@ -444,7 +442,7 @@ class QADeployments:
         try:
             channel.wake(self.clock())
         except Exception as exc:  # noqa: BLE001
-            raise DeployError(f"GitHub didn't start it ({type(exc).__name__}). Try again.", 502) from None
+            raise DeployError(f"QA wasn't told to start: {said(exc)}. Try again.", 502) from None
         return {"started": True}
 
     # -- watching for work -----------------------------------------------------

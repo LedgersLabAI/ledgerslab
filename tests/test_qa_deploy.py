@@ -573,3 +573,41 @@ def test_fixing_gets_the_operators_commands_and_reviewing_gets_no_way_to_push(wo
     build(mode="fix", test_command="pytest -q", setup_command="pip install -r requirements.txt")
     [(repo, fix, base)] = made
     assert (repo, base) == (REPO, "main") and "pytest -q" in str(fix) and run.PYTHON_IMAGE in str(fix)
+
+
+def moved(world, home="https://api.github.com/repositories/99/", token_ok=True):
+    """The pretend GitHub, after the operator's own repository moved: reads are redirected, changes get a 307."""
+    channel, plain = world.host.channel, world.host.channel.transport
+
+    def transport(method, url, headers, body, timeout):
+        old = f"https://api.github.com/repos/{LAB}/"
+        if method != "GET" and url.startswith(old):
+            return 307, json.dumps({"url": home + url.removeprefix(old)}).encode()
+        if url.startswith("https://api.github.com/repositories/99/"):
+            return plain(method, url.replace("https://api.github.com/repositories/99/", old), headers, body, timeout) if token_ok else (403, b"{}")
+        return plain(method, url, headers, body, timeout)
+    channel.transport = transport
+
+
+def test_deploy_pause_and_wake_reach_a_repository_that_moved(world):
+    moved(world)
+    world.deploy()
+    world.at += 1
+    assert world.host.run_now() == {"started": True}              # posted
+    orders = len(world.gh.orders)
+    world.at += 1
+    assert world.host.run_now() == {"started": True}              # edited, at the new address too
+    assert len(world.gh.orders) == orders
+    world.at += 1
+    assert world.host.set_state(REPO, "paused", "op")["sent"] == [REPO]
+
+
+def test_a_refused_change_says_why_and_no_other_address_is_followed(world):
+    moved(world, token_ok=False)
+    with pytest.raises(qd.DeployError, match="can't write to this repository's issues"):
+        world.deploy()
+    world.host.channel.transport = world.gh
+    moved(world, home="https://evil.example/")
+    with pytest.raises(qd.DeployError, match="HTTP 307"):
+        world.deploy()
+    assert world.gh.orders == []

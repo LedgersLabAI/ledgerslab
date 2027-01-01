@@ -186,7 +186,7 @@
         press.disabled = true; press.textContent = "Deploying…"; say.textContent = "";
         try {
           const res = await api("/api/jarvis/qa/deploy", {repositories: items, confirm_weekly_usd: total});
-          told = res.failed.length ? `Deployed to ${list(res.sent)}. GitHub didn’t confirm ${list(res.failed.map((f) => f.repository))}: check the list and try again.` : `QA is deployed to ${list(res.sent)}. It starts within a few minutes.`;
+          told = res.failed.length ? `Deployed to ${list(res.sent)}. It wasn’t confirmed for ${list(res.failed.map((f) => f.repository))}: ${res.failed[0].error}.` : `QA is deployed to ${list(res.sent)}. It starts within a few minutes.`;
           draft = null; go(at(0));
         } catch (err) { if (!alive()) return; say.textContent = "Not deployed: " + err.message; press.disabled = false; press.textContent = "Deploy QA"; }
       }, "btn primary");
@@ -220,7 +220,7 @@
       const WAITING = ["not_reviewed", "outdated", "unfinished"], YOURS = ["passed", "advisory", "person"];
       async function act(button_, body, path = "/api/jarvis/qa/deployment") {
         button_.disabled = true; say.textContent = "";
-        try { const res = await api(path, body); if (path.endsWith("run-now")) { told = "QA has been told to look now. It takes a minute or two to start."; } else if (res.failed && res.failed.length) throw new Error("GitHub didn’t confirm it. Try again."); if (alive()) reload(); }
+        try { const res = await api(path, body); if (path.endsWith("run-now")) { told = "QA has been told to look now. It takes a minute or two to start."; } else if (res.failed && res.failed.length) throw new Error(res.failed[0].error + ". Try again."); if (alive()) reload(); }
         catch (err) { if (alive()) { say.textContent = err.message; button_.disabled = false; } }
       }
       const edit = (d, all) => () => { draft = fresh(); for (const x of all ? s.deployments : [d]) draft.repos.set(key(x.repository), {repository: x.repository, installation: x.installation}); draft.mode = d.mode; draft.perPr = d.per_pr_usd; draft.weekly = d.weekly_usd; draft.test = d.test_command || null; draft.setup = d.setup_command; go(at(2)); };
