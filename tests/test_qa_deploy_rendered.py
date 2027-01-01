@@ -57,6 +57,7 @@ def deploy(page, one=False):
     page.click(".qd-card a")
     page.wait_for_selector("text=GitHub is connected")
     press(page, "Next: choose repositories")
+    page.wait_for_selector(".qd-repo")
     page.set_viewport_size({"width": 320, "height": 700})
     assert page.evaluate("(() => { const s = document.querySelector('.qd-steps'); return s.scrollWidth <= s.clientWidth; })()")
     page.set_viewport_size({"width": 1440, "height": 950})
@@ -154,6 +155,18 @@ def test_the_confirmation_counts_what_is_paused(page, world):  # noqa: F811
     press(page, "Next")
     page.wait_for_selector("text=At most $20.00 a week.")
     assert "$40.00" in page.inner_text("main") and "paused" in page.inner_text("main")
+
+
+def test_a_limit_used_up_before_a_verdict_has_its_button(page, site, world):  # noqa: F811
+    world.deploy(per_pr_usd=0.01)
+    runs(site, world, 1)
+    page.goto(site.base + "/#/agents/qa")
+    reload(page)
+    page.wait_for_selector(".qd-why:has-text('QA stopped on #3: the $0.01 limit for one pull request is used up')")
+    press(page, "Change the limit")
+    page.wait_for_selector(".qd-detail select")
+    press(page, "Next")
+    page.wait_for_selector("text=Most it can spend")
 
 
 def say(page, text):

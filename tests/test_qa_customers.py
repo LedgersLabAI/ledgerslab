@@ -208,3 +208,17 @@ def test_a_customer_cannot_confirm_the_operators_order(world, tmp_path, ann):  #
     off = CustomerQA(world.host, ANN, OWNS, False)
     assert "isn't switched on" in customer_asks(j, off, "run QA on app", None, "s")["reply"]
     assert "can only review" in customer_asks(j, ann, "run QA on app and fix it", None, "s")["reply"]
+
+
+def test_a_used_up_limit_is_said_plainly_and_raising_it_lets_qa_go_on(world, ann, monkeypatch):  # noqa: F811
+    from runtime import qa_board
+    monkeypatch.setattr(qa_board, "REFRESH_SECONDS", 0)
+    put(world, ann, per_pr_usd=0.01)
+    assert world.work()[REPO][0]["status"] == "a person decides (limit)" and world.models == []
+    [pull] = ann.board()["projects"][0]["pulls"]
+    assert pull["state"] == "person" and pull["limit_usd"] == 0.01
+    world.at += 1
+    assert world.work()[REPO][0]["status"] == "waiting for a person" and world.models == []      # the same limit still holds
+    put(world, ann, per_pr_usd=3)                                                                # Change, with more
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
+    assert ann.board()["projects"][0]["pulls"][0]["state"] == "passed"

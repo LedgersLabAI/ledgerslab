@@ -13,7 +13,7 @@ Afterwards the same page shows what is running, each result with its cost, and a
 
 ## By asking
 
-Say or type it to Quadrahelm instead: "connect to my Caliber repository", "run QA on acme/app", "run QA on every pull request of acme/app, at most $2", "pause QA on acme/app". It asks GitHub what it may see, finds the repository (a name that only sounds alike counts when nothing fits better, and the answer always gives the full name), and proposes one order with the most it can spend. Nothing is sent until the operator confirms, and the server then checks it as it checks the page's.
+Say or type it to Quadrahelm instead: "connect to my app repository", "run QA on acme/app", "run QA on every pull request of acme/app, at most $2", "pause QA on acme/app". It asks GitHub what it may see, finds the repository (a name that only sounds alike counts when nothing fits better, and the answer always gives the full name), and proposes one order with the most it can spend. Nothing is sent until the operator confirms, and the server then checks it as it checks the page's.
 
 - Unless every pull request or one number is asked for, it proposes the most recently updated pull request alone, review only, at most $3.
 - It opens the page at the right step when only a person can go on: installing the app, sharing a repository, allowing a permission, or giving the commands that fixing needs.
@@ -43,6 +43,8 @@ Who is asking comes from `jarvis.customer`, which takes a signed-in member and r
 ## Money
 
 Three limits apply, and the lowest wins: each pull request's, each repository's for the week, and all deployments together inside `deployments_weekly_usd` in `LEDGERSLAB`. That amount is a fixed part of `weekly_usd`, beside `agents_weekly_usd` and `missions_weekly_usd`. Without it, deployed QA spends nothing. QA on this repository keeps clear of all of it, spent or not, so the two can run at once without sharing a dollar. Before each paid step QA posts a signed reservation, which counts in full until its result replaces it, so a run that breaks off is never counted as free. QA reads what it has spent from these signed comments. If one repository can't be read, its full weekly limit counts as spent.
+
+A pull request's limit covers every version of it, so one that changes often, or is very large, can use it up before its latest version has a verdict. QA then stops on that pull request, says so there and on the page, and keeps the reviews it gave to earlier versions. Raising the limit under Change lets it go on, on the same version.
 
 The Layer has its own weekly limit for the app, which deployments share with QA on this repository. When it is used up, the page says so and no other repository is tried in that run.
 
