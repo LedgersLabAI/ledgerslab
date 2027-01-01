@@ -133,13 +133,15 @@ class Workspaces:
         return workspace
 
     def removed(self, provider: str, account_id) -> None:
-        """Someone's access ended: what GitHub said about them is forgotten."""
+        """Someone's access ended: what GitHub said about them is forgotten, and
+        their agents are off, also if they are invited again later."""
         who = (provider, str(account_id))
         with self._write() as db:
             found = [r["workspace"] for r in db.execute(
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             for workspace in found:
+                db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
         for workspace in found:
             self._tell(workspace, "removed")
@@ -150,6 +152,12 @@ class Workspaces:
         with self._db() as db:
             row = db.execute("SELECT agents FROM workspaces WHERE id=?", (workspace,)).fetchone()
         return bool(row and row["agents"])
+
+    def running(self) -> set:
+        """(provider, account id) of everyone whose workspace may run agents."""
+        with self._db() as db:
+            return {tuple(r) for r in db.execute("SELECT m.provider, m.account_id FROM members m"
+                                                 " JOIN workspaces w ON w.id=m.workspace WHERE w.agents")}
 
     def set_agents(self, workspace: str, on: bool, actor: str) -> None:
         if not isinstance(on, bool):

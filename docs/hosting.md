@@ -107,7 +107,7 @@ With team sign-in on, `LEDGERSLAB_SIGNUP=open` lets anyone with a Google or GitH
 - **Workspace.** Each customer gets one, with an id that is never reused (`runtime/workspaces.py`, stored in `<state>-workspaces.db`). What is kept for a customer is filed under it.
 - **Connect GitHub.** A customer signed in with Google connects GitHub from their page; one signed in with GitHub already has. They choose repositories on GitHub's own page for the App.
 - **Whose repository it is.** Quadrahelm asks GitHub as that person, and takes only repositories they administer and the App may use. The answer holds for 12 hours. It ends at once when the repository leaves the App, the App is disconnected, or the person is removed. A repository belongs to one workspace at a time.
-- **Agents.** They are off for a workspace until the operator switches them on. Customers can't run agents yet: their QA page comes next.
+- **Agents.** They are off for a workspace until an administrator turns them on for that person, under **People** in the Control Centre. Removing someone turns them off again. Customers can't run agents yet: their QA page comes next.
 - **Setup (AJ).** In the GitHub App's settings, add the callback URL `https://app.ledgerslab.ai/auth/github/callback` (the same one as for sign-in), and set "Where can this GitHub App be installed?" to "Any account". The host needs `LEDGERSLAB_APP_ID`, `LEDGERSLAB_APP_PRIVATE_KEY` and the App's slug, as for Projects. Keep the state on a persistent disk, or a deploy loses who signed up.
 
 ## Limitations

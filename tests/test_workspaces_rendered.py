@@ -2,7 +2,9 @@
 and Chrome, like test_team_rendered.py. Nothing is sent anywhere."""
 import pytest
 
-from tests.test_team_rendered import browser  # noqa: F401  (fixture)
+from runtime.workspaces import Workspaces
+from tests.test_team import hosted  # noqa: F401  (fixture)
+from tests.test_team_rendered import _panel, browser  # noqa: F401  (fixture)
 from tests.test_workspaces import _sign_up, _through, site  # noqa: F401  (fixture)
 
 pytest.importorskip("playwright.sync_api")
@@ -61,3 +63,24 @@ def test_a_repository_in_another_workspace_is_not_called_connected(site, browser
     assert "Already in another workspace" in page.inner_text("#repositories")
     assert "Another workspace" in page.inner_text("#repositories-note")
     assert "done" not in (page.get_attribute("#step-repositories", "class") or "")
+
+
+def test_an_administrator_turns_a_customers_agents_on(hosted, browser, tmp_path):  # noqa: F811
+    team = hosted["team"]
+    team.update(workspaces=Workspaces(str(tmp_path / "workspaces.db")))
+    team["invites"].admit(501, "sam-customer", signup=True)
+    workspace = team["workspaces"].of({"via": "github", "id": 501})
+    page = _panel(hosted, browser)
+    assert "Only people listed here can sign in" in page.inner_text("#people-hint")
+    team["signup"] = True
+    page.reload()
+    page.wait_for_selector("#people-hint:has-text('Anyone can sign up')")
+    page.evaluate("window.confirm = (text) => { window.question = text; return false; }")
+    page.click("#people button[aria-label='Turn on agents for sam-customer']")
+    assert "You pay" in page.evaluate("window.question") and not team["workspaces"].may_run(workspace)
+    page.evaluate("window.confirm = () => true")
+    page.click("#people button[aria-label='Turn on agents for sam-customer']")
+    page.wait_for_selector("#people-done:has-text('Agents are on for sam-customer.')")
+    page.wait_for_selector("#people button[aria-label='Turn off agents for sam-customer']")
+    assert team["workspaces"].may_run(workspace)
+    page.locator("#people-block").screenshot(path="/tmp/people.png")

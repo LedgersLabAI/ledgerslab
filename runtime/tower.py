@@ -881,7 +881,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if path != "/api/team/people" or not self._signed_in():
                 return self._json(403, {"error": "administrators only"})
             if method == "GET":
-                return self._json(200, {"people": team["invites"].people(),
+                people, customers = team["invites"].people(), team["invites"].customers()
+                running = team["workspaces"].running() if team.get("workspaces") else set()
+                for one in people:   # None: not a customer who has signed in, so there is nothing to switch
+                    who = customers.get(one["id"]) if team.get("workspaces") else None
+                    one["agents"] = None if who is None else who in running
+                return self._json(200, {"people": people, "signup": bool(team.get("signup")),
                                         "signin": {name: bool(team.get(name)) for name in ID_COLUMN}})
             if not self._trusted() or self.headers.get("X-Requested-With") != "ledgerslab-admin":
                 return self._json(403, {"error": "untrusted request origin"})
@@ -903,9 +908,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     account = team["invites"].account(body.get("id"))
                     if result["removed"] and account and team.get("workspaces"):
                         team["workspaces"].removed(*account)
+                elif body.get("action") == "agents":
+                    who = team["invites"].customers().get(body.get("id")) if team.get("workspaces") else None
+                    if who is None:
+                        raise TeamError("only a member who has signed in can have agents switched on or off")
+                    team["workspaces"].set_agents(team["workspaces"].of({"via": who[0], "id": who[1]}), body.get("on"), actor)
+                    result = {"agents": body["on"]}
                 else:
-                    raise TeamError("action must be invite or remove")
-            except TeamError as exc:
+                    raise TeamError("action must be invite, remove or agents")
+            except (TeamError, WorkspaceError) as exc:
                 return self._json(400, {"error": str(exc)})
             except (ValueError, TypeError, RecursionError):
                 return self._json(400, {"error": "malformed request"})

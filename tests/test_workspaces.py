@@ -347,6 +347,34 @@ def test_agents_are_off_until_the_operator_switches_them_on(site):
     db.close()
 
 
+def test_an_administrator_switches_a_customers_agents_on_and_off(site):
+    spaces, who = site.team["workspaces"], _sign_up(site)
+    site.team["invites"].invite("alex-dev", "admin", "aj")
+    site.team["invites"].invite("not-yet", "member", "aj")
+    admin = {**_sign_up(site, "code-alex"), **POST}
+
+    def people():
+        return {p["login"]: p for p in json.loads(_call(site.base, "/api/team/people", headers=admin)[2])["people"]}
+
+    def switch(one, on, headers=admin):
+        return _call(site.base, "/api/team/people", "POST", json.dumps({"action": "agents", "id": one, "on": on}).encode(), headers)[0]
+
+    before = people()
+    assert {n: p["agents"] for n, p in before.items()} == {"sam-ledgerslab": False, "alex-dev": None, "not-yet": None}
+    sam = before["sam-ledgerslab"]["id"]
+    assert switch(sam, True, {**who, **POST}) == 403                     # not by the customer
+    assert [switch(sam, "yes"), switch(before["not-yet"]["id"], True), switch(before["alex-dev"]["id"], True), switch([], True)] == [400] * 4
+    workspace = spaces.of(_person(site, who))
+    assert not spaces.may_run(workspace)
+    assert switch(sam, True) == 200 and spaces.may_run(workspace) and people()["sam-ledgerslab"]["agents"] is True
+    assert switch(sam, False) == 200 and not spaces.may_run(workspace)
+    switch(sam, True)
+    _call(site.base, "/api/team/people", "POST", json.dumps({"action": "remove", "id": sam}).encode(), admin)
+    site.team["invites"].invite("sam-ledgerslab", "member", "aj")
+    assert spaces.of(_person(site, _sign_up(site))) == workspace
+    assert not spaces.may_run(workspace)                                 # and not back on with a new invitation
+
+
 def test_one_person_gets_one_workspace_however_they_arrive(site):
     spaces, got = site.team["workspaces"], []
     threads = [threading.Thread(target=lambda: got.append(spaces.of({"via": "google", "id": "55"}))) for _ in range(8)]

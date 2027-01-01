@@ -307,6 +307,12 @@ class Invites:
         access = self.access(account_id, provider)
         return access[0] if access else None
 
+    def customers(self) -> dict:
+        """{invitation id: (provider, account id)} of the members who have signed in and still may."""
+        with self._db() as db:
+            rows = db.execute("SELECT invite_id, github_id, google_sub FROM invites WHERE active=1 AND role='member'").fetchall()
+        return {r["invite_id"]: (p, str(r[c])) for r in rows for p, c in ID_COLUMN.items() if r[c] is not None}
+
     def people(self) -> list[dict]:
         with self._db() as db:
             rows = db.execute("SELECT invite_id, invited_as, login, role, active, invited_by, invited_at, last_seen, removed_at,"
