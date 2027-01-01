@@ -25,6 +25,7 @@ so raising the figure here never raises what the provider will charge.
 fixed part of it the OpenRouter key may use; a key with a higher limit is refused.
 ``missions_weekly_usd`` (optional) is the part that builds on private repositories
 may spend on the AJ LLM Layer, all of them together. Without it they spend nothing.
+``deployments_weekly_usd`` (optional) is the same for QA deployed from Quadrahelm.
 Emergency stops are unchanged: ``LEDGERSLAB_STOP``, an open ``team:stop``
 issue, the signed control issue, or ``"on": false``.
 """
@@ -34,6 +35,7 @@ import json
 import os
 import re
 
+from .budget import shares_fit
 from .caliber import BLOCKED_LABELS, TASK_LABEL
 from .handover import AUTHORS
 from .workforce import MAX_TEAMS, task_budget
@@ -74,7 +76,7 @@ def settings(env=os.environ) -> dict:
     if not isinstance(control, dict):
         raise SettingsError("LEDGERSLAB must be a JSON object")
     unknown = set(control) - {"on", "weekly_usd", "agents_weekly_usd", "missions_weekly_usd",
-                             "parallel", "models", "trusted_ids", "key_label"}
+                             "deployments_weekly_usd", "parallel", "models", "trusted_ids", "key_label"}
     if unknown:
         raise SettingsError("LEDGERSLAB has unknown keys: " + ", ".join(sorted(unknown)))
 
@@ -92,8 +94,15 @@ def settings(env=os.environ) -> dict:
         raise SettingsError("agents_weekly_usd must be a number from 0 to weekly_usd")
     missions = control.get("missions_weekly_usd")
     if missions is not None and (type(missions) not in (int, float) or share is None
-                                 or not 0 <= missions <= weekly - share):
+                                 or not 0 <= missions <= weekly
+                                 or not shares_fit(weekly, share, missions)):
         raise SettingsError("missions_weekly_usd needs agents_weekly_usd, and the two together "
+                            "must fit in weekly_usd")
+    deployed = control.get("deployments_weekly_usd")
+    if deployed is not None and (type(deployed) not in (int, float) or share is None
+                                 or not 0 <= deployed <= weekly
+                                 or not shares_fit(weekly, share, missions, deployed)):
+        raise SettingsError("deployments_weekly_usd needs agents_weekly_usd, and the shares together "
                             "must fit in weekly_usd")
 
     models = control.get("models")
@@ -119,6 +128,7 @@ def settings(env=os.environ) -> dict:
         "weekly_usd": weekly,
         "agents_weekly_usd": share,
         "missions_weekly_usd": missions,
+        "deployments_weekly_usd": deployed,
         "parallel": parallel,
         "models": models,
         "trusted_ids": _ids(control.get("trusted_ids",
@@ -131,7 +141,7 @@ def apply(resolved: dict, env=os.environ) -> None:
     """Hand the resolved control to the existing pilot code, which reads these names."""
     if resolved["weekly_usd"] is not None:
         budget = {"weekly_usd": resolved["weekly_usd"]}
-        for part in ("agents_weekly_usd", "missions_weekly_usd"):
+        for part in ("agents_weekly_usd", "missions_weekly_usd", "deployments_weekly_usd"):
             if resolved.get(part) is not None:
                 budget[part] = resolved[part]
         env["LEDGERSLAB_BUDGET"] = json.dumps(budget)

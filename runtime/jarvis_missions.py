@@ -117,6 +117,7 @@ class Missions:
         self.registry, self.root, self.app = registry, state_root, app
         self.executor = executor          # MissionPublisher, or None: Go only queues
         self.ledger = None                # the Tower's ledger (runs pushed by the runner), read-only
+        self.on_disabled = None           # (repository, actor): also stops QA deployed on it
         self.events, self.clock = events, clock
         slug = (app_slug or "").strip().lower()
         self.app_slug = slug if SLUG.fullmatch(slug) else None
@@ -494,7 +495,13 @@ class Missions:
                         and any(e.get("kind") in ("approved", "send_failed")
                                 for e in (self._store(iid).get(m["id"]) or {}).get("events", [])):
                     self.stop(iid, m["id"], actor)
+        if (changes or {}).get("paused") or (changes or {}).get("enabled") is False:
+            self._qa_off(repository, actor)
         return saved
+
+    def _qa_off(self, repository: str, actor: str) -> None:
+        if self.on_disabled is not None:
+            self.on_disabled(repository, actor)
 
     def start(self, installation, mission_id: str, task_ids, actor: str) -> dict:
         """The operator approves a planned mission (all or some of its tasks).
@@ -743,6 +750,7 @@ class Missions:
             if m["repository"] == repository.lower() and m["state"] in (PLANNED, ACTIVE):
                 self.stop(iid, m["id"], actor)
                 stopped += 1
+        self._qa_off(repository, actor)
         self._log("projects.removed", {"missions_stopped": stopped})
         return {"settings": saved, "missions_stopped": stopped}
 
