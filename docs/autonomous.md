@@ -62,7 +62,7 @@ usable" below).
 
 ## When a provider fails
 
-Model calls ([`runtime/providers.py`](../runtime/providers.py)) retry only refusals that come before any generation: rate limits (HTTP 429), service unavailable (503), overload (529), and a connection that never opened (refused, or the name did not resolve). Up to three attempts, about 2 and 8 seconds apart with a little jitter. One budget reservation and one charge per call. Errors that may follow generation (500, 502, 504, 408, timeouts, resets, TLS failures) are not retried, so a call is never billed twice under one reservation; the stage-level retry handles those as before. Client errors fail at once.
+Model calls ([`runtime/providers.py`](../runtime/providers.py)) retry only refusals that come before any generation: rate limits (HTTP 429), service unavailable (503), overload (529), and a connection that never opened (refused, or the name did not resolve). Up to three attempts, about 2 and 8 seconds apart with a little jitter. One budget reservation and one charge per call. Errors that may follow generation (500, 502, 504, 408, timeouts, resets, TLS failures) are not retried, so a call is never billed twice under one reservation; the stage-level retry handles those as before. One more refusal is waited out: OpenRouter's HTTP 402 with `openrouter_in_flight_budget`, which means the account has credit but no room beside the requests now running. The call pauses as OpenRouter asks (5 to 60 seconds at a time, three minutes in all). Other client errors fail at once.
 
 There is no model fallback: a second model would be priced at the first one's rate and could change who did the work. A second key or route when OpenRouter itself is down needs administrator secrets and is not part of this.
 
@@ -181,6 +181,22 @@ it, off the figure here before every call, and the key's own limit stays the har
 ceiling across every run. Keep that limit at or below the figure: if it is higher,
 preflight shows a warning and work goes on (AJ, 30 December 2026).
 Unknown keys or malformed values stop all work rather than being ignored.
+
+### Agents on the AJ LLM Layer (AJ, 31 Dec 2026)
+
+Ledger's Lab's own agents can get every model from [AJ's LLM Layer](https://github.com/AJ78607860/AJ-LLM-Layer): the builders, reviewers, red team and verifier, big teams, self-improvement and the model benchmark. Code: [`runtime/agent_layer.py`](../runtime/agent_layer.py). It's off until both of these are set:
+
+- `LEDGERSLAB_AGENTS_PROVIDER=ajllm`
+- `LEDGERSLAB_AGENTS_LAYER_MODELS`: three to eight models from different companies, such as `openai/gpt-6.2-sol,x-ai/grok-4.7,deepseek/deepseek-v4-pro,z-ai/glm-5.4`. Big teams need four. It replaces `LEDGERSLAB_WORKFORCE_MODELS` while the Layer is up.
+
+It also needs `AJ_LLM_LAYER_URL` and `AJ_LLM_LAYER_KEY`. How it works:
+
+- **Money.** The Layer counts one week for this app over every run, and refuses a call that could pass its limit. The agents read what's left before they claim work. `agents_weekly_usd` is then what the OpenRouter backup may spend, so the Layer's limit may be at most `weekly_usd` less `agents_weekly_usd`. With $300 and $50, that's $250. Anything higher stops the agents, and so does a Layer with no limit.
+- **Shared with QA.** QA on the Layer uses the same app limit.
+- **The backup.** If the Layer doesn't answer, that run uses the OpenRouter models as before. The run carries a warning, and the task gets one comment a day saying so. A reached limit, a refused key or a missing model never brings in the backup.
+- **Who sells a model, prices and refusals** work as for QA: see [Exact models](quadrahelm-qa.md#aj-llm-layer-and-other-repositories-aj-23-dec-2026).
+- **Encoded.** Requests are base64-encoded, because the firewall in front of the Layer refuses some code. AJ allowed this for Ledger's Lab's own code only, so missions on other public repositories then take the route private ones always take: the Layer, not encoded, within `missions_weekly_usd`.
+- **Nothing else.** The older Caliber runner (`caliber-agent`, `caliber-readonly`), which had each company's own key, now uses the Layer only, whatever these settings say. The talking assistant already does when the Layer's address and key are set.
 
 ## Competing implementations
 

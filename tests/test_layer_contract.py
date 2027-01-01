@@ -78,3 +78,35 @@ def test_the_layer_still_requires_its_key_and_a_known_encoding(layer):
         with pytest.raises(ProviderError):
             reviewers(layer)[0].complete("s", CODE)
     assert layer["requests"] == []
+
+
+def test_exact_models_are_found_priced_and_limited_by_the_real_layer(layer, monkeypatch):
+    """The free endpoints QA reads before it spends, answered by the Layer's own code."""
+    from runtime import qa_layer
+    monkeypatch.undo()
+    monkeypatch.syspath_prepend(SOURCE)
+    for name, value in {"AJ_LLM_GATEWAY_ENABLED": "true", "AJ_LLM_GATEWAY_KEYS": f"quadrahelm:{KEY}",
+                        "AJ_LLM_APP_WEEKLY_LIMITS": '{"quadrahelm": 250}', "XAI_API_KEY": "x" * 40,
+                        "OPENROUTER_API_KEY": "o" * 40, "OPENAI_API_KEY": "a" * 40}.items():
+        monkeypatch.setenv(name, value)
+    handler = importlib.import_module("aj_llm_layer.gateway.http")
+    handler.set_gateway(None)
+    monkeypatch.setattr(handler.get_gateway().market, "refresh", lambda: None)      # no network
+    client = importlib.import_module("fastapi.testclient").TestClient(
+        importlib.import_module("aj_llm_layer.api").app)
+
+    def transport(method, url, headers, body, timeout):
+        r = client.request(method, url.removeprefix("https://layer.example"), content=body, headers=headers)
+        return r.status_code, r.content
+    try:
+        b = budget()
+        team = qa_layer.layer_team(
+            {"AJ_LLM_LAYER_URL": "https://layer.example", "AJ_LLM_LAYER_KEY": KEY,
+             qa_layer.MODELS: "openai/gpt-6.2-sol,x-ai/grok-4.7,moonshotai/kimi-k3.1-pro,anthropic/claude-opus-5-5"},
+            b, transport)
+    finally:
+        handler.set_gateway(None)
+    assert [(p.vendor, p.reseller) for p in team.providers] == [
+        ("openai", None), ("x-ai", None), ("moonshotai", "openrouter")]
+    assert team.left_out == ["anthropic/claude-opus-5-5"]
+    assert all(b.price("ajllm", p.model) for p in team.providers)

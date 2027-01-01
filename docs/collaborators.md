@@ -61,7 +61,7 @@ A task is a GitHub issue labelled `agent-task` + `ready`, written by a trusted a
 6. **Promotion:** only **AJ** promotes `staging` to `main`, through a promotion PR. Human approval is required.
 
 How it runs:
-- **Three distinct vendors**, configured in `LEDGERSLAB_PILOT_MODELS` and called through one OpenRouter key. No model ever reviews, attacks or verifies a change it wrote.
+- **Three distinct vendors**, configured in `LEDGERSLAB_PILOT_MODELS` and called through one OpenRouter key, or, once switched on, AJ's LLM Layer ([`docs/autonomous.md`](autonomous.md)). No model ever reviews, attacks or verifies a change it wrote.
 - **Signed journal:** every stage's outcome is an HMAC-signed record posted as an issue comment (`runtime/handover.py`). That journal is the durable state: runs resume from it, and forged or stale records are refused. Each record names the one before it, and the runtime's reviews on the pull request name the newest one. If a named record is missing, the task stops and nothing merges.
 - **Executors:**
   - GitHub Actions: `.github/workflows/ledgerslab.yml`, with 55-minute jobs, hourly sweeps and bounded requeues.

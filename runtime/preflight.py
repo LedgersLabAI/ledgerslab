@@ -70,7 +70,7 @@ def _openrouter_key(env, out: list, share, in_round: bool = False, warnings: lis
                         f"To change what they may spend, change {setting}")
 
 
-def _layer(env, out: list) -> None:
+def _layer(env, out: list, weekly: float | None = None, warnings: list | None = None) -> None:
     """The AJ LLM Layer: configured, well-formed and answering. Any HTTP answer
     below 500 counts as up (401 is the Layer awake and asking for its key)."""
     from .pilot_spend import urllib_transport
@@ -86,6 +86,36 @@ def _layer(env, out: list) -> None:
         if status >= 500 or status == 0:
             raise ValueError(f"HTTP {status}: the Layer looks down or suspended")
     _check(out, "layer", ping)
+    from .qa_layer import MODELS, LayerDown, layer_team, uses_exact_models
+    if not uses_exact_models(env):
+        return
+    def exact():
+        # Free: the app's limit and what is on sale. No model is asked.
+        try:
+            team = layer_team(env, SimpleNamespace(prices={}, policy=SimpleNamespace(weekly_usd=weekly)))
+        except LayerDown:
+            return               # ping has said so
+        if team.left_out and warnings is not None:
+            warnings.append(f"layer: {MODELS}: not available now, so QA leaves them out: {', '.join(team.left_out)}")
+    _check(out, "layer", exact)
+
+
+def _agents(env, out: list, policy, warnings: list | None = None) -> None:
+    """The agents on the AJ LLM Layer: free, like ``_layer``. No model is asked."""
+    from .agent_layer import CORE, MODELS, PURPOSE, layer_share, on_layer
+    from .qa_layer import LayerDown, layer_team
+    def exact():
+        if not on_layer(env):
+            return
+        try:
+            team = layer_team(env, SimpleNamespace(prices={}, policy=policy), setting=MODELS, purpose=PURPOSE,
+                              least=CORE, most_usd=layer_share(policy))
+        except LayerDown as exc:
+            raise ValueError(f"the Layer looks down or suspended ({exc})") from None
+        if team.left_out and warnings is not None:
+            warnings.append(f"agents: {MODELS}: not available now, so the agents leave them out: "
+                            f"{', '.join(team.left_out)}")
+    _check(out, "agents", exact)
 
 
 def _qa_app(env, out: list) -> None:
@@ -130,9 +160,16 @@ def _configured_models(env, pilot: list[str]) -> list[str]:
         return [m.strip() for m in (env.get(name) or "").split(",") if m.strip()]
     slugs = [*pilot, *listed("LEDGERSLAB_WORKFORCE_MODELS")]
     layer = []
+    if (env.get("LEDGERSLAB_AGENTS_PROVIDER") or "").strip().lower() == "ajllm":
+        layer += [f"ajllm/{m}" for m in listed("LEDGERSLAB_AGENTS_LAYER_MODELS")]     # and OpenRouter's, as the backup
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
         # Other repositories use the Layer, whatever Ledger's Lab uses.
-        layer = [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
+        layer += [f"ajllm/{(env.get('LEDGERSLAB_QA_TIER') or 'standard').strip().lower()}"]
+    from .qa_layer import MODELS, uses_exact_models
+    if uses_exact_models(env):
+        # Its own exact models, and the OpenRouter ones used while the Layer is down.
+        layer += [f"ajllm/{m}" for m in listed(MODELS)]
+        slugs += listed("LEDGERSLAB_QA_MODELS")
     if qa_mode(env) != "ajllm":
         slugs += listed("LEDGERSLAB_QA_MODELS")
     return list(dict.fromkeys([f"openrouter/{m}" for m in slugs] + layer))
@@ -190,7 +227,9 @@ def problems(env, warnings: list | None = None) -> list[str]:
         in_round=bool(repos) and bool((env.get("LEDGERSLAB_QA_NO_STORAGE_ROUND") or "").strip()),
         warnings=warnings))
     if qa_mode(env) == "ajllm" or _others_use_layer(env):
-        _layer(env, out)
+        _layer(env, out, weekly, warnings)
+    from .budget import BudgetPolicy
+    _agents(env, out, BudgetPolicy(weekly_usd=weekly, agents_weekly_usd=share), warnings)
     _qa_app(env, out)
     _check(out, "controls", lambda: _controls(env, out, (resolved or {}).get("models") or []))
     return out

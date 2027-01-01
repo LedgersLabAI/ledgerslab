@@ -140,6 +140,8 @@ def words(state: str, ci: str, info: dict) -> tuple[str, str]:
     (31 Dec 2026). The commit status keeps one text for both, so it is not posted again."""
     desc, nxt = STATES[state][2:]
     if state == "pending":
+        if ci == "failed":
+            return "CI failed; waiting for review", "QA reviews this head and says what has to change."
         if ci != "passed":
             return "Waiting for CI before review", nxt
         if info["unread"]:
