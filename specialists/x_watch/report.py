@@ -223,7 +223,7 @@ def records(s: Summary) -> list[dict]:
                 "high": text[2], "confidence": confidence, "from": _day(s.start), "to": _day(s.end - 1), "note": note}
 
     out = [line("mentions", s.mentions, confidence="not enough" if s.mentions is None else "high",
-                note="X's own count, bots and adverts included")]
+                note="X's own count, bots included, reposts left out")]
     for name, x in (("negative_share", s.negative), ("positive_share", s.positive)):
         out.append(line(name, *((x.value, x.low, x.high) if x else (None,)), note=f"{s.people} people"))
     return out + [line("complaints_" + p, n, note="people, among the posts read") for p, n in s.problems]

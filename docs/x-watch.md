@@ -8,7 +8,7 @@ Try it: `python -m specialists.x_watch` prints an example.
 
 Each customer sets a list of companies and subjects. For each one, the summary gives:
 
-- **Mentions:** X's own count, against the period before. If any hour is missing, it says unknown.
+- **Mentions:** X's own count, bots included and reposts left out, against the period before. If any hour is missing, it says unknown.
 - **Mood:** the negative and positive shares among people whose mood could be told, each with a 95% range.
 - **Complaints:** payouts, locked accounts, fairness, hacks, outages, support, bonuses and settlement.
 - **Campaigns and launches:** and whether the company or other people say so.
@@ -63,7 +63,7 @@ Checked on 31 December 2026 against X's [pricing](https://docs.x.com/x-api/getti
 | `GET /2/tweets/counts/recent` | Posts in each full hour of the last week |
 | `GET /2/tweets/search/recent` | From 10 to 100 of the newest posts in a stretch of time, 10 by default |
 
-- `collect()` is meant to run every hour. For each topic it makes one request of each kind.
+- `collect()` is meant to run every hour. Write the daily summary just after midnight UTC, because a day-old reading goes unless X has shown the post again. For each topic it makes one request of each kind.
 - `daily_limit()` caps the requests and posts of each day. It counts them before asking, and a failed request still counts, because X may charge for it.
 - A reply it can't read, or that X marks as incomplete, is an error and never "no posts". The gap shows as unknown.
 - **Not confirmed:** the reply's field names. X's reference page and its examples differ (`post_count` and `tweet_count`, `post.fields` and `tweet.fields`). The code reads both names for counts, and asks with `tweet.fields`. The key check will settle it.
