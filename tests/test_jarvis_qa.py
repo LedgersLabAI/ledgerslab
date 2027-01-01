@@ -341,8 +341,8 @@ def test_two_tabs_each_keep_their_own_order(jarvis, world, two):  # noqa: F811
     world.gh.pulls[4] = pull(4)
     first, second = ask(jarvis, "run QA on pull request 4 of app, at most $1"), ask(jarvis, "run QA on every pull request of app, at most $7")
     assert first["reply"] == second["reply"] and first["question"] != second["question"]
+    assert "at most $7 on each" in ask(jarvis, "acme", recent=asked_which("x", second))["reply"]       # the later one first
     assert "number 4. It can spend at most $1." in ask(jarvis, "acme", recent=asked_which("x", first))["reply"]
-    assert "at most $7 on each" in ask(jarvis, "acme", recent=asked_which("x", second))["reply"]
     other = ask(jarvis, "run QA on app")
     res = respond(jarvis, "acme", {"recent": asked_which("x", other)}, can_write=True, owner="somebody else")
     assert "say it again in full" in res["reply"] and not res["proposal"]

@@ -270,6 +270,6 @@ def test_the_conversation_sends_back_the_questions_id(page):
             page.click("#kbd")
         page.fill("#ask-text", text)
         page.press("#ask-text", "Enter")
-        page.wait_for_function("document.querySelector('#ask-text').value === ''")
+        page.wait_for_function("() => document.querySelector('#ask-text').value === ''")
         page.wait_for_timeout(300)
     assert asked[1]["context"]["recent"][-1]["question"] == "q1"

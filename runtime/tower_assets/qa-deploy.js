@@ -254,19 +254,21 @@
         const waits = pulls && pulls.filter((p) => !p.draft && WAITING.includes(p.state)).length;
         const full = d.state === "on" && !why ? (pulls || []).filter((p) => p.limit_usd != null && p.limit_usd >= d.per_pr_usd) : [];
         const toggle = button(d.state === "on" ? "Pause" : "Resume", () => act(toggle, {repository: d.repository, state: d.state === "on" ? "paused" : "on"}));
+        const fixed = d.proved === false || d.yours === false;              // theirs to stop, not to change
         let armed = false;
         const remove = button("Remove", () => { if (!armed) { armed = true; remove.textContent = "Remove QA from it?"; setTimeout(() => { armed = false; remove.textContent = "Remove"; }, 6000); return; } act(remove, {repository: d.repository, state: "removed"}); }, "btn danger");
-        const fixIt = !why ? null : d.problem && d.problem.code !== "github" ? h("a", {class: "btn primary", href: at(1), text: "Connect it again"}) : d.proved === false ? null : /weekly limit/.test(why) ? button("Change the limit", edit(d), "btn primary") : again("Try again");
+        const fixIt = !why ? null : d.problem && d.problem.code !== "github" ? h("a", {class: "btn primary", href: at(1), text: "Connect it again"}) : d.proved === false ? null : /weekly limit/.test(why) && d.yours === false ? null : /weekly limit/.test(why) ? button("Change the limit", edit(d), "btn primary") : again("Try again");
         for (const b of [toggle, remove]) b.setAttribute("aria-label", b.textContent + " QA on " + d.repository);
         return h("article", {class: "qd-dep"}, h("header", {}, h("div", {}, h("b", {text: d.repository}), h("small", {class: "muted", text: [d.mode === "fix" ? "Reviews and fixes" : "Reviews only", d.only ? `only #${d.only}` : `every pull request into ${d.base}`, `${money(d.per_pr_usd)} each, ${money(d.weekly_usd)} a week`].join(" · ")})),
             d.state === "paused" ? badge("Paused", "warn") : why || late ? badge("Needs you", "warn") : working.length ? badge("Running", "live") : badge("Watching", "good")),
           why ? h("p", {class: "qd-why"}, h("span", {text: why.charAt(0).toUpperCase() + why.slice(1)}), fixIt) : null,
-          full.length ? h("p", {class: "qd-why"}, h("span", {text: `QA stopped on ${list(full.map((p) => "#" + p.number))}: the ${money(d.per_pr_usd)} limit for one pull request is used up. Raise it and QA goes on.`}), d.proved === false ? null : button("Change the limit", edit(d), "btn primary")) : null,
+          full.length ? h("p", {class: "qd-why"}, h("span", {text: `QA stopped on ${list(full.map((p) => "#" + p.number))}: the ${money(d.per_pr_usd)} limit for one pull request is used up.${d.yours === false ? "" : " Raise it and QA goes on."}`}), fixed ? null : button("Change the limit", edit(d), "btn primary")) : null,
           late ? h("p", {class: "qd-why"}, h("span", {text: "QA hasn’t started yet, though it was told to " + ago(d.issued_at) + "."}), again("Try again")) : null,
           ...working.map((l) => h("p", {}, h("a", {href: link("qa"), text: `#${l.pr}: ${l.stage}`}), l.reason ? h("span", {class: "muted", text: " · " + l.reason}) : null)),
           !working.length && !why && !late ? h("p", {class: "muted", text: d.state === "paused" ? "QA does nothing here until you resume it." : waits == null ? "Reading its pull requests…" : waits ? `${plural(waits, "pull request")} waiting for tests or a turn` : "Nothing waiting. QA looks again when a pull request changes."}) : null,
           d.proved === false ? h("p", {class: "qd-why"}, h("span", {text: "GitHub hasn’t confirmed lately that this repository is yours. Connect it again to change it. You can still pause or remove QA."}), h("a", {class: "btn primary", href: at(1), text: "Connect it again"})) : null,
-          h("div", {class: "btn-row"}, d.proved === false && d.state !== "on" ? null : toggle, d.proved === false ? null : button("Change", edit(d)), d.only && d.proved !== false ? button("Run on every pull request", edit(d, true)) : null, remove));
+          d.proved !== false && d.yours === false ? h("p", {class: "muted", text: "Somebody else set up QA here, so only they can change or resume it. You can pause or remove it. Once it is removed, you can deploy your own."}) : null,
+          h("div", {class: "btn-row"}, fixed && d.state !== "on" ? null : toggle, fixed ? null : button("Change", edit(d)), d.only && !fixed ? button("Run on every pull request", edit(d, true)) : null, remove));
       }
       function again(text) { const b = button(text, () => act(b, {}, "/api/jarvis/qa/run-now"), "btn primary"); return b; }
       function draw() {

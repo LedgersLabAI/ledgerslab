@@ -102,7 +102,7 @@ def test_the_answer_carries_its_questions_id(page):
     for text in ("pause QA on app", "acme"):
         page.fill("#ask-text", text)
         press(page, "Send")
-        page.wait_for_function("document.querySelector('#ask-text').value === ''")
+        page.wait_for_function("() => document.querySelector('#ask-text').value === ''")
         page.wait_for_timeout(300)
     assert asked[1]["recent"][-1]["question"] == "q1"
 

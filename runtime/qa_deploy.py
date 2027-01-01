@@ -424,6 +424,10 @@ class QADeployments:
                 "signatures": "checked" if self.key else "not checked", "now": self.clock()}
 
     # -- changing --------------------------------------------------------------
+    def changing(self):
+        """Held while deployments are looked at and then changed, so no other change comes between."""
+        return self._change
+
     def deploy(self, items, confirm, actor: str, workspace: str = "") -> dict:
         """Deploy, or change, QA on these repositories. ``confirm`` is the weekly total the
         operator was shown and said yes to: anything else is refused, and nothing is sent."""

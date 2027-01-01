@@ -7,6 +7,7 @@ as if it weren't there, and paid work needs the operator's switch.
 """
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import nullcontext
@@ -257,3 +258,106 @@ def test_switching_a_customer_off_or_removing_them_stops_their_qa(world, tmp_pat
     with pytest.raises(WorkspaceError, match="may still be running"):
         spaces.set_agents(workspace, False, "op")
     assert not spaces.may_run(workspace)
+
+
+@pytest.mark.parametrize("order", ["deploy", "resume"])
+@pytest.mark.parametrize("stop", ["off", "removed"])
+def test_switching_off_while_their_order_is_being_sent_still_stops_it(world, tmp_path, order, stop):  # noqa: F811
+    """The switch goes off after the order passed the check and before GitHub has it."""
+    spaces = Workspaces(str(tmp_path / "w.db"))
+    workspace = spaces.of({"via": "google", "id": "55"})
+    follow(spaces, lambda: world.host)
+    spaces.set_agents(workspace, True, "op")
+    mine = CustomerQA(world.host, workspace, OWNS, lambda: spaces.may_run(workspace))
+    if order == "resume":
+        put(world, mine)
+        world.at += 1
+        mine.set_state(REPO, "paused")
+    world.at += 1
+    publish, faults = world.host.channel.publish, []
+
+    def off():
+        try:
+            spaces.set_agents(workspace, False, "op") if stop == "off" else spaces.removed("google", "55")
+        except Exception as exc:  # noqa: BLE001
+            faults.append(exc)
+    admin = threading.Thread(target=off)
+
+    def slow(rec):
+        if rec["state"] == "on":
+            admin.start()
+            for _ in range(500):                          # the switch is saved while this is still being posted
+                if not spaces.may_run(workspace):
+                    break
+                time.sleep(0.01)
+            admin.join(0.3)                               # and its pause gets every chance to look too early
+        publish(rec)
+    world.host.channel.publish = slow
+    with pytest.raises(qd.DeployError, match="isn't switched on"):
+        put(world, mine) if order == "deploy" else mine.set_state(REPO, "on")
+    admin.join(10)
+    assert not admin.is_alive() and faults == [] and not spaces.may_run(workspace)
+    assert world.host.records(fresh=True)[REPO]["state"] == "paused"
+
+
+def test_switching_off_after_the_last_look_waits_for_the_order_and_stops_it(world, tmp_path):  # noqa: F811
+    """The lock alone: the order never notices the switch, and the pause still finds it."""
+    spaces = Workspaces(str(tmp_path / "w.db"))
+    workspace = spaces.of({"via": "google", "id": "55"})
+    follow(spaces, lambda: world.host)
+    spaces.set_agents(workspace, True, "op")
+    publish, admin = world.host.channel.publish, threading.Thread(target=lambda: spaces.set_agents(workspace, False, "op"))
+
+    def slow(rec):
+        if rec["state"] == "on":
+            admin.start()
+            admin.join(0.3)
+        publish(rec)
+    world.host.channel.publish = slow
+    put(world, CustomerQA(world.host, workspace, OWNS, True))
+    admin.join(10)
+    assert not admin.is_alive() and world.host.records(fresh=True)[REPO]["state"] == "paused"
+
+
+def test_a_customer_never_replaces_or_resumes_somebody_elses_qa(world, ann, tmp_path):  # noqa: F811
+    world.deploy(mode="fix", test_command="python -m pytest -q")
+    before = world.host.records(fresh=True)[REPO]
+    [seen] = ann.status()["deployments"]
+    assert seen["proved"] and seen["yours"] is False
+    with pytest.raises(qd.DeployError, match="Somebody else set up QA"):
+        put(world, ann)
+    assert world.host.records(fresh=True)[REPO] == before
+    j, _ = make_jarvis(tmp_path)
+    j.missions, j.qa_deploy = world.missions, world.host
+    res = customer_asks(j, ann, "run QA on pull request 3 of app", None, "s")
+    assert "Somebody else set up QA" in res["reply"] and not res["proposal"]
+    world.at += 1
+    assert ann.set_state(REPO, "paused")["sent"] == [REPO]                # it is their repository, so they can stop it
+    with pytest.raises(qd.DeployError, match="Somebody else set up QA"):
+        ann.set_state(REPO, "on")
+    assert "Somebody else set up QA" in customer_asks(j, ann, "resume QA on app", None, "s")["reply"]
+    world.at += 1
+    ann.set_state(REPO, "removed")
+    put(world, ann)
+    assert ann.status()["deployments"][0]["yours"] and world.host.records(fresh=True)[REPO]["mode"] == "review"
+
+
+def test_nobody_signed_in_is_never_taken_for_the_operator(tmp_path, world):  # noqa: F811
+    """The real way of telling who is asking, without the stand-in of ``site``."""
+    from runtime.tower import make_handler
+    j, _ = make_jarvis(tmp_path)
+    j.missions, j.qa_deploy = world.missions, world.host
+    world.deploy()
+    spaces = Workspaces(str(tmp_path / "w.db"))
+
+    class Nobody(make_handler(j.tower, {"127.0.0.1"}, None, {"session": None, "auth": None, "secure": False, "importer": None,
+                                                           "ingest_secret": b"", "team": {"workspaces": spaces}}, j, None)):
+        def __init__(self):                               # no socket: only who is asking
+            pass
+
+        def _member(self):
+            return None
+
+        def _operator(self):
+            return False
+    assert Nobody()._reach() == Reach("", frozenset()) and Nobody()._my_qa() is None

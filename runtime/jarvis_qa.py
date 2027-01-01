@@ -374,6 +374,9 @@ def _go(jarvis, qa, asked, say, page, propose, ui, which):
     text = _SPELT.sub(lambda m: m[1] + _NUMBERS[m[2].lower()], NOT_EVERY.sub(" ", asked["text"]))
     now = qa.records(fresh=True).get(repo.lower())
     now = now if now and now["state"] != "removed" else None
+    others = ""
+    if customer(qa) and now and not qa.set_up(now):
+        from .qa_customers import OTHERS as others
 
     if asked["do"] == "unsure":
         return say(f"I'm not sure what QA should do. Say “run QA on {repo}”, or “pause QA on {repo}”.")
@@ -387,6 +390,8 @@ def _go(jarvis, qa, asked, say, page, propose, ui, which):
                        f"“run QA on every pull request of {repo}” with the limit you want.")
         if asked["do"] == "on" and (why := _stopped(jarvis, qa, ui)):
             return say(why)
+        if asked["do"] == "on" and others:
+            return say(f"{repo}: {others}")
         return propose({"kind": "qa_state", "repository": repo, "state": asked["do"], "seen": now["issued_at"]},
                        f"This pauses QA on {repo}. A review that is running stops within a minute." if asked["do"] == "paused" else
                        f"This resumes QA on {repo}, {_scope(now)}.")
@@ -396,6 +401,8 @@ def _go(jarvis, qa, asked, say, page, propose, ui, which):
                    "The page is open if you want to look around.")
     if why := _stopped(jarvis, qa, ui):
         return say(why)
+    if others:
+        return say(f"{repo}: {others}")
     if LEFT_OUT.search(text):
         return say("QA can't leave out a single pull request. It reviews every one, or just the one you name. "
                    f"Say “run QA on pull request” with its number and “of {repo}”.")

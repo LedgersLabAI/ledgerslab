@@ -41,7 +41,7 @@ function show(w) {
     row.append(name, state);
     return row;
   }));
-  $("repositories-note").textContent = yours ? (w.agents ? "Connected. Nothing runs on them until you start an agent below." : "Connected. Agents are turned off for your workspace, so nothing runs on them.")
+  $("repositories-note").textContent = yours ? (w.agents ? "Connected. Agents are turned on for your workspace." : "Connected. Agents are turned off for your workspace, so you can't start one just now.")
     : found ? "Another workspace already uses these. Ask whoever set it up" + (w.install_url ? ", or choose others on GitHub." : ".")
     : connected && !w.install_url ? "None yet."
     : connected ? "None yet. Choose them on GitHub, then come back to this page."

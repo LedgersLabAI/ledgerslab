@@ -1302,7 +1302,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if not mine.workspace or jarvis.qa_deploy is None:
                 return None
             from .qa_customers import CustomerQA
-            return CustomerQA(jarvis.qa_deploy, mine.workspace, mine.repositories, team["workspaces"].may_run(mine.workspace))
+            return CustomerQA(jarvis.qa_deploy, mine.workspace, mine.repositories,
+                              lambda: team["workspaces"].may_run(mine.workspace))
 
         def _qa_deploy(self, act):
             """What it reads names repositories, and what it sends spends money: see ``_my_qa``."""

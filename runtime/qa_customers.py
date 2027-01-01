@@ -20,6 +20,8 @@ from .qa_deploy import WORKSPACE, DeployError
 NOT_YOURS = "That repository isn't connected to your account. Connect it on GitHub, then try again."
 NOT_ON = "QA isn't switched on for your account yet, so you can't start it just now."
 REVIEW_ONLY = "QA can only review for now. It can't push fixes to your repositories yet."
+OTHERS = ("Somebody else set up QA on that repository, so only they can change or resume it. You can pause or remove it. "
+          "Once it is removed, you can deploy your own.")
 AGAIN_S = 60
 _REPO_FIRST = re.compile(r"([\w.-]+/[\w.-]+): ")
 SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_app", "only", "per_pr_usd", "weekly_usd",
@@ -27,20 +29,30 @@ SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_
 
 
 class CustomerQA:
-    def __init__(self, qa, workspace: str, repositories, may_spend: bool):
+    def __init__(self, qa, workspace: str, repositories, may_spend):
+        """``may_spend``: whether their agents are switched on. A callable is asked again each time."""
         if not WORKSPACE.fullmatch(workspace or ""):
             raise ValueError("a customer's QA needs their workspace")
-        self._qa, self.workspace, self.may_spend = qa, workspace, may_spend is True
+        self._qa, self.workspace = qa, workspace
+        self._may = may_spend if callable(may_spend) else lambda: may_spend
         self.repositories = frozenset((int(i), str(r).lower()) for i, r in repositories)
         self._names = {r for _, r in self.repositories}
         self.channel, self.missing, self.missions = qa.channel, [], qa.missions
+
+    @property
+    def may_spend(self) -> bool:
+        return self._may() is True
 
     # -- what is theirs ----------------------------------------------------------
     def _proved(self, rec: dict) -> bool:
         return (rec["installation"], rec["repository"]) in self.repositories
 
     def _theirs(self, rec: dict) -> bool:
-        return self._proved(rec) or rec.get("workspace") == self.workspace
+        return self._proved(rec) or self.set_up(rec)
+
+    def set_up(self, rec: dict) -> bool:
+        """Whether their own workspace deployed it, rather than somebody else who has the repository."""
+        return rec.get("workspace") == self.workspace
 
     def _prove(self, installation, repository) -> None:
         try:
@@ -80,7 +92,7 @@ class CustomerQA:
         # Which settings a host is missing is its operator's business.
         out.update(missing=[], may_spend=self.may_spend, customer=True)
         # Who else deployed it, and as whom, isn't shown: only what it does, and whether it's theirs to change.
-        out["deployments"] = [{**{k: d.get(k) for k in SHOWN}, "proved": self._proved(d)} for d in out["deployments"]]
+        out["deployments"] = [{**{k: d.get(k) for k in SHOWN}, "proved": self._proved(d), "yours": self.set_up(d)} for d in out["deployments"]]
         return out
 
     def installations(self) -> dict:
@@ -123,6 +135,24 @@ class CustomerQA:
         return out
 
     # -- changing ----------------------------------------------------------------
+    def _start(self, send) -> dict:
+        """Send an order that spends. Nothing else changes a deployment between the look at their switch
+        and the order being in force: a switch-off that comes meanwhile waits for it (``pause_workspace``)
+        and then finds it. It is also looked at again afterwards, so nobody is told QA started when it didn't."""
+        with self._qa.changing():
+            self._paid()
+            done = send()
+            if self.may_spend:
+                return done
+            try:
+                left = pause_workspace(self._qa, self.workspace, "administrator")["failed"]
+            except DeployError as exc:
+                left = [{"error": str(exc)}]
+        if left:
+            raise DeployError("QA was switched off for your account just now, and pausing it wasn't confirmed: "
+                              + left[0]["error"] + ". Press Pause to stop it.", 502)
+        raise DeployError(NOT_ON, 403)
+
     def deploy(self, items, confirm, actor: str = "") -> dict:
         self._paid()
         for it in items if isinstance(items, list) else []:
@@ -131,19 +161,35 @@ class CustomerQA:
             self._prove(it.get("installation"), it.get("repository"))
             if it.get("mode") != "review":
                 raise DeployError(REVIEW_ONLY, 403)
-        return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
+
+        def send():
+            now = self._qa.records(fresh=True)
+            for it in items if isinstance(items, list) else []:
+                rec = now.get(str(it["repository"]).lower())
+                if rec is not None and rec["state"] != "removed" and not self.set_up(rec):
+                    raise DeployError(f"{rec['repository']}: {OTHERS}", 409)
+            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
+        return self._start(send)
 
     def set_state(self, repository, state: str, actor: str = "", seen: float | None = None) -> dict:
         self._ready()
         rec = self.records(fresh=True).get(str(repository or "").lower())
         if rec is None or rec["state"] == "removed":
             raise DeployError("QA isn't deployed on that repository.", 404)
-        if state not in ("paused", "removed"):
-            self._paid()
+        if state in ("paused", "removed"):
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+
+        def send():
+            rec = self.records(fresh=True).get(str(repository).lower()) or {"state": "removed"}
+            if rec["state"] == "removed":
+                raise DeployError("QA isn't deployed on that repository.", 404)
             self._prove(rec["installation"], rec["repository"])
+            if not self.set_up(rec):
+                raise DeployError(OTHERS, 409)
             if rec["mode"] != "review":
                 raise DeployError(REVIEW_ONLY, 403)
-        return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+        return self._start(send)
 
     def run_now(self) -> dict:
         self._paid()
@@ -163,11 +209,12 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
         if why := qa.cut_off():
             raise DeployError(why, 503)
         return done
-    for name, rec in qa.records(fresh=True).items():
-        if rec.get("workspace") == workspace and rec["state"] == "on":
-            one = qa.set_state(name, "paused", actor)
-            done["sent"] += one["sent"]
-            done["failed"] += one["failed"]
+    with qa.changing():                          # an order that is being sent now is in force, or refused, first
+        for name, rec in qa.records(fresh=True).items():
+            if rec.get("workspace") == workspace and rec["state"] == "on":
+                one = qa.set_state(name, "paused", actor)
+                done["sent"] += one["sent"]
+                done["failed"] += one["failed"]
     return done
 
 

@@ -27,7 +27,8 @@ Say or type it to Quadrahelm instead: "connect to my app repository", "run QA on
 Somebody who signs in with their own account uses the same page and the same words, on their own repositories only. Every read and every change goes through [`runtime/qa_customers.py`](../runtime/qa_customers.py), which is worked out again on each request:
 
 - **Theirs** means a repository that GitHub has proved they administer, or one that their own workspace deployed QA on. Anything else answers as if it weren't there. Once the proof runs out they can still pause or remove what they deployed, but not start, change or read results.
-- **Spending** needs the operator's switch for that account. Without it, a customer can connect, choose and set limits, but Deploy is refused and nothing is spent. Switching it off pauses what they deployed (`pause_workspace`).
+- **Spending** needs the operator's switch for that account. Without it, a customer can connect, choose and set limits, but Deploy is refused and nothing is spent. Switching it off pauses what they deployed (`pause_workspace`), including an order being sent at that moment: the two never run at once, and the switch is read again once the order is in force.
+- **Somebody else's QA** on a repository they also administer, such as the operator's, can be paused or removed by them, but not changed, resumed or replaced.
 - **Reviews only.** Fixing would run commands that the customer writes, beside keys that aren't theirs, so the server refuses it.
 - **Asking** has its own routes, `/api/jarvis/qa/ask` and `/api/jarvis/qa/confirm`. No model reads the message, and the operator's orders can't be reached from there. Only the person who was offered an order can confirm it.
 - A customer can tell QA to look now once a minute. That only brings the next timed look forward for everybody: it carries no order, and each deployment runs as it was confirmed. Missing host settings are never named to them.
