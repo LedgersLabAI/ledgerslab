@@ -425,6 +425,10 @@ class CredentialBroker:
     def __repr__(self):
         return "CredentialBroker(<redacted>)"
 
+    def forget(self) -> None:
+        """Ask GitHub again at the next use: a permission may just have been allowed there."""
+        self._cache = None
+
     def _installation(self, iid: int) -> dict:
         # The registry is checked on every call; only GitHub's installation
         # list is cached briefly, so many tenants don't page it per token.
