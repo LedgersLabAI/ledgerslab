@@ -549,6 +549,7 @@ def failing_last(providers: list, missed: dict) -> list:
 
 
 NO_CREDIT = "OpenRouter says that a spending limit on QA's key or workspace is used up"
+LAYER_WEEK = "the AJ LLM Layer says that this app's weekly limit there is used up, or too little is left for one call"
 KEY_WIDE = {"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget"}
 PAYMENT_WAIT_S = 3600       # a vendor whose call was refused payment is asked again for the same head after this
 
@@ -1065,7 +1066,7 @@ def costs(measured: float | None, counted: float, limit: float) -> str:
 def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measured: float | None,
                    secret: bytes, record: dict, limit: float = PER_PR_USD, signoff: bool = False,
                    mut: dict | None = None, chosen_by: str = "", counted: float | None = None,
-                   check: str = REQUIRED_CHECK) -> str:
+                   check: str = REQUIRED_CHECK, notice: str = "") -> str:
     model = r.model.split("/")[-1]
     verdict = "pass" if r.verdict == "pass" else "changes"
     kind = "Final sign-off by a third vendor" if signoff else "Independent QA review"
@@ -1080,6 +1081,8 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
                   f"`{safe(t['vendor'])}/{safe(t['model'].split('/')[-1])}`"
                   + (f", {t['files']} file{'' if t['files'] == 1 else 's'}" if t["files"] else "")
                   + f": {'pass' if t['verdict'] == 'pass' else 'changes'}" for t in r.team]
+    if notice:
+        lines += ["", f"> **Backup used.** {safe(notice)}"]
     if record.get("verdict") == "advisory":
         lines[0] = f"## Advisory QA review (Quadrahelm QA · `{safe(r.vendor)}/{safe(model)}`) of {head}"
         lines[2] = f"**Advisory only** · round {rnd} · CI `{safe(check)}`: {ci} · author: {author}"
@@ -1347,6 +1350,7 @@ class Context:
     once: str = ""
     ends: float | None = None      # when this pass must be over, by ``clock``; None: no limit
     team: bool = False             # a large change is reviewed by several vendors at once (runtime/qa_team.py)
+    notice: str = ""               # said on every review of this pass, such as "the backup was used"
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
 
     def say(self, pr: int, body: str) -> None:
@@ -1361,6 +1365,8 @@ class Context:
         """Stop switches and administrator controls, before every paid call and push."""
         if self.stopped and self.stopped():
             raise Deferred("stopped")
+        if getattr(getattr(provider, "watch", None), "down", False):
+            raise Deferred("the AJ LLM Layer stopped answering; a later pass goes on")
         if self.gate is not None:
             reason = (self.gate.execution_block("ledgerslab", AGENT)
                       or self.gate.request_block(getattr(provider, "name", "") or provider.vendor,
@@ -1413,6 +1419,13 @@ def _moved(ctx: Context, pr: dict, head: str, result, spend: Spend, kind: str) -
                                         "cost_usd": result.cost_usd, "at": ctx.clock()}, remainder=True)))
     return {"pr": n, "status": f"deferred: the head {'moved during' if status == 'moved' else 'was not confirmed after'}"
                                " the review", "vendor": result.vendor}
+
+
+def _look(provider) -> None:
+    """After a failed call through the AJ LLM Layer: does the Layer itself still answer?"""
+    watch = getattr(provider, "watch", None)
+    if watch is not None:
+        watch.look()
 
 
 def _route(providers: list) -> str:
@@ -1648,10 +1661,11 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
             if no_credit(exc):
                 if getattr(exc, "possibly_billed", False):
                     spend.add(reported_charge(exc), worst)
-                raise NoCredit(NO_CREDIT) from None
+                raise NoCredit(limit_said(exc)) from None
             errors += 1
             qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked")
             _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
+            _look(provider)          # ctx.check then stops the next request if the Layer itself is gone
             continue
         spend.add(cost, worst)
         qa_progress.update("Sign-off" if signoff else "Review",
@@ -1881,7 +1895,7 @@ def step(ctx: Context, pr: dict) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
-                              check=ctx.required_check))
+                              check=ctx.required_check, notice=ctx.notice))
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
     _came_back(ctx, n, record)
@@ -1944,7 +1958,7 @@ def _signoff(ctx: Context, pr: dict, last: dict, history: list) -> dict:
     ctx.say(n, review_comment(result, head, rnd, ci, ", ".join(last.get("authors") or []) or "unknown",
                               _measured(history, spend.measured), ctx.secret, record, ctx.per_pr_usd,
                               signoff=True, counted=round(total + spend.counted, 4),
-                              check=ctx.required_check))
+                              check=ctx.required_check, notice=ctx.notice))
     if result.verdict == "pass":
         _learn(ctx, pr, [r for r in history if r.get("kind") == "review"],
                [r for r in history if r.get("kind") == "fix"])
@@ -2178,13 +2192,13 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if incurred() and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
             # The shared budget or the key's limit ran out under it: that says nothing about this fixer.
             ctx.say(n, note_comment("fix stopped, not pushed", "the next call of the fix by "
-                                    f"`{provider.vendor}` was " + (f"not answered: {NO_CREDIT}" if broke else
+                                    f"`{provider.vendor}` was " + (f"not answered: {limit_said(exc)}" if broke else
                                     f"not sent ({safe(str(exc)[:120])})") + ", after "
                                     f"{counted.completed} model call(s). Nothing was pushed. Its cost so "
                                     f"far is {money(charged()['cost_usd'])}, and it stays on this pull request's record.", ctx.secret,
                                     {**base_record, "pushed": None, **charged(), "ok": False, "stopped": True,
                                      "reason": "budget"}))
-            raise (NoCredit(NO_CREDIT) if broke else Deferred(f"not sent: {exc}"[:160])) from None
+            raise (NoCredit(limit_said(exc)) if broke else Deferred(f"not sent: {exc}"[:160])) from None
         if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred():
             _return_slot(ctx, n, spend, sent=False)
             # Refused or unreachable with nothing spent and nothing possibly billed:
@@ -2233,10 +2247,18 @@ def refused_payment(exc) -> bool:
 
 
 def no_credit(exc) -> bool:
-    """OpenRouter names a limit that covers every vendor here: asking another is pointless."""
+    """OpenRouter or the AJ LLM Layer names a limit that covers every vendor here: asking another
+    is pointless."""
     from .providers import ProviderError
+    if limit_said(exc) == LAYER_WEEK:
+        return True
     return (isinstance(exc, ProviderError) and getattr(exc, "status", None) in (402, 403)
             and str(exc).startswith("openrouter ") and getattr(exc, "limit", "") in KEY_WIDE)
+
+
+def limit_said(exc) -> str:
+    """Whose limit ended the pass. Only the Layer's own refusal carries this mark (``AJLayerProvider``)."""
+    return LAYER_WEEK if getattr(exc, "limit", "") == "layer_app_week" else NO_CREDIT
 
 
 def failure_reason(exc) -> str:
@@ -2280,6 +2302,7 @@ class _Counted:
                 # Sent, so possibly billed: it counts at its worst case even if the
                 # agent retries or gives up (QA on #227, B3).
                 self._spend.add(reported_charge(exc), worst)
+            _look(self._p)
             raise
         self.completed += 1
         if self._spend is not None:
@@ -2530,7 +2553,7 @@ def run(ctx: Context, only: int | None = None, base: str = "staging") -> list[di
                 qa_progress.update("Waiting", "Waiting for room in this repository’s limit for one pass")
             else:
                 shown.result(res)
-        if res.get("status") in ("deferred: stopped", f"deferred: {NO_CREDIT}"):
+        if res.get("status") in ("deferred: stopped", f"deferred: {NO_CREDIT}", f"deferred: {LAYER_WEEK}"):
             halted.set()                  # no other pull request is started
         return res
     lanes = min(max(1, ctx.lanes), len(prs) or 1)
