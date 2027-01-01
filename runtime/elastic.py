@@ -43,7 +43,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable
 
-from .budget import WEEK_SECONDS, Budget, BudgetRefused, Reservation
+from .budget import CALL_ATTRIBUTION, WEEK_SECONDS, Budget, BudgetRefused, Reservation
 from .store import Store, StaleLease
 from .workforce import task_budget, task_size
 
@@ -1094,7 +1094,12 @@ class LeaseBudget:
         if canonical_model(model if "/" in model else f"{provider}/{model}") != self._claim.model:
             raise BudgetRefused(f"{model} is not the model this lease was issued to")
         self._beat()
-        res = self._budget.reserve(provider, model, prompt, max_output_tokens, self.key)
+        # Who asks, and for which job: the administrator's model list and budgets go by both.
+        token = CALL_ATTRIBUTION.set((self._claim.agent, TOWER_FUNCTION[self._claim.role]))
+        try:
+            res = self._budget.reserve(provider, model, prompt, max_output_tokens, self.key)
+        finally:
+            CALL_ATTRIBUTION.reset(token)
         self.calls += 1
         self._held.add(res.id)
         return res
