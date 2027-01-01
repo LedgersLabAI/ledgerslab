@@ -410,7 +410,21 @@ def test_a_search_reads_no_more_than_it_may_show(branch):
     assert ws._read(["cat", "a"], 1000) == ("x" * 1000, False)
     assert ws.search("xx").endswith("x\n(cut short: narrow the search)")
     with pytest.raises(WorkspaceError, match="grep failed"):
-        ws.search("[")
+        ws._read(["grep", "-E", "[", "a"], 1000)
+
+
+@pytest.mark.parametrize("pattern, found", [
+    ("ALPHA|BETA", "12"), ("ALPHA\\|BETA", "12"), ("run\\(x?\\)", "3"), ("run(", "3"),
+    ("f(x)", "5"), ("f(x)\nBETA", "25"), ("list[0]", "4"), ("[", "4"), ("GAMMA|DELTA", "")])
+def test_a_search_understands_what_models_write(branch, pattern, found):
+    """a|b used to find nothing, and say so, which an agent took for an answer."""
+    ws, *_ = branch
+    lines = ["ALPHA", "BETA", "run()", "list[0]", "f(x)"]
+    (ws.root / "b").mkdir()
+    (ws.root / "b" / "f").write_text("\n".join(lines) + "\n")
+    shown = "".join(f"b/f:{n}:{line}\n" for n, line in enumerate(lines, 1) if str(n) in found)
+    for path in ("b", "b/f"):
+        assert ws.search(pattern, path) == (shown or "(no matches)")
 
 
 @pytest.mark.rule("RSI-4")
@@ -449,7 +463,7 @@ def test_a_file_that_copies_or_names_a_held_out_item_cannot_be_opened(branch, co
     for path in ("copy.md", "guide.md"):
         with pytest.raises(WorkspaceError, match="protected"):
             ws.read(path)
-    assert ws.search("CONTENT\\|SECRET") == ws.search("SECRET", ".") == "(no matches)"
+    assert ws.search("CONTENT|SECRET") == ws.search("SECRET", ".") == "(no matches)"
     assert ws.run("ls")[1].split() == ["bench", "tower.py"]
     assert not {"copy.md", "guide.md"} & {*ws.list().split(), *ws.changed_files()}
     shutil.rmtree(ws.root / "bench")                  # only the mention is left

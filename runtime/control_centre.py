@@ -369,4 +369,4 @@ class ControlCentre:
 
 
 def _function(name):
-    return {"ready": "build", "review:1": "improve", "review:2": "verify"}.get(name, name)
+    return {"ready": "build", "review:1": "improve", "review:2": "verify", "redteam": "verify"}.get(name, name)

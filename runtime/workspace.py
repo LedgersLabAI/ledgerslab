@@ -287,7 +287,21 @@ class Workspace:
 
     def search(self, pattern: str, rel: str = ".") -> str:
         p = self._path(rel)
-        grep = ["grep", "-nIH", "--exclude-dir=.git", "-m", "20", "-e", pattern]
+        # Models write a|b and f(x)?, so patterns are extended ones; a\|b still means either, as
+        # before. They also write code as it stands, such as f(x) or "run(", so that is looked
+        # for too, and alone when it isn't a valid pattern.
+        literal = "\n".join(re.escape(line) for line in pattern.split("\n"))
+        kind, wanted = ("-G", [pattern]) if "\\|" in pattern else ("-E", [pattern, literal])
+        try:
+            valid = subprocess.run(["grep", kind, "-e", pattern, os.devnull], timeout=10,
+                                   capture_output=True).returncode < 2
+        except subprocess.TimeoutExpired:
+            raise WorkspaceError("the search pattern takes too long: use a simpler one") from None
+        if not valid:
+            kind, wanted = "-F", [pattern]
+        grep = ["grep", kind, "-nIH", "--exclude-dir=.git", "-m", "20"]
+        for each in wanted:
+            grep += ["-e", each]
         if self.hidden and p.is_dir():
             # grep never opens a hidden file: filtering its output could be fooled.
             files = self._visible_files(p)
