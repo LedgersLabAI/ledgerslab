@@ -655,6 +655,8 @@ class ControlGate:
             _, s = self.state()
         except ControlUnavailable as exc:
             raise ControlBlocked(f"controls unavailable: {exc}") from None
+        # Callers may name the stage or the agent's mode: the red team has no function of its own.
+        function = FUNCTION_OF_STAGE.get(function, function)
         project = project_of(task, self.repos)
         block = None
         if s["master_stop"]:
