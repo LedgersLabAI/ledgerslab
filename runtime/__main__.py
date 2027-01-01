@@ -113,6 +113,7 @@ def _refuse_caliber_paid() -> int | None:
 
 
 def cmd_smoke(args) -> int:
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     if _env_stop():
         _emit({"stopped": True})
         return 3
@@ -120,21 +121,25 @@ def cmd_smoke(args) -> int:
         return refused
     store = _store(args)
     budget = Budget(store, BudgetPolicy.from_env())
-    providers = [make_provider(n, budget) for n in args.providers.split(",")]
+    try:
+        providers = layer_team(os.environ, budget)
+    except ValueError as exc:
+        _emit({"error": str(exc)[:200]})
+        return 2
     limits, _ = _limit_guard(providers)
     results = {}
     for p in providers:
         try:
             c = p.complete("You are a connectivity check.", "Reply with exactly: OK",
                            max_tokens=args.max_tokens, task="smoke")
-            results[p.name] = {"ok": True, "model": c.model, "vendor": c.vendor,
+            results[p.pin] = {"ok": True, "model": c.model, "vendor": c.vendor,
                                "replied_ok": "ok" in c.text.lower(),
                                "input_tokens": c.input_tokens,
                                "output_tokens": c.output_tokens,
                                "estimated_usd": None if c.cost_usd is None
                                else round(c.cost_usd, 6)}
         except (BudgetRefused, ProviderError) as exc:
-            results[p.name] = {"ok": False, "model": p.model, "error": str(exc)}
+            results[p.pin] = {"ok": False, "model": p.model, "error": str(exc)}
     _emit({"results": results, "provider_limits": limits, "usage": budget.usage_report()})
     return 0 if all(v["ok"] for v in results.values()) else 2
 
@@ -152,6 +157,7 @@ def cmd_limits(args) -> int:
 
 
 def cmd_pilot(args) -> int:
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     from .pilot import backlog_metrics, review_pilot
     if _env_stop():
         _emit({"stopped": True})
@@ -167,7 +173,11 @@ def cmd_pilot(args) -> int:
     if args.review:
         store = _store(args)
         budget = Budget(store, BudgetPolicy.from_env())
-        providers = [make_provider(n, budget) for n in ("openai", "anthropic", "openrouter")]
+        try:
+            providers = layer_team(os.environ, budget)
+        except ValueError as exc:
+            _emit({"error": str(exc)[:200]})
+            return 2
         out["provider_limits"], _ = _limit_guard(providers)
         if len({p.vendor for p in providers}) < 3:
             _emit({"error": "three distinct underlying vendors required"})
@@ -220,6 +230,7 @@ def cmd_recon(args) -> int:
 
 def cmd_agent(args) -> int:
     """Advance the one task labelled agent-task as far as the gates allow."""
+    from .mission_run import layer_team            # Caliber is private: the AJ LLM Layer, never a provider directly
     from .caliber import advance
     from .github_app import select_installation, write_client
     if _env_stop():
@@ -246,9 +257,13 @@ def cmd_agent(args) -> int:
     login = app.app()["slug"] + "[bot]"
     store = Store(args.state, lease_ttl=3600)
     budget = Budget(store, BudgetPolicy.from_env())
-    providers = [make_provider(n, budget) for n in ("openai", "anthropic", "openrouter")]
+    try:
+        providers = layer_team(os.environ, budget)
+    except ValueError as exc:
+        _emit({**out, "error": str(exc)[:200]})
+        return 2
     for p in providers:
-        if p.name == "anthropic":
+        if p.pin == "anthropic":
             p.effort = "medium"
     out["provider_limits"], _ = _limit_guard(providers)
     if args.slots is not None and args.slots != 1:
@@ -333,7 +348,7 @@ def cmd_dispatch(args) -> int:
     from .live_pilot import STAGING, advance_pilot, ensure_staging
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .budget import WEEK_SECONDS
-    from .pilot_spend import pilot_providers, weekly_aggregate
+    from .agent_layer import agent_providers, agent_team, tell, week_used
     from .projects import dispatch_project
 
     if _env_stop():
@@ -433,7 +448,7 @@ def cmd_dispatch(args) -> int:
             if open_flag(gh, "team:stop"):
                 raise AppAuthError("pilot task stopped, held or lease expired")
             store = Store()
-            checked = pilot_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
+            checked = agent_providers(os.environ, Budget(store, policy, prices={}, enabled=False),
                                       workforce=autonomous and project.base_branch == STAGING)
             weekly_remaining_usd = round(checked[0].verify_cap(), 4)
             _emit({"verified_repository_gates": True, "verified_pilot_installation": True,
@@ -454,12 +469,16 @@ def cmd_dispatch(args) -> int:
         loaded, billing = [], {}
 
         def weekly_usage():
-            return round(float(weekly_aggregate(loaded[0].metadata("/api/v1/key"))), 6)
+            return round(week_used(loaded[0]), 6)
 
         def load_providers(*, workforce):
             if budget.spent(since=store.clock() - WEEK_SECONDS) >= policy.weekly_cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = pilot_providers(os.environ, budget, workforce=workforce)
+            team = agent_team(os.environ, budget, workforce=workforce)
+            loaded[:] = team.providers
+            if team.notice:
+                billing["backup"] = team.notice
+                tell(gh, args.issue, team.notice, login)
             billing["provider_weekly_usage_before_usd"] = weekly_usage()
             return loaded
 
@@ -551,11 +570,18 @@ def pause_advice(report: dict) -> str:
                 "start afresh, or narrow the issue.")
     if kind == "scout":
         return ("The scout read this task before any spend and found it asks for changes to "
-                "files the agents may not edit. Make that change in a human-reviewed PR or "
+                "files the agents may not edit, or says its own work is protected or held. "
+                "Make that change in a human-reviewed PR or "
                 "reword the issue (editing it restarts the task), or add the `scout:skip` "
                 "label if the scout misread it, then remove `needs-human`. Removing "
                 "`needs-human` alone pauses it again. `scout:skip` skips only this free "
                 "check: the agents still cannot edit protected files.")
+    if kind == "impossible" and "gave up" in str(report.get("error") or ""):
+        return ("Builders from two vendors read the task and gave up, so no further vendor was "
+                "paid to try. It may need a file the agents may not edit, or be unclear. A "
+                "maintainer can reword or narrow the issue (editing it restarts the task), or "
+                "build it in a human-reviewed PR. Removing `needs-human` alone hands it to one "
+                "more vendor, if one is left.")
     if kind == "impossible":
         return ("A test the agents may not edit kept failing for builders from two vendors, "
                 "so the task cannot be finished as written and no further vendor was tried. "
@@ -718,6 +744,7 @@ def cmd_missions(args) -> int:
     from .handover import approved_issue
     from .live_pilot import advance_pilot
     from .mission_records import RecordError
+    from .agent_layer import on_layer
     from .mission_run import (MissionConfig, discover, installation_for, layer_team, layer_week, policy_for,
                               project_for, record_for, uses_layer, verify_context, week_spend)
     from .pilot_gates import verify_branch_rules
@@ -788,7 +815,7 @@ def cmd_missions(args) -> int:
         approved_issue(gh, args.issue, task["digest"], authors)   # unchanged since approval
         lab = BudgetPolicy.from_env()
         policy = policy_for(rec, lab)
-        private = uses_layer(gh)
+        via_layer = uses_layer(gh) or on_layer(os.environ)      # private code always goes through the Layer
         lock = open(os.path.realpath(args.state) + ".missions.lock", "a")
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -802,11 +829,11 @@ def cmd_missions(args) -> int:
                                   if same_repo(r["repository"], rec["repository"])],
                              login, secret, started - WEEK_SECONDS)
         cap = policy.weekly_cap
-        if private:
+        if via_layer:
             share = lab.missions_weekly_usd if lab else None
             if share is None:
-                raise ValueError("a private repository needs missions_weekly_usd in LEDGERSLAB: the most its "
-                                 "builds may spend on the AJ LLM Layer in a week")
+                raise ValueError("builds through the AJ LLM Layer need missions_weekly_usd in LEDGERSLAB: the most "
+                                 "they may spend on the AJ LLM Layer in a week")
             everywhere = layer_week(app, list(records.values()), login, secret, started - WEEK_SECONDS)
             cap = min(cap, earlier + max(0.0, share - everywhere))
         if earlier >= cap:
@@ -826,14 +853,14 @@ def cmd_missions(args) -> int:
                 raise AppAuthError("missions require the three pilot models")
             if week_total() >= cap:
                 raise ValueError("weekly budget exhausted")
-            loaded[:] = (layer_team(os.environ, budget) if private
+            loaded[:] = (layer_team(os.environ, budget) if via_layer
                          else pilot_providers(os.environ, budget, workforce=False))
             return loaded
 
         def reserve(usd):
             if not loaded or week_total() + usd > cap:
                 return False
-            if private:
+            if via_layer:
                 return True              # the week was checked above; the Layer has no key limit to ask
             try:
                 return loaded[0].verify_cap() >= usd
@@ -934,7 +961,8 @@ def cmd_tower(args) -> int:
                       budget_policy=policy, historical_usage=history,
                       refresh_seconds=45 if token else 90)
         jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token))
-        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice)
+        from .bugs import bug_log_from_env
+        serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
         pass
     except ValueError as exc:
@@ -1110,6 +1138,74 @@ def cmd_control(args) -> int:
         return 2
 
 
+def cmd_lessons(args) -> int:
+    """The team's lessons: list them with their references, say what became of them on
+    one task, judge them on paired results, or post a new wording of one. Free. A new wording waits for a trusted person's thumbs-up, like any
+    lesson, so this command decides nothing by itself."""
+    from . import elastic_cli
+    from .autonomous import apply, settings
+    from .memory import Lesson, Memory, lesson_outcomes, regressions
+
+    def switch(env):
+        if env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_REF") != "refs/heads/main":
+            raise ValueError("lessons are read and replaced only by the approved workflow on main")
+        if _env_stop():
+            raise ValueError("LEDGERSLAB_STOP is set")
+    try:
+        apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        ctx = elastic_cli.setup(os.environ, paid=False, switch=switch, comments_only=True)
+        memory = Memory(ctx.gh, ctx.login, ctx.secret, trusted=ctx.authors)
+        if args.lessons_command == "add":
+            elastic_cli._check_stop(ctx)
+            new = Lesson(text=args.text, kind="correction", status="unverified", confidence=0.8,
+                         applies_to=[f.strip() for f in args.files.split(",") if f.strip()][:20],
+                         evidence={"issue": args.number, "source": "a person's correction"})
+            if not memory.record(new):
+                raise ValueError("not recorded: the text is empty, already a lesson, or reads like a standing "
+                                 "rule. A standing rule belongs in the repository's rule files")
+            _emit({"recorded": new.ref, "next": "a trusted person confirms it with a thumbs-up on its comment"})
+            return 0
+        if args.lessons_command == "replace":
+            elastic_cli._check_stop(ctx)
+            new = memory.replace(args.ref, args.text)
+            _emit({"recorded": new.ref, "replaces": args.ref, "next": "a trusted person confirms it "
+                   "with a thumbs-up on its comment; until then the current lesson stays in use"})
+            return 0
+        if args.lessons_command == "outcomes":
+            from .handover import Journal, task_digest
+            issue = ctx.gh.get(f"{ctx.gh.base}/issues/{args.issue}")
+            journal = Journal(ctx.gh, args.issue, task_digest(ctx.gh.repo, issue), ctx.login, ctx.secret,
+                              task=issue)
+            _emit({"issue": args.issue, **lesson_outcomes(journal.read())})
+            return 0
+        if args.lessons_command == "judge":
+            found = regressions(json.loads(Path(args.results).read_text()))
+            if args.flag:
+                elastic_cli._check_stop(ctx)
+                for item in found:
+                    item["flagged"] = memory.flag(dict(item))
+            _emit({"lessons": found})
+            return 0
+        _emit({"lessons": [{"ref": x.ref, "status": x.status, "replaces": x.supersedes or None,
+                            "issue": x.evidence.get("issue"), "text": x.text} for x in memory.read()]})
+        return 0
+    except (AppAuthError, ProviderError, ValueError, KeyError, RuntimeError, OSError) as exc:
+        _emit({"error": str(exc)})
+        return 2
+
+
+def cmd_qa_reported(args) -> int:
+    """``qa``, telling Quadrahelm what it is doing (runtime/qa_progress.py). The free
+    status pass reviews nothing, so it reports nothing."""
+    if getattr(args, "pending_only", False):
+        return cmd_qa(args)
+    from . import qa, qa_progress
+    with qa_progress.reporting(os.environ, run_timeout=qa.PASS_S) as progress:
+        code = cmd_qa(args)
+        progress.failed = code != 0
+    return code
+
+
 def cmd_qa(args) -> int:
     """Quadrahelm QA (#220): review every open pull request into staging, fix
     what an independent reviewer finds, and review again until it passes.
@@ -1118,9 +1214,10 @@ def cmd_qa(args) -> int:
     from .github_app import select_installation, write_client
     from .pilot_gates import verify_github_gates, verify_pilot_installation, verify_workflow_context
     from .projects import dispatch_project
-    from . import qa, qa_repos
+    from . import qa, qa_progress, qa_repos
     ends = time.time() + qa.PASS_S
     if os.environ.get("LEDGERSLAB_QA", "").strip().lower() != "on":
+        qa_progress.outcome("off")
         _emit({"qa": "off", "hint": "set the repository variable LEDGERSLAB_QA to on"})
         return 0
     pending_only = bool(getattr(args, "pending_only", False))
@@ -1128,6 +1225,7 @@ def cmd_qa(args) -> int:
         _emit({"error": "paid calls disabled"})
         return 2
     if _env_stop():
+        qa_progress.outcome("stopped")
         _emit({"stopped": True})
         return 0
     try:
@@ -1167,6 +1265,7 @@ def cmd_qa(args) -> int:
         # the paid environment deploys only from the base branch.
         verify_github_gates(gh, project, per_run_approval=False)
         if open_flag(gh, "team:stop"):
+            qa_progress.outcome("stopped")
             _emit({"stopped": True})
             return 0
         if pending_only:
@@ -1182,16 +1281,21 @@ def cmd_qa(args) -> int:
         if args.state == ":memory:":
             raise ValueError("paid QA requires a filesystem ledger")
         budget = qa_budget(args.state, policy)
-        providers = qa_providers(os.environ, budget)
+        env, notice = dict(os.environ), []
+        providers = qa_providers(env, budget, notice=notice)
+        if notice:
+            # The backup is in use: this pass spends from OpenRouter, so it is counted as OpenRouter.
+            env["LEDGERSLAB_QA_PROVIDER"] = "openrouter"
+            print(f"::warning title=QA used its backup::{notice[0]}", file=sys.stderr)
         from . import qa_repos as _qr
-        if _qr.provider_mode(os.environ) == "ajllm":
+        if _qr.provider_mode(env) == "ajllm":
             # The durable weekly ledger, not this runner's fresh qa.db (QA on #247, R3-F1),
             # and every configured repository's week, before any paid call, whatever
             # this run reviews: the accounting scope is not the review scope (R4-F1).
-            qa_carry(os.environ, budget, gh, login, secret)
-            qa_repos.carry_others(os.environ, budget, secret)
+            qa_carry(env, budget, gh, login, secret)
+            qa_repos.carry_others(env, budget, secret)
         else:
-            qa_layer_week_fits(os.environ, budget, gh, login, secret)
+            qa_layer_week_fits(env, budget, gh, login, secret)
 
         def make_ws(branch):
             from .workspace import Workspace
@@ -1222,7 +1326,9 @@ def cmd_qa(args) -> int:
                          # Fallback fixers are allowed; how many run in one pass is bounded by
                          # the shared cap (chain), and the rest get their turn in a later pass.
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
-                         chain=qa.MAX_CHAIN, ends=ends, lanes=qa.LANES,
+                         team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
+                         chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
+                         notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
         report = qa.run(ctx, only=args.pr or None)
@@ -1231,16 +1337,25 @@ def cmd_qa(args) -> int:
             # AJ's other repositories, through the AJ LLM Layer only: review and comment,
             # and a fix on the pull request's branch only where LEDGERSLAB_QA_FIXES says so.
             others = sweep_others(
-                os.environ, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
+                env, args.state, policy, gh, login, budget=budget, trusted=trusted, secret=secret, per_pr_usd=args.per_pr_usd,
                 stopped=lambda: _env_stop() or open_flag(gh, "team:stop"),
                 redact=lambda values: logging.getLogger().handlers[0].addFilter(Redactor(values)),
                 max_steps=args.max_steps, ends=ends)
     except (ValueError, AppAuthError, ProviderError, OSError) as exc:
         _emit({"error": str(exc)[:200]})
+        qa_ended_badly(f"{type(exc).__name__}: {exc}")
         return 2
     out, code = qa_outcome(report, others, ctx.events)
+    if code:
+        qa_ended_badly(out["error"])
+    qa_progress.outcome("error" if code else qa_progress.run_outcome(report, others))
     _emit(out)
     return code
+
+
+def qa_ended_badly(why: str) -> None:
+    """The reason in the run's log as well: the run summary can only be read in a browser."""
+    logging.getLogger("ledgerslab").error("QA ended with an error: %s", why[:200])
 
 
 def qa_outcome(report, others, events) -> tuple[dict, int]:
@@ -1415,9 +1530,15 @@ def layer_week_start(reset, now: float) -> float | None:
     return monday.timestamp()
 
 
-def qa_providers(env, budget, transport=None):
-    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer."""
-    from . import qa_repos
+def qa_providers(env, budget, transport=None, notice: list | None = None):
+    """OpenRouter as before, or AJ's own LLM Layer, one pinned vendor per reviewer.
+    ``notice`` gets one line when the Layer was down and its backup is used."""
+    from . import qa_layer, qa_repos
+    if qa_layer.uses_exact_models(env):
+        team = qa_layer.team_or_backup(env, budget, transport)
+        if team.notice and notice is not None:
+            notice.append(team.notice)
+        return team.providers
     if qa_repos.provider_mode(env) == "ajllm":
         return qa_repos.layer_providers(env, budget, "non_personal", transport=transport)
     from .pilot_spend import pilot_providers
@@ -1442,6 +1563,12 @@ def sweeps_other_repositories(args, env) -> bool:
     CI, and never with ``--pr`` (QA on #247, R1-F2)."""
     return bool(getattr(args, "others", False) and not args.pr
                 and (env.get("LEDGERSLAB_QA_REPOS") or "").strip())
+
+
+def own_ends(args, env, ends: float) -> float:
+    """When Ledger's Lab's own part of the pass ends: earlier when other repositories follow."""
+    from .qa import OTHERS_S
+    return ends - OTHERS_S if sweeps_other_repositories(args, env) else ends
 
 
 def cmd_preflight(args) -> int:
@@ -1589,8 +1716,8 @@ def cmd_bench(args) -> int:
         except OSError as exc:
             _emit({"error": f"cannot write --out: {exc.strerror or exc}"})
             return 2
+    from .agent_layer import MODELS, bench_providers
     from .budget import Budget, BudgetPolicy
-    from .pilot_spend import pilot_providers
     from .providers import ProviderError
     # No hard-coded ceiling: the operator sets the cap, and the OpenRouter key's
     # own limit (verify_cap) still bounds it.
@@ -1599,12 +1726,12 @@ def cmd_bench(args) -> int:
         return 2
     env = dict(os.environ)
     if args.models:
-        env["LEDGERSLAB_PILOT_MODELS"] = args.models
+        env["LEDGERSLAB_PILOT_MODELS"] = env[MODELS] = args.models
     store = Store(args.state)
     budget = Budget(store, BudgetPolicy(total_usd=args.max_usd, weekly_usd=args.max_usd),
                     prices={})
     try:
-        providers = pilot_providers(env, budget, bench=True, qa=args.suite == "qa")
+        providers = bench_providers(env, budget, **({"qa": True} if args.suite == "qa" else {}))
     except (ProviderError, ValueError) as exc:
         _emit({"error": str(exc)[:200]})
         return 2
@@ -1632,7 +1759,7 @@ def cmd_rsi(args) -> int:
 
     from . import bench, rsi
     from .autonomous import SettingsError, apply, settings
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         bench.verify_freeze()          # held-out tasks, and the commits their pins name
@@ -1650,7 +1777,7 @@ def cmd_rsi(args) -> int:
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
         if not budget.enabled:
             raise ValueError("paid calls disabled")
-        card = rsi.evaluate(plan, pilot_providers(os.environ, budget), budget, secret,
+        card = rsi.evaluate(plan, agent_providers(os.environ, budget), budget, secret,
                             evaluator=args.evaluator, test_image=image)
     except rsi.Refused as exc:
         _emit({"refused": exc.reason, "rule": exc.rule})
@@ -1677,7 +1804,7 @@ def cmd_rsi_cycle(args) -> int:
     from .autonomous import SettingsError, apply, settings
     from .caliber import open_flag
     from .elastic_run import ElasticRefused
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     try:
         rsi.require_enabled()          # before anything else is read or called
         if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_REF") != "refs/heads/main":
@@ -1696,7 +1823,7 @@ def cmd_rsi_cycle(args) -> int:
         client = improve.Client(connect)
         client()
         budget = rsi.EvaluationBudget(Store(args.state), BudgetPolicy.from_env(), prices={})
-        out = improve.cycle(client, *login, args.issue, pilot_providers(os.environ, budget), budget,
+        out = improve.cycle(client, *login, args.issue, agent_providers(os.environ, budget), budget,
                             push=improve.push_branch(),
                             stopped=lambda: _env_stop() or open_flag(client(), "team:stop"),
                             test_image=os.environ["LEDGERSLAB_TEST_IMAGE"])
@@ -1806,7 +1933,6 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_simulate)
     sub.add_parser("verify-caliber").set_defaults(fn=cmd_verify)
     s = sub.add_parser("smoke")
-    s.add_argument("--providers", default="openai,anthropic,openrouter")
     s.add_argument("--max-tokens", type=int, default=256)
     s.set_defaults(fn=cmd_smoke)
     s = sub.add_parser("pilot")
@@ -1962,7 +2088,23 @@ def main(argv=None) -> int:
                    help="with --pending-only: only the pull request from this branch of the repository")
     s.add_argument("--pending-only", action="store_true",
                    help="free: show new heads as qa:pending (no model call)")
-    s.set_defaults(fn=cmd_qa)
+    s.set_defaults(fn=cmd_qa_reported)
+    s = sub.add_parser("lessons", help="free: list, judge, add or propose a new wording of the team's lessons")
+    lsub = s.add_subparsers(dest="lessons_command", required=True)
+    lsub.add_parser("list", help="every lesson with its reference and state")
+    x = lsub.add_parser("add", help="post a person's correction as a candidate lesson")
+    x.add_argument("--text", required=True)
+    x.add_argument("--number", type=int, required=True, help="the issue or pull request it came from")
+    x.add_argument("--files", default="", help="the files it is about, separated by commas")
+    x = lsub.add_parser("replace", help="post a new wording; it takes over once a trusted person confirms it")
+    x.add_argument("--ref", required=True, help="the lesson to replace, for example L-0123456789ab")
+    x.add_argument("--text", required=True)
+    x = lsub.add_parser("outcomes", help="what became of each lesson on one task, from its signed journal")
+    x.add_argument("--issue", type=int, required=True)
+    x = lsub.add_parser("judge", help="judge lessons on paired runs with and without them")
+    x.add_argument("--results", required=True, help="a JSON list of paired results")
+    x.add_argument("--flag", action="store_true", help="tell the maintainers about each that did harm")
+    s.set_defaults(fn=cmd_lessons)
     sub.add_parser("preflight", help="free, read-only: checks every setting the paid paths "
                    "need and lists everything missing in one go").set_defaults(fn=cmd_preflight)
     s = sub.add_parser("watchdog", help="read-only health check; alerts a person outside GitHub")

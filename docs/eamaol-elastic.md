@@ -91,7 +91,7 @@ The worker pool above shares one SQLite file, so its workers run on one machine.
 1. **Where to run beyond 20 at once.** Either stay on GitHub Actions (about 20 concurrent jobs on the current plan) or provision a worker pool, for example Render background workers (a paid plan; AJ's confirmation). Nothing here creates a service.
 2. **Settings** (GitHub environment `ledgerslab-paid-dispatch`):
    - `LEDGERSLAB_ELASTIC=on`: switches real elastic runs on. Off by default.
-   - `LEDGERSLAB_WORKFORCE_MODELS`: at least four models from different vendors (today's `LEDGERSLAB_PILOT_MODELS` has three).
+   - `LEDGERSLAB_WORKFORCE_MODELS`: at least four models from different vendors (today's `LEDGERSLAB_PILOT_MODELS` has three). On the AJ LLM Layer, `LEDGERSLAB_AGENTS_LAYER_MODELS` instead ([how](autonomous.md)).
    - `LEDGERSLAB_GHA_MAX_JOBS`: GitHub's concurrent-job limit for this account (default 20).
    - For a pool: `LEDGERSLAB_WORKER_POOL` (e.g. `render`) and `LEDGERSLAB_WORKER_POOL_MAX`; the pool's workers need the same secrets the agents use today, entered by AJ.
 3. **The first demo** (only after the workflow wiring in #251 is merged and switched on, and with AJ's approval): one issue listing about 25 independent items (for example 25 small docs or test files), run with 20–25 agents at once on GitHub Actions.

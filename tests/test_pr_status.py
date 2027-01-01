@@ -174,6 +174,35 @@ def test_waiting_for_ci_is_pending():
     assert gh.labels() == ["qa:pending"] and gh.statuses[-1][1] == "pending"
 
 
+def test_once_ci_passed_the_comment_never_says_it_waits_for_ci():
+    gh = StatusGH([pr()], ci="pending")
+    c = status_ctx(gh, [Model("anthropic"), Model("openai", error=RuntimeError("down"))])
+    qa.run(c)
+    assert "| State | Waiting for CI before review |" in gh.blocks()[0]
+    gh.ci = "passed"
+    pr_status.publish(c, gh.prs[7], {"status": "pending pass"})
+    assert "| State | CI passed; waiting for review |" in gh.blocks()[0]
+    c.providers[1].error.possibly_billed = True
+    assert qa.run(c)[0]["status"].startswith("deferred")          # asked, and no answer
+    block = gh.blocks()[0]
+    assert "| State | Tried, but no review yet; QA will try again |" in block and "| CI | passed |" in block
+    assert "Waiting for CI" not in block and "once CI has finished" not in block
+    assert gh.labels() == ["qa:pending"] and len([s for s in gh.statuses if s[0] == HEAD1]) == 1
+    gh.prs[7]["head"]["sha"] = HEAD2                              # nothing was tried on a new head
+    pr_status.publish(c, gh.prs[7], {"status": "pending pass"})
+    assert "| State | CI passed; waiting for review |" in gh.blocks()[0]
+
+
+def test_an_outage_that_was_not_billed_and_a_failed_ci_are_said_as_they_are():
+    gh = StatusGH([pr()])
+    c = status_ctx(gh, [Model("anthropic"), Model("openai", error=RuntimeError("down"))])
+    assert qa.run(c)[0]["status"].startswith("deferred")
+    assert "| State | CI passed; waiting for review |" in gh.blocks()[0]
+    gh.ci = "failed"
+    pr_status.publish(c, gh.prs[7], {"status": "pending pass"})
+    assert "| State | CI failed; waiting for review |" in gh.blocks()[0]
+
+
 def test_a_new_head_clears_the_old_state_even_when_qa_defers():
     gh = StatusGH([pr()])
     c = status_ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])])

@@ -514,7 +514,7 @@ function renderQueue(overview) {
   const state = hasWork(blocked) ? "Blocked" : hasWork(queued) || hasWork(inProgress) ? "Active"
     : queued === 0 && inProgress === 0 && blocked === 0 ? "Idle" : "Unknown";
   queueSummary.textContent = `Queue: ${state} · Queued: ${count(queued)} · In progress: ${count(inProgress)} · ` +
-    `Blocked: ${count(blocked)} · Last observed agent activity: ${localTime(Number.isFinite(activity) ? activity : null)}`;
+    `On hold or needs a person: ${count(blocked)} · Last observed agent activity: ${localTime(Number.isFinite(activity) ? activity : null)}`;
 }
 
 async function refreshStalled() {

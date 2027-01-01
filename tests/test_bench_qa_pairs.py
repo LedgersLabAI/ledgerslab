@@ -89,7 +89,7 @@ def test_the_suite_measures_qa_with_its_live_settings(monkeypatch, tmp_path):
     for suite in ("qa", "review"):
         main(["--state", str(tmp_path / "s.db"), "bench", "run", "--suite", suite, "--paid", "--max-usd", "1",
               "--out", str(tmp_path / f"{suite}.json")])
-    assert [(kw["bench"], kw["qa"]) for kw in asked] == [(True, True), (True, False)]
+    assert [(kw["bench"], kw.get("qa", False)) for kw in asked] == [(True, True), (True, False)]
 
 
 def test_a_report_cut_short_while_written_keeps_the_last_one(tmp_path, monkeypatch):

@@ -54,9 +54,10 @@ class Context:
     policy: object
 
 
-def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Context:
+def setup(env=os.environ, *, paid: bool = True, switch=require_enabled, comments_only: bool = False) -> Context:
     """The existing paid runtime's checks, in the same order. ``switch`` refuses
-    when the feature that asks is off."""
+    when the feature that asks is off. ``comments_only`` asks for a token that
+    can't change code, touches no branch, and needs no budget: such work is free."""
     switch(env)
     if paid and env.get("LEDGERSLAB_PAID_CALLS") != "enabled":
         raise ElasticRefused("paid calls are disabled (LEDGERSLAB_PAID_CALLS)")
@@ -66,11 +67,11 @@ def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Conte
     from .pilot_gates import verify_github_gates, verify_pilot_installation
     from .projects import dispatch_project
     from .qa_repos import LEDGERSLAB_REPOS
-    project = dispatch_project("ledgerslab")
+    project = dispatch_project("ledgerslab", require_image=not comments_only)
     if project.repository.lower() not in LEDGERSLAB_REPOS:
         raise ElasticRefused("this work is restricted to Ledger's Lab")
     policy = BudgetPolicy.from_env(env)
-    if not policy or not policy.weekly_cap:
+    if not comments_only and (not policy or not policy.weekly_cap):
         raise ElasticRefused("a weekly budget (LEDGERSLAB_PILOT_BUDGET) is required")
     raw = env.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS", "")
     if not re.fullmatch(r"[1-9][0-9]*(?:,[1-9][0-9]*)*", raw):
@@ -81,10 +82,11 @@ def setup(env=os.environ, *, paid: bool = True, switch=require_enabled) -> Conte
     app = GitHubApp(env.get("LEDGERSLAB_PILOT_APP_ID", ""), env.get("LEDGERSLAB_PILOT_APP_PRIVATE_KEY", ""))
     installation = select_installation(app, env.get("LEDGERSLAB_PILOT_INSTALLATION_ID", ""))
     verify_pilot_installation(app, installation, project.repository)
-    gh = write_client(app, installation, project.repository)
+    gh = write_client(app, installation, project.repository, contents_write=not comments_only)
     verify_github_gates(gh, project, per_run_approval=False)   # main keeps its human gate
     gh.merge_base = STAGING
-    ensure_staging(gh, project.base_branch)
+    if not comments_only:
+        ensure_staging(gh, project.base_branch)
     project = dataclasses.replace(project, base_branch=STAGING)
     return Context(gh, project, app.app()["slug"] + "[bot]", secret,
                    {int(v) for v in raw.split(",")}, policy)
@@ -148,7 +150,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
     claim's whole allowance. Read afresh for every claim; each call is then
     also refused by the claim's own provider budget before it is made."""
     from .budget import Budget
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
 
     def gate(claim) -> bool:
         budget = Budget(store, ctx.policy, prices={}, env=env)
@@ -159,7 +161,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
         except Cancelled:
             return False
         try:
-            loaded = pilot_providers(env, budget, workforce=True)
+            loaded = agent_providers(env, budget, workforce=True)
             return bool(loaded) and claim.reserve_usd <= loaded[0].verify_cap() + 1e-9
         except Exception:
             # What is left of the week can't be read, so nothing is spent. The
@@ -168,7 +170,7 @@ def _weekly_gate(ctx: Context, store: Store, env=os.environ, *, live):
     return gate
 
 
-def _tower_room(ctx: Context, budget, weekly_left: float) -> float:
+def _tower_room(ctx: Context, budget, weekly_left: float, used=None) -> float:
     """The week's remainder, lowered to what the Tower's overall budgets leave.
     Each job starts with its own empty spend records, so the Tower's limits are
     applied here, once, to the whole run. Everything the key has used this week
@@ -178,7 +180,8 @@ def _tower_room(ctx: Context, budget, weekly_left: float) -> float:
     state = budget.control.state()[1]
     if not state.get("alerts", {}).get("hard_stop", True):
         return weekly_left
-    used = max(0.0, (ctx.policy.key_cap or 0.0) - weekly_left)
+    # The Layer says what its week has used; a key only what is left of its share.
+    used = used() if used else max(0.0, (ctx.policy.key_cap or 0.0) - weekly_left)
     limits = (state.get("budgets", {}).get("overall") or {}).values()
     return max(0.0, round(min([weekly_left, *(limit - used for limit in limits)]), 4))
 
@@ -193,11 +196,12 @@ def _providers(ctx: Context, store: Store, reserve_usd: float, env=os.environ, *
     is one matrix job's signed part of the week: jobs can't see each other's
     spend records, so none may spend more than the part set aside for it."""
     from .budget import Budget
-    from .pilot_spend import pilot_providers
+    from .agent_layer import agent_providers
     budget = Budget(store, ctx.policy, prices={}, env=env)
-    loaded = pilot_providers(env, budget, workforce=True)
+    loaded = agent_providers(env, budget, workforce=True)
     by_vendor = {p.model.split("/", 1)[0]: p for p in loaded}
-    weekly_left = _tower_room(ctx, budget, round(loaded[0].verify_cap(), 4))
+    weekly_left = _tower_room(ctx, budget, round(loaded[0].verify_cap(), 4),
+                              getattr(loaded[0], "week_used", None))
     policy = ctx.policy
     if job_usd is not None:
         if not 0 < job_usd <= policy.weekly_cap:
@@ -210,7 +214,8 @@ def _providers(ctx: Context, store: Store, reserve_usd: float, env=os.environ, *
         # A builder never checks its own work and no vendor checks a sub-task
         # twice, so review, red team and verify need three vendors besides it.
         raise ElasticRefused(f"elastic runs need {MIN_VENDORS} vendors "
-                             "(set LEDGERSLAB_WORKFORCE_MODELS); found " + str(len(team)))
+                             "(set LEDGERSLAB_WORKFORCE_MODELS, or "
+                             "LEDGERSLAB_AGENTS_LAYER_MODELS on the AJ LLM Layer); found " + str(len(team)))
 
     def providers(vendor, model, task_key, cap_usd):
         p = by_vendor.get(vendor)

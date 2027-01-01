@@ -51,8 +51,3 @@ def test_what_is_asked_for():
             "back to the normal colour": "blue", "why is the red team busy": None, "show me the agents": None}
     got = node(f"console.log(JSON.stringify({json.dumps(list(said))}.map((t) => (L.asked(t) || {{}}).name || null)))")
     assert dict(zip(said, got)) == said
-
-
-def test_the_globes_numbers_give_its_own_blue_back():
-    m = node('console.log(JSON.stringify(L.matrix(L.parse("blue"))))')
-    assert m == pytest.approx([1, 0, 0, 0, 1, 0, 0, 0, 1], abs=1e-6)

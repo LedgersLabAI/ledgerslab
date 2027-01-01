@@ -1,0 +1,275 @@
+"""QA on exact models of the AJ LLM Layer: a stand-in Layer, nothing on the network."""
+import base64
+import json
+import urllib.error
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+import runtime.__main__ as m
+from runtime import preflight, qa, qa_layer
+from runtime.budget import Budget, BudgetPolicy
+from runtime.providers import AJLayerProvider, ProviderError
+from runtime.store import Store
+from tests.test_qa_ajllm import AJ, GH, KEY, LOGIN, PASS, SECRET, URL, pr
+
+MODELS = "openai/gpt-6.2-sol,x-ai/grok-4.7,moonshotai/kimi-k3.1-pro"
+ENV = {"LEDGERSLAB_QA_PROVIDER": "ajllm", "AJ_LLM_LAYER_URL": URL, "AJ_LLM_LAYER_KEY": KEY,
+       "LEDGERSLAB_QA_LAYER_MODELS": MODELS}
+SALE = {("openai", "gpt-6.2-sol"): (2.0, 10.0), ("xai", "grok-4.7"): (2.0, 6.0),
+        ("openrouter", "moonshotai/kimi-k3.1-pro"): (0.3, 8.0)}
+
+
+class Layer:
+    """The Layer's free endpoints and /v1/complete. ``replies``: one entry per paid
+    call, a dict merged into the answer, or (status, body)."""
+
+    def __init__(self, sale=SALE, limit=250.0, replies=(), down=False):
+        self.sale, self.limit, self.replies, self.down = dict(sale), limit, list(replies), down
+        self.paid, self.free = [], []
+
+    def __call__(self, method, url, headers, body, timeout):
+        path = urlsplit(url).path
+        if method == "GET":
+            self.free.append(path)
+            if self.down:
+                raise urllib.error.URLError("refused")
+            if path == "/v1/limit":
+                return 200, json.dumps({"week": "w", "weekly_limit_usd": self.limit}).encode()
+            if path == "/v1/supermarket":
+                q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+                rows = [{"provider": c, "model": n, "ready": True, "input_per_m": p[0], "output_per_m": p[1]}
+                        for (c, n), p in self.sale.items() if c == q["provider"] and q["search"] in n]
+                return 200, json.dumps({"models": rows}).encode()
+            return 200, b'{"status": "ok"}'
+        req = json.loads(base64.b64decode(body))
+        self.paid.append(req)
+        reply = self.replies.pop(0) if self.replies else {}
+        if callable(reply):
+            reply = reply(self)
+        if isinstance(reply, tuple):
+            return reply
+        return 200, json.dumps({"text": PASS, "provider": req["providers"][0], "model": req["model"],
+                                "finish_reason": "end", "usage": {"input_tokens": 100, "output_tokens": 50},
+                                "cost_usd": 0.001, **reply}).encode()
+
+
+def refusal(status, kind, *outcomes):
+    return status, json.dumps({"error": kind, "message": "", "attempts": [{"outcome": o} for o in outcomes]}).encode()
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+
+def budget(weekly=300.0):
+    return Budget(Store(), BudgetPolicy(total_usd=50.0, weekly_usd=weekly), enabled=True, env={}, prices={})
+
+
+def team(layer, b=None, **env):
+    return qa_layer.layer_team({**ENV, **env}, b or budget(), layer, sleep=lambda s: None)
+
+
+def review(layer, providers=None, **kw):
+    gh = GH([pr()])
+    ctx = qa.Context(gh, LOGIN, SECRET, providers or team(layer).providers, {AJ}, **kw)
+    return qa.run(ctx)[0], gh, ctx
+
+
+# ------------------------------------------------------------------ off ---
+
+def test_off_unless_both_settings_are_there():
+    assert qa_layer.uses_exact_models(ENV)
+    assert not qa_layer.uses_exact_models({**ENV, "LEDGERSLAB_QA_LAYER_MODELS": ""})
+    assert not qa_layer.uses_exact_models({**ENV, "LEDGERSLAB_QA_PROVIDER": ""})
+
+
+@pytest.mark.parametrize("bad", ["openai/a,x-ai/b", "openai/a,openai/b,x-ai/c", "openai/a,x-ai/b,unknown/c",
+                                 "openai/a,x-ai/b,deepseek", "openai/a,x-ai/b,deepseek/", "openai/a,x-ai/b,z-ai/c d"])
+def test_a_list_that_cannot_give_independent_reviewers_is_refused(bad):
+    with pytest.raises(ValueError, match="LEDGERSLAB_QA_LAYER_MODELS"):
+        qa_layer.parse_models(bad)
+
+
+# ---------------------------------------------------------------- the team ---
+
+def test_each_reviewer_is_one_exact_model_and_the_maker_counts_whoever_sells_it():
+    layer, b = Layer(), budget()
+    t = team(layer, b)
+    assert [p.vendor for p in t.providers] == ["openai", "x-ai", "moonshotai"] and not t.left_out
+    done = [p.complete("s", "hi") for p in t.providers]
+    assert [(r["providers"], r["model"], r["data_class"], r["tier"]) for r in layer.paid] == [
+        (["openai"], "gpt-6.2-sol", "non_personal", "standard"), (["xai"], "grok-4.7", "non_personal", "standard"),
+        (["openrouter"], "moonshotai/kimi-k3.1-pro", "non_personal", "standard")]
+    assert {r["effort"] for r in layer.paid} == {"medium"}     # or hidden thinking uses up the reply
+    assert [d.vendor for d in done] == ["openai", "x-ai", "moonshotai"]
+
+
+def test_a_resold_model_is_refused_when_the_reply_names_another():
+    p = team(Layer(replies=[{"model": "moonshotai/kimi-k3"}])).providers[2]
+    with pytest.raises(ProviderError):
+        p.complete("s", "hi")
+
+
+def test_the_reservation_covers_both_tries_at_that_models_price():
+    b = budget()
+    team(Layer(), b)
+    assert b.price("ajllm", "x-ai/grok-4.7") == (4.0, 36.0)       # xAI bills its thinking on top
+    assert b.price("ajllm", "moonshotai/kimi-k3.1-pro") == (0.6, 16.0)
+
+
+def test_the_maker_is_replaced_by_openrouter_inside_the_layer_and_a_missing_model_is_named():
+    sale = {k: v for k, v in SALE.items() if k[0] != "openai"}
+    sale["openrouter", "openai/gpt-6.2-sol"] = (2.0, 10.0)
+    t = team(Layer(sale))
+    assert t.providers[0].vendor == "openai" and t.providers[0].reseller == "openrouter"
+    t = team(Layer({k: v for k, v in SALE.items() if k[0] != "openai"}))
+    assert t.left_out == ["openai/gpt-6.2-sol"] and len(t.providers) == 2
+    with pytest.raises(ValueError, match="too few"):
+        team(Layer({("xai", "grok-4.7"): (2.0, 6.0)}))
+
+
+def test_a_maker_without_a_medium_effort_is_asked_for_low():
+    layer = Layer({**SALE, ("deepseek", "deepseek-v4-pro"): (1.32, 3.96)})
+    for p in team(layer, LEDGERSLAB_QA_LAYER_MODELS=MODELS + ",deepseek/deepseek-v4-pro").providers:
+        p.complete("s", "hi")
+    assert [r["effort"] for r in layer.paid] == ["medium", "medium", "medium", "low"]
+
+
+def test_a_model_without_a_price_is_left_out():
+    assert team(Layer({**SALE, ("xai", "grok-4.7"): (None, 6.0)})).left_out == ["x-ai/grok-4.7"]
+
+
+@pytest.mark.parametrize("limit", [None, 0, True, 301.0])
+def test_nothing_starts_without_a_weekly_limit_the_layer_enforces(limit):
+    with pytest.raises(ValueError, match="weekly limit"):
+        team(Layer(limit=limit))
+
+
+# --------------------------------------------------------- another steps in ---
+
+def test_a_cut_off_reply_brings_in_another_companys_model():
+    layer = Layer(replies=[{"text": '{"verdict": "pa', "finish_reason": "max_tokens"}])
+    out, gh, _ = review(layer)
+    assert out["status"] == "reviewed: qa:pass"
+    assert len({r["model"] for r in layer.paid}) == 2
+
+
+def test_a_failed_model_brings_in_another_companys_model():
+    layer = Layer(replies=[refusal(502, "unavailable", "unavailable", "unavailable")])
+    out, *_ = review(layer)
+    assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2
+
+
+@pytest.mark.parametrize("kind,outcomes,free", [
+    ("quota", ["quota"], True), ("not_configured", ["skipped:not_configured"], True), ("app_limit", [], True),
+    ("quota", ["timeout", "quota"], False), ("timeout", ["timeout", "timeout"], False),
+    ("unavailable", ["unavailable"], False)])
+def test_only_a_refusal_no_model_answered_is_free(kind, outcomes, free):
+    b = budget()
+    with pytest.raises(ProviderError) as e:
+        team(Layer(replies=[refusal(502, kind, *outcomes)]), b).providers[0].complete("s", "hi")
+    assert e.value.possibly_billed is not free and (b.spent() == 0) is free
+
+
+# --------------------------------------------------------------- the backup ---
+
+def test_the_backup_is_used_only_while_the_layer_is_down():
+    mine = [object()]
+    t = qa_layer.team_or_backup(ENV, budget(), Layer(down=True), backup=lambda: mine, sleep=lambda s: None)
+    assert t.providers is mine and "OpenRouter directly" in t.notice
+    t = qa_layer.team_or_backup(ENV, budget(), Layer(), backup=pytest.fail, sleep=lambda s: None)
+    assert not t.notice and len(t.providers) == 3
+    for settle in (Layer(limit=None), Layer({})):
+        with pytest.raises(ValueError):
+            qa_layer.team_or_backup(ENV, budget(), settle, backup=pytest.fail, sleep=lambda s: None)
+
+
+def test_a_refused_key_never_brings_in_the_backup():
+    with pytest.raises(ValueError, match="refused AJ_LLM_LAYER_KEY"):
+        qa_layer.team_or_backup(ENV, budget(), lambda *a: (401, b"{}"), backup=pytest.fail, sleep=lambda s: None)
+
+
+def test_the_layer_gets_time_to_wake():
+    layer, waits = Layer(down=True), []
+
+    def wake(seconds):
+        waits.append(seconds)
+        layer.down = len(waits) < 2
+    assert len(qa_layer.layer_team(ENV, budget(), layer, sleep=wake).providers) == 3
+
+
+def test_a_layer_that_stops_midway_is_not_asked_again_in_this_pass():
+    def goes(layer):
+        layer.down = True
+        return refusal(502, "unavailable")
+    layer = Layer(replies=[goes])
+    out, *_ = review(layer)
+    assert "deferred" in out["status"] and len(layer.paid) == 1
+
+
+def test_the_review_says_when_the_backup_was_used():
+    _, gh, _ = review(Layer(), notice="The AJ LLM Layer was not answering.")
+    assert any("Backup used" in b for b in gh.bodies())
+    _, gh, _ = review(Layer())
+    assert not any("Backup used" in b for b in gh.bodies())
+
+
+def test_the_command_passes_the_notice_on(monkeypatch):
+    monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda env, b, qa: ["openrouter models"])
+    said = []
+    assert m.qa_providers(ENV, budget(), transport=Layer(down=True), notice=said) == ["openrouter models"]
+    assert len(said) == 1
+    said.clear()
+    assert len(m.qa_providers(ENV, budget(), transport=Layer(), notice=said)) == 3 and not said
+
+
+# ------------------------------------------------------- private code, checks ---
+
+def test_private_repositories_ignore_this_list():
+    from runtime import qa_repos
+    ps = qa_repos.layer_providers(ENV, budget(), "code", Layer())
+    assert [p.pin for p in ps] == list(qa_repos.PRIVATE_VENDORS)
+    assert all(p.model_pin is None and p.reseller is None and p.data_class == "code" for p in ps)
+
+
+def test_a_reseller_must_sell_the_pinned_vendors_model():
+    with pytest.raises(ValueError):
+        AJLayerProvider(URL, budget(), pin="openai", model_pin="x-ai/grok-4.7", reseller="openrouter", api_key=KEY)
+    with pytest.raises(ValueError):
+        AJLayerProvider(URL, budget(), pin="openai", listed_as="openai/x", api_key=KEY)
+
+
+def test_preflight_checks_the_list_for_free_and_names_what_is_missing(monkeypatch):
+    layer = Layer({k: v for k, v in SALE.items() if k[0] != "openai"})
+    monkeypatch.setattr("runtime.providers.no_redirect_transport", layer)
+    monkeypatch.setattr("runtime.pilot_spend.urllib_transport", layer)
+    out, warnings = [], []
+    preflight._layer(ENV, out, 300.0, warnings)
+    assert out == [] and "openai/gpt-6.2-sol" in warnings[0] and not layer.paid
+    layer.limit = None
+    preflight._layer(ENV, out, 300.0, warnings)
+    assert "weekly limit" in out[0]
+    assert "ajllm/x-ai/grok-4.7" in preflight._configured_models(ENV, [])
+
+
+def test_both_workflows_pass_the_setting():
+    for name in ("ledgerslab", "preflight"):
+        with open(f".github/workflows/{name}.yml") as f:
+            assert "LEDGERSLAB_QA_LAYER_MODELS: ${{ vars.LEDGERSLAB_QA_LAYER_MODELS }}" in f.read()
+
+
+@pytest.mark.rule("QH-5")
+def test_the_apps_own_weekly_limit_ends_the_pass_and_blames_no_model():
+    layer = Layer(replies=[refusal(402, "app_limit")])
+    out, gh, ctx = review(layer)
+    assert out["status"] == f"deferred: {qa.LAYER_WEEK}" and len(layer.paid) == 1
+    assert qa.misses([qa.records(gh, 7, LOGIN, SECRET)], 1000.0) == {}
+    assert "qa:needs-human" not in json.dumps(out)
+
+
+def test_one_companys_empty_account_is_not_the_apps_limit():
+    layer = Layer(replies=[refusal(402, "quota", "quota")])
+    out, gh, ctx = review(layer)
+    assert out["status"] == "reviewed: qa:pass" and len(layer.paid) == 2

@@ -1,7 +1,7 @@
 """The talking intro (runtime/tower_assets/stage.js), run in Node with made-up figures and sound.
 
 What it says must match the figures it is given, a figure that was not read must
-be called unknown, panels must stay in view, and only a double clap wakes it.
+be called unknown, panels must stay in view, and a tap or a key starts it.
 """
 import json
 import re
@@ -130,6 +130,11 @@ def test_a_figure_that_was_not_read_is_unknown_never_zero():
     assert "AI spending this week is $0.00, with no weekly budget set." in [s["text"] for s in brief(spent="$0.00", budget=None)]
 
 
+def test_when_nothing_was_read_the_briefing_says_so_and_never_all_quiet():
+    said = [s["text"] for s in brief(unread=True, needs=0, blocked=0, open=0, merged=0, running=[], next=None, leader=None, agents=0, working=0, urgent=[], stuck=[], qa=None)]
+    assert said[0].startswith("I can't read GitHub just now") and not any("quiet" in x or "Nothing is waiting" in x for x in said)
+
+
 def test_one_and_none_read_naturally():
     said = " ".join(s["text"] for s in brief(open=1, blocked=1, needs=1, merged=1, agents=1, working=0, leader=None, qa={"open": 0, "passed": 0, "changes": 0}))
     for part in ("1 task is blocked", "1 pull request was merged", "1 thing needs you."):
@@ -156,17 +161,11 @@ def test_the_panels_open_from_the_centre_and_hold_still_when_motion_is_reduced()
     assert still == still_later and still["alpha"] == 1
 
 
-def test_only_a_double_clap_wakes_it():
-    heard = node("""
-      const RATE = 48000, run = (sound) => { let n = 0; const d = new S.ClapDetector(RATE, () => n++);
-        for (let i = 0; i + 512 <= sound.length; i += 512) d.push(sound.subarray(i, i + 512)); return n; };
-      let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x3fffffff - 1; };
-      const make = (secs, fn) => Float32Array.from({length: secs * RATE}, (_, i) => fn(i / RATE) + rnd() * .001);
-      const clap = (t, at) => t < at ? 0 : rnd() * .6 * Math.exp(-(t - at) * 90);
-      console.log(JSON.stringify({two: run(make(2, (t) => clap(t, .6) + clap(t, 1.0))), one: run(make(2, (t) => clap(t, .6))),
-        slow: run(make(3, (t) => clap(t, .5) + clap(t, 2.0))),
-        voice: run(make(3, (t) => .3 * Math.sin(2 * Math.PI * 140 * t) * Math.max(0, Math.sin(2 * Math.PI * 1.7 * t)))), hush: run(make(2, () => 0))}));""")
-    assert heard == {"two": 1, "one": 0, "slow": 0, "voice": 0, "hush": 0}
+def test_a_tap_or_a_key_starts_it_and_nothing_listens_for_claps():
+    # AJ, 31 December 2026: "we didn't ask for a clap". The microphone opens only for talking.
+    assert "Tap anywhere to begin" in JS and "getUserMedia" not in JS
+    for name in ("stage.js", "jarvis.js", "login.html"):
+        assert not re.search(r"\bclap", (ASSETS / name).read_text(encoding="utf-8"), re.I), name
 
 
 def test_the_intro_reads_and_sends_nothing_itself():
@@ -176,12 +175,12 @@ def test_the_intro_reads_and_sends_nothing_itself():
 
 def test_it_opens_once_a_session_for_the_administrator_and_can_be_switched_off():
     due = re.search(r"function introDue\(\) \{(.*?)\n  \}", APP, re.S).group(1)
-    for need in ("state.operator", "prefs.intro", "!reduced()", 'sessionStorage.getItem("jarvis.intro")'):
+    for need in ("state.operator", "prefs.intro", "!reduced()", 'localStorage.getItem("jarvis.intro")'):
         assert need in due
     assert 'pref("intro"' in APP
 
 
-def test_claps_start_the_sound_and_the_briefing_waits_for_its_figures():
+def test_waking_it_starts_the_sound_and_the_briefing_waits_for_its_figures():
     wake = re.search(r"async function wake\(\) \{(.*?)\n    \}", JS, re.S).group(1)
     assert wake.index("app.unlock()") < wake.index('app.music("rise")')
     read = re.search(r"async function read\(\) \{(.*?)\n    \}", JS, re.S).group(1)
@@ -191,7 +190,7 @@ def test_claps_start_the_sound_and_the_briefing_waits_for_its_figures():
 
 def test_it_starts_by_itself_only_when_it_can_be_heard():
     assert "if (app.sound && app.sound()) { wake(); return; }" in JS and 'app.start === "brief") briefing()' in JS
-    assert 'sessionStorage.removeItem("jarvis.intro")' in (ASSETS / "login.js").read_text(encoding="utf-8")     # every sign-in
+    assert 'localStorage.removeItem("jarvis.intro")' in (ASSETS / "login.js").read_text(encoding="utf-8")     # every sign-in
     assert "intro: true, introMusic: true" in APP                                                               # on unless switched off
 
 
@@ -223,3 +222,9 @@ def test_the_music_is_made_from_notes_and_never_clips(mood, tempo):
         assert side["n"] == round(2640 / tempo * 44100) and not side["bad"] and .5 < side["peak"] <= .8901
         assert min(side["bars"][3:]) > max(side["bars"][1:3])                # it opens up when the panels do
     assert not list(ASSETS.glob("*.mp3"))
+
+
+def test_the_arrows_go_through_every_screen_once():
+    screens = re.findall(r'[{ ]"?([a-z-]+)"?: "', re.search(r"const SCREENS = (\{.*?\});", APP, re.S).group(1))
+    order = json.loads(re.search(r"const ORDER = (\[[^\]]+\])", APP).group(1))
+    assert sorted(order) == sorted(set(screens)) and len(set(order)) == len(order)

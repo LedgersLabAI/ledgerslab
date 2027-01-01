@@ -55,11 +55,14 @@ See [Writing agent tasks](writing-agent-tasks.md) for how to write one the agent
    runs and nothing is requeued. Every skipped issue and its reason is listed
    in the run summary.
 
-A failed stage is retried, up to three attempts, with the same model.
+A failed stage is retried, up to three attempts, with the same model. Two cases
+move to another vendor sooner: a builder that gives up, and a model that stops
+sending usable replies (see "Builder failover" and "A model that sends nothing
+usable" below).
 
 ## When a provider fails
 
-Model calls ([`runtime/providers.py`](../runtime/providers.py)) retry only refusals that come before any generation: rate limits (HTTP 429), service unavailable (503), overload (529), and a connection that never opened (refused, or the name did not resolve). Up to three attempts, about 2 and 8 seconds apart with a little jitter. One budget reservation and one charge per call. Errors that may follow generation (500, 502, 504, 408, timeouts, resets, TLS failures) are not retried, so a call is never billed twice under one reservation; the stage-level retry handles those as before. Client errors fail at once.
+Model calls ([`runtime/providers.py`](../runtime/providers.py)) retry only refusals that come before any generation: rate limits (HTTP 429), service unavailable (503), overload (529), and a connection that never opened (refused, or the name did not resolve). Up to three attempts, about 2 and 8 seconds apart with a little jitter. One budget reservation and one charge per call. Errors that may follow generation (500, 502, 504, 408, timeouts, resets, TLS failures) are not retried, so a call is never billed twice under one reservation; the stage-level retry handles those as before. One more refusal is waited out: OpenRouter's HTTP 402 with `openrouter_in_flight_budget`, which means the account has credit but no room beside the requests now running. The call pauses as OpenRouter asks (5 to 60 seconds at a time, three minutes in all). Other client errors fail at once.
 
 There is no model fallback: a second model would be priced at the first one's rate and could change who did the work. A second key or route when OpenRouter itself is down needs administrator secrets and is not part of this.
 
@@ -178,6 +181,22 @@ it, off the figure here before every call, and the key's own limit stays the har
 ceiling across every run. Keep that limit at or below the figure: if it is higher,
 preflight shows a warning and work goes on (AJ, 30 December 2026).
 Unknown keys or malformed values stop all work rather than being ignored.
+
+### Agents on the AJ LLM Layer (AJ, 31 Dec 2026)
+
+Ledger's Lab's own agents can get every model from [AJ's LLM Layer](https://github.com/AJ78607860/AJ-LLM-Layer): the builders, reviewers, red team and verifier, big teams, self-improvement and the model benchmark. Code: [`runtime/agent_layer.py`](../runtime/agent_layer.py). It's off until both of these are set:
+
+- `LEDGERSLAB_AGENTS_PROVIDER=ajllm`
+- `LEDGERSLAB_AGENTS_LAYER_MODELS`: three to eight models from different companies, such as `openai/gpt-6.2-sol,x-ai/grok-4.7,deepseek/deepseek-v4-pro,z-ai/glm-5.4`. Big teams need four. It replaces `LEDGERSLAB_WORKFORCE_MODELS` while the Layer is up.
+
+It also needs `AJ_LLM_LAYER_URL` and `AJ_LLM_LAYER_KEY`. How it works:
+
+- **Money.** The Layer counts one week for this app over every run, and refuses a call that could pass its limit. The agents read what's left before they claim work. `agents_weekly_usd` is then what the OpenRouter backup may spend, so the Layer's limit may be at most `weekly_usd` less `agents_weekly_usd`. With $300 and $50, that's $250. Anything higher stops the agents, and so does a Layer with no limit.
+- **Shared with QA.** QA on the Layer uses the same app limit.
+- **The backup.** If the Layer doesn't answer, that run uses the OpenRouter models as before. The run carries a warning, and the task gets one comment a day saying so. A reached limit, a refused key or a missing model never brings in the backup.
+- **Who sells a model, prices and refusals** work as for QA: see [Exact models](quadrahelm-qa.md#aj-llm-layer-and-other-repositories-aj-23-dec-2026).
+- **Encoded.** Requests are base64-encoded, because the firewall in front of the Layer refuses some code. AJ allowed this for Ledger's Lab's own code only, so missions on other public repositories then take the route private ones always take: the Layer, not encoded, within `missions_weekly_usd`.
+- **Nothing else.** The older Caliber runner (`caliber-agent`, `caliber-readonly`), which had each company's own key, now uses the Layer only, whatever these settings say. The talking assistant already does when the Layer's address and key are set.
 
 ## Competing implementations
 
@@ -331,14 +350,17 @@ task's journal on the issue:
   with fixed reason codes and its cost is signed. A runner that is killed
   leaves only its `start`; it still counts against the attempt bound.
 - **Builder failover.** When the builder uses all 3 build attempts without a
-  result, the build goes to a vendor that has not failed this task, at most
-  twice per task (`MAX_FAILOVERS`). Before that, 30% of the task budget must
-  still be unspent and spendable this week. Before any signed build, the new
-  builder starts from the same empty head. After one (a revision round), it
-  starts afresh from `staging`, as a recruit does, so the stuck builder never
-  reviews its own commits. Either way it is told the signed reasons the earlier
-  builders failed, and no vendor whose signed build is in the head may review
-  it.
+  result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
+  vendor that has not failed this task, at most twice per task
+  (`MAX_FAILOVERS`). When builders from two vendors have given up, the task
+  pauses for a person as `impossible` instead of paying a third. A give-up
+  before the last signed build no longer counts: the task was buildable. Before a
+  failover, 30% of the task budget must still be unspent and spendable this
+  week. Before any signed build, the new builder starts from the same empty
+  head. After one (a revision round), it starts afresh from `staging`, as a
+  recruit does, so the stuck builder never reviews its own commits. Either way
+  it is told the signed reasons the earlier builders failed, and no vendor
+  whose signed build is in the head may review it.
 - **Retired PRs.** When a recruited builder starts afresh, the branch is reset
   to `staging` and GitHub closes the old PR. That PR is retired, not a
   maintainer's decision: it no longer blocks the task, and the recruit opens a
@@ -497,6 +519,64 @@ confirmation is the control. Duplicate lessons are recorded once.
 Lessons live as HMAC-signed comments by the runtime's App on one issue labelled
 `ll-memory`, which the runtime opens (in staging mode only) the first time it
 learns something. Unsigned, edited or third-party comments on that issue are
-ignored, and lessons cannot change rules, permissions or budgets. To retire a
-validated lesson, remove the :+1: reaction. For private repositories onboarded
-later, lessons must stay in that tenant's own repository.
+ignored, and lessons cannot change rules, permissions or budgets. For private
+repositories onboarded later, lessons must stay in that tenant's own repository.
+
+### Replacing or withdrawing a lesson
+
+Every lesson has a stable reference such as `L-0123456789ab`, taken from its
+signed content, so lessons recorded before references existed have one too.
+Nothing is ever edited or deleted.
+
+- **Add a correction:** run the `lessons` workflow with `add`, the text, and the
+  issue or pull request it came from. It is a candidate like any other. A standing
+  rule ("always", "never") is refused: it belongs in the rule files.
+- **Withdraw:** give the lesson a :-1:, or remove your :+1:.
+- **Replace:** run the `lessons` workflow with `replace`, the reference and the
+  new text. It posts a new signed candidate that names the one it replaces. The
+  current lesson stays in use until a trusted maintainer gives the new one a
+  :+1:. From then on only the new one is given to agents.
+- **Go back:** give the replacement a :-1:. The earlier lesson is used again.
+- **Two confirmed replacements of the same lesson:** neither is used until a
+  maintainer gives one of them a :-1:.
+
+Lessons are read from GitHub, with their reactions, just before each brief is
+sent, and QA reads them again for every request. If they can't be read, none are
+given. The build's signed record names the exact versions the builder was given
+(`lesson_refs`) and any that were withdrawn while it worked
+(`lessons_withdrawn`; `null` means that this could not be read).
+
+### What a lesson did
+
+The build's signed record also says whether lessons could be read
+(`lesson_state`: `supplied`, `empty` or `unavailable`), which ones matched, and
+which name a file the build changed. `python -m runtime lessons outcomes
+--issue N` turns a task's journal into one state per lesson:
+
+| State | Meaning |
+| --- | --- |
+| `not supplied` | It matched, but stronger lessons filled the brief |
+| `withdrawn` | It was withdrawn while the builder worked |
+| `supplied` | The builder had it. The change is not verified yet |
+| `evidenced` | The builder had it, changed a file the lesson is about, and independent reviewers verified the change |
+| `not evidenced` | The change was verified, but touched no file the lesson is about |
+
+Nothing a model says about a lesson counts. `evidenced` shows that a lesson was
+relevant to verified work, not that it caused it. Only paired runs, the same
+held-out task with and without the lesson, can show that. `python -m runtime
+lessons judge --results FILE` judges those: at least 10 pairs with a known
+result, and a lesson is `worse` when fewer runs were accepted with it or more
+defects were missed. `--flag` then tells the maintainers on the memory issue,
+naming the earlier version. A person decides: a :-1: withdraws the lesson, and
+removing it undoes that. No lesson is withdrawn or promoted by itself.
+
+`runtime/lesson_trial.py` makes those pairs. It retrieves lessons as a live build
+does, then gives each held-out task they match to the same builder and reviewer
+twice, with the lessons and without. Only the builder's brief differs. It reports
+accepted work, defects the reviewer missed, retries and cost including the
+review. A task no lesson matches is not run. It says memory `helps` or `harms`
+only when at least 10 pairs are known and luck alone would split the pairs that
+differ this unevenly at most 5% of the time, so at least five must differ, all the
+same way. With three held-out tasks, runs of one task are not fully independent:
+read a narrow result with care. No command or workflow calls it yet, so it cannot
+spend anything.

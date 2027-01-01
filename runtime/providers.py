@@ -41,6 +41,7 @@ Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
 # succeeds or fails. It is not retried: the model may have been billed.
 MAX_REPLY_S = 600.0
 _CALL_ENDS: contextvars.ContextVar = contextvars.ContextVar("call_ends", default=None)   # one call, retries included
+_RETRY_AFTER: contextvars.ContextVar = contextvars.ContextVar("retry_after", default=None)   # the last reply's header
 
 
 class _Limit:
@@ -99,6 +100,7 @@ def _exchange(method, url, headers, body, timeout, *handlers):
                     done["reply"] = resp.status, resp.read()
             except urllib.error.HTTPError as exc:
                 with exc:
+                    done["after"] = exc.headers.get("Retry-After") if exc.headers else None
                     done["reply"] = exc.code, exc.read()
         except BaseException as exc:  # noqa: BLE001  raised again in the caller
             done["error"] = exc
@@ -111,6 +113,7 @@ def _exchange(method, url, headers, body, timeout, *handlers):
         raise TimeoutError(f"the reply took more than {MAX_REPLY_S:.0f} seconds")
     if "error" in done:
         raise done["error"]
+    _RETRY_AFTER.set(done.get("after"))
     return done["reply"]
 
 
@@ -147,6 +150,44 @@ class ReplyTimeout(ProviderError, TimeoutError):
 # for the same reason.
 RETRYABLE = frozenset({429, 503, 529})
 RETRY_DELAYS = (2.0, 8.0)  # seconds before the second and third attempts, plus a little jitter
+
+
+# OpenRouter holds the worst case of every running request against a share of the account's
+# credit. A request that doesn't fit beside the others is refused with HTTP 402 before any
+# model sees it, although the account has credit (its "limits" page). Room comes back as the
+# others end, so that refusal alone is waited out, inside the same call and time limit.
+IN_FLIGHT = "openrouter_in_flight_budget"
+ROOM_WAIT_S = 180.0         # the most one call waits for room
+ROOM_PAUSE_S = (5.0, 60.0)  # one pause: the service's Retry-After, kept between these
+
+
+def limit_source(body: bytes) -> tuple[str, str]:
+    """Which limit OpenRouter says refused a call, and why: short codes only, else blank."""
+    try:
+        said = json.loads(body)["error"]["metadata"]
+        found = [said.get("limit_source"), said.get("reason")]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "", ""
+    return tuple(x if isinstance(x, str) and re.fullmatch(r"[a-z_]{1,60}", x) else "" for x in found)
+
+
+def refusal_codes(body: bytes) -> list[str]:
+    """What the log may say about a refusal: the service's own short codes, and which kind of
+    block it describes. Never its text, which can quote what was sent."""
+    try:
+        said = json.loads(body)["error"]["metadata"]
+        kind = said.get("error_type")
+        blocks = [name for key, name in (("reasons", "moderation"), ("patterns", "guardrail")) if key in said]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+    kind = [kind] if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,60}", kind) else []
+    return [x for x in (*limit_source(body), *kind, *blocks) if x]
+
+
+def room_pause() -> float:
+    said = str(_RETRY_AFTER.get() or "")
+    least, most = ROOM_PAUSE_S
+    return min(max(float(said) if re.fullmatch(r"[0-9]{1,6}", said) else 20.0, least), most)
 
 
 @dataclass(frozen=True)
@@ -207,6 +248,17 @@ class Redactor(logging.Filter):
         return True
 
 
+def generation_id(body: bytes) -> str | None:
+    """OpenRouter's own id for the call an error answers, where its reply names one."""
+    try:
+        said = json.loads(body)
+        found = {x for x in (said.get("id"), said.get("request_id")) if x is not None}
+    except (ValueError, AttributeError, TypeError):
+        return None
+    one = found.pop() if len(found) == 1 else None
+    return one if isinstance(one, str) and re.fullmatch(r"gen-[A-Za-z0-9-]{6,80}", one) else None
+
+
 class Provider:
     name = ""
     host = ""
@@ -241,10 +293,13 @@ class Provider:
             raise ProviderError("refusing to send credentials to an unexpected host")
         data = self._encode(json.dumps(payload).encode())
         ends = time.monotonic() + MAX_REPLY_S        # the whole call: every attempt and the waits between
-        for delay in (*RETRY_DELAYS, None):
+        sent, waited, delays = 0, 0.0, [*RETRY_DELAYS, None]
+        while delays:
+            delay = delays.pop(0)
             pause = delay and delay + random.uniform(0, delay / 4)   # jitter: do not retry in step
             try:
                 token = _CALL_ENDS.set(ends)
+                _RETRY_AFTER.set(None)
                 try:
                     status, body = self.transport("POST", url, headers, data, self.timeout)
                 finally:
@@ -262,6 +317,17 @@ class Provider:
                     error.possibly_billed = not unsent
                     raise error from None
                 status, body = 0, b""
+            sent += status != 0
+            if status == 402 and limit_source(body)[0] == IN_FLIGHT:
+                room = room_pause()
+                room += random.uniform(0, room / 4)
+                if waited + room <= ROOM_WAIT_S and time.monotonic() + room < ends:
+                    waited += room
+                    log.warning("%s has no room for %s beside the calls now running; trying again in %.0f s",
+                                self.name, self.model, room)
+                    self.sleep(room)
+                    delays.insert(0, delay)          # not one of the three attempts
+                    continue
             if status not in RETRYABLE and status != 0 or delay is None or time.monotonic() + pause >= ends:
                 break
             self.retries += 1
@@ -283,14 +349,22 @@ class Provider:
                     host = f" from {name}"          # which of OpenRouter's hosts refused
             except (ValueError, AttributeError):
                 pass
-            log.warning("%s refused %s: HTTP %s (%s)%s", self.name, self.model, status, str(kind)[:60], host)
+            log.warning("%s refused %s: HTTP %s (%s)%s%s", self.name, self.model, status, str(kind)[:60], host,
+                        "".join(f", {x}" for x in refusal_codes(body)))
             error = ProviderError(f"{self.name} HTTP {status} ({str(kind)[:60]})")
-            error.kind = str(kind)
+            error.kind, error.status, error.limit = str(kind), status, limit_source(body)[0]
+            # Of the last attempt alone, so of no use once an earlier one was also sent.
+            error.generation = generation_id(body) if sent == 1 else None
+            self._refused(error, body)
             raise error
         try:
             return json.loads(body)
         except ValueError:
             raise ProviderError(f"{self.name} returned non-JSON") from None
+
+    def _refused(self, error: ProviderError, body: bytes) -> None:
+        """A service that says whether a refused request reached a model marks the
+        error here."""
 
     def _url(self, path: str) -> str:
         return f"https://{self.host}{path}"
@@ -502,13 +576,15 @@ class AJLayerProvider(Provider):
     TIERS = ("fast", "standard", "smart")
     # Ledger's Lab's vendor names (what independence is judged on) and the
     # Layer's provider names, where they differ.
-    LAYER_NAMES = {"x-ai": "xai"}
-    VENDOR_NAMES = {"xai": "x-ai"}
+    LAYER_NAMES = {"x-ai": "xai", "moonshotai": "moonshot", "z-ai": "zai"}
+    VENDOR_NAMES = {layer: ours for ours, layer in LAYER_NAMES.items()}
 
     def __init__(self, base_url: str, budget: Budget, tier: str = "standard",
                  data_class: str = "personal", purpose: str = "quadrahelm",
                  pin: str | None = None, model_pin: str | None = None,
-                 encoded: bool = False, person_chooses: bool = False, **kw):
+                 encoded: bool = False, person_chooses: bool = False,
+                 listed_as: str | None = None, reseller: str | None = None,
+                 effort: str | None = None, **kw):
         """``pin``: answer only from this vendor (Ledger's Lab's name, such as
         ``openai`` or ``anthropic``). The Layer is asked to narrow to it, and a
         reply from any other vendor is refused, so a reviewer's independence
@@ -516,7 +592,12 @@ class AJLayerProvider(Provider):
         ``model_pin``: one exact model of that vendor, when wanted.
         ``encoded``: send the body base64-encoded, for requests that carry
         source code (the Layer must be new enough to accept it).
-        ``person_chooses``: each call follows ``choosing_models`` instead of ``data_class``."""
+        ``person_chooses``: each call follows ``choosing_models`` instead of ``data_class``.
+        ``listed_as``: the name this pinned model has in the spend controls and the
+        control registry, instead of the tier.
+        ``reseller``: the company the Layer buys the pinned model from, when that is
+        not its maker. ``pin`` stays the maker, which is what independence is judged on.
+        ``effort``: how hard the model may think; None leaves it at its own default."""
         if pin is not None and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", pin):
             raise ValueError("the vendor pin must be a vendor name such as openai")
         # One spelling per vendor (``xai`` and ``x-ai`` are the same company), so
@@ -525,6 +606,11 @@ class AJLayerProvider(Provider):
         if model_pin is not None and (pin is None
                                       or not re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}", model_pin)):
             raise ValueError("a model pin needs a vendor pin and a plain model ID")
+        if (listed_as or reseller) and model_pin is None:
+            raise ValueError("a listed name or a reseller needs a model pin")
+        if reseller and not model_pin.startswith(f"{pin}/"):
+            raise ValueError("a resold model is named vendor/model, by the pinned vendor")
+        self.tier, self.reseller, self.effort = tier, reseller, effort
         self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
@@ -547,7 +633,7 @@ class AJLayerProvider(Provider):
         self._last = threading.local()
         if kw.get("transport", urllib_transport) is urllib_transport:
             kw["transport"] = no_redirect_transport
-        super().__init__(tier, budget, **kw)
+        super().__init__(listed_as or tier, budget, **kw)
 
     @classmethod
     def canonical(cls, vendor: str | None) -> str | None:
@@ -569,22 +655,44 @@ class AJLayerProvider(Provider):
     def _request(self, system, messages, max_tokens):
         self._last.cost, self._last.vendor, self._last.call_id = None, None, None
         self._last.answered = None
-        payload = {"system": system, "messages": messages, "tier": self.model,
+        payload = {"system": system, "messages": messages, "tier": self.tier,
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
+        if self.effort:
+            payload["effort"] = self.effort
         if self.person_chooses:
             payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
             if company_choice() and not self.pin:
                 payload["providers"] = [company_choice()]
         if self.pin:
-            payload["providers"] = [self.LAYER_NAMES.get(self.pin, self.pin)]
+            payload["providers"] = [self.reseller or self.LAYER_NAMES.get(self.pin, self.pin)]
             if self.model_pin:
                 payload["model"] = self.model_pin
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         if self.encoded:
             headers["X-AJ-Body-Encoding"] = "base64"
         return self._post("/v1/complete", headers, payload)
+
+    # Refusals made before any model wrote an answer: out of credit, a missing key, a
+    # limit. A timeout, or a server error behind the Layer, may still have been billed.
+    UNBILLED = frozenset({"quota", "rate_limit", "auth", "not_configured", "too_costly", "app_limit"})
+
+    def _refused(self, error, body):
+        """The Layer names every try. When none of them can have cost anything, the
+        call is not counted, so one company's empty account can't use up a pull
+        request's limit."""
+        try:
+            data = json.loads(body)
+            if data["error"] == "app_limit":
+                error.limit = "layer_app_week"       # every model here is paid under it
+            tries = [t["outcome"] for t in data["attempts"]]
+            free = data["error"] in self.UNBILLED and all(
+                t in self.UNBILLED or t.startswith("skipped:") for t in tries)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        if free:
+            error.possibly_billed = False
 
     def _encode(self, body):
         # The edge in front of the Layer refuses bodies that hold SQL or shell
@@ -603,7 +711,9 @@ class AJLayerProvider(Provider):
             tin = tout = None        # no believable cost and no usage: nothing to price, so unknown
         vendor = data.get("provider")
         if isinstance(vendor, str) and re.fullmatch(r"[a-z0-9_-]{1,40}", vendor):
-            self._last.vendor = self.VENDOR_NAMES.get(vendor, vendor)
+            # A resold model counts as its maker's only when the reply names that exact model.
+            resold = self.reseller and vendor == self.reseller and data.get("model") == self.model_pin
+            self._last.vendor = self.pin if resold else self.VENDOR_NAMES.get(vendor, vendor)
             model, how = data.get("model"), data.get("selection")
             self._last.answered = {
                 "company": vendor,

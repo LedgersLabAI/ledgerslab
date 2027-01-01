@@ -53,12 +53,6 @@
     const top = Math.max(...best), pure = best.map((x) => x / top), up = (k) => pure.map((x) => x + (1 - x) * k);
     return [pure.map((x) => Math.max(.03, x * x * (x > .99 ? 1 : .8))), up(.28), up(.82)];
   }
-  // The same as a 3 by 3 grid of numbers that turns the video's three colours into these, for the graphics card (column by column).
-  function matrix(to) {
-    const [a, b, c] = HOME, t = tones(to), cross = (p, q) => [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]], x = cross(b, c), y = cross(c, a), z = cross(a, b), det = a[0] * x[0] + a[1] * x[1] + a[2] * x[2], out = [];
-    for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) out.push((t[0][row] * x[col] + t[1][row] * y[col] + t[2][row] * z[col]) / det);
-    return out;
-  }
   // Recolours the page's own style sheets. The first call remembers how each rule was, so any colour starts from blue.
   const kept = new Map(); let now = null;
   function rules(list, fn) { for (const r of list) { if (r.style) fn(r); if (r.cssRules && r.cssRules.length) rules(r.cssRules, fn); } }
@@ -78,6 +72,6 @@
     const verb = /\b(?:change|make|turn|switch|set|paint|go|use|want|put|try|give|theme|colou?r)\b/.test(t), thing = /\b(?:colou?rs?|design|dash ?board|theme|screens?|everything|all|globe|ball|look|page|app|platform|background|interface|quad\w*|it|this|back)\b/.test(t);
     return verb && thing || t.split(" ").length <= 2 && t.split(" ").every((w) => Object.hasOwn(NAMES, w) || /^(?:please|now|dark|light|bright)$/.test(w)) ? to : null;
   }
-  const api = {parse, css, tones, matrix, wear, asked, toLch, names: Object.keys(NAMES), get now() { return now; }};
+  const api = {parse, css, tones, wear, asked, toLch, names: Object.keys(NAMES), get now() { return now; }};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmLook = api;
 })();

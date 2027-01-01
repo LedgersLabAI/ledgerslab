@@ -316,8 +316,15 @@ def test_the_check_can_be_started_by_hand_without_starting_anything_else():
     # Exactly the settings the qa job has, so a clean result means the same there.
     qa = (folder / "ledgerslab.yml").read_text().split("\n  qa:\n", 1)[1].split("\n  qa-pending:\n", 1)[0]
     paid = {k: v for k, v in _env(qa).items()
-            if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS")}
-    assert _env(code) == paid and len(paid) > 20
+            if k not in ("QA_PR", "QA_OTHERS", "LEDGERSLAB_TEST_IMAGE", "LEDGERSLAB_PAID_CALLS",
+                         # Only where the run reports its progress. Preflight never reads them, so
+                         # the job that can be started by hand isn't given the signing secret.
+                         "LEDGERSLAB_TOWER_INGEST_URL", "LEDGERSLAB_TOWER_INGEST_SECRET")}
+    assert "TOWER_INGEST" not in (folder.parents[1] / "runtime" / "preflight.py").read_text()
+    # And the two that send the agents through the AJ LLM Layer, as the agents' own job has them.
+    work = _env((folder / "ledgerslab.yml").read_text().split("\n  work:\n", 1)[1].split("\n  qa:\n", 1)[0])
+    agents = {k: work[k] for k in ("LEDGERSLAB_AGENTS_PROVIDER", "LEDGERSLAB_AGENTS_LAYER_MODELS")}
+    assert _env(code) == {**paid, **agents} and len(paid) > 20
 
 
 def test_the_layer_model_is_checked_for_other_repositories_too(control_issue):

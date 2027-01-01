@@ -186,7 +186,32 @@ class ControlCentre:
         except sqlite3.Error:
             return empty
 
-    def _summarise(self, db, tables, now, state) -> dict:
+    def calls(self, window="week", project="", model="", limit=200) -> dict:
+        """The single model calls behind a spending figure, newest first. Facts only: no prompt or answer is kept."""
+        if window not in WINDOWS:
+            raise ValueError("unknown window")
+        now, gone = self.clock(), {"status": "unavailable", "calls": [], "total": None}
+        if self.ledger is None or not self.ledger.is_file():
+            return gone
+        try:
+            with closing(sqlite3.connect(self.ledger.as_uri() + "?mode=ro", uri=True, timeout=3)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA query_only=ON")
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"spend", "tasks"} <= tables:
+                    return gone
+                rows = self._calls(db, tables, window_start(window, now))
+        except sqlite3.Error:
+            return gone
+        rows = [r for r in rows if (not project or r["project"] == project) and (not model or r["model_id"] == model)]
+        return {"status": "connected", "window": window, "total": len(rows), "calls": [
+            {"id": r["id"], "ts": r["ts"], "project": r["project"], "task": r["task"], "model": r["model_id"],
+             "agent": r["agent"], "function": r["function"], "status": r["status"], "outcome": r["istatus"],
+             "actual_usd": r["actual_usd"], "reserved_usd": r["reserved_usd"],
+             "estimated": r["status"] == "settled" and r["input_tokens"] is None, "input_tokens": r["input_tokens"],
+             "output_tokens": r["output_tokens"], "seconds": r["dur"]} for r in reversed(rows[-limit:])]}
+
+    def _calls(self, db, tables, since) -> list[dict]:
         attributed = {"invocations", "worker_runs"} <= tables
         tagged = "spend_attribution" in tables
         join = ((" LEFT JOIN spend_attribution a ON a.spend_id=s.id" if tagged else "")
@@ -199,8 +224,6 @@ class ControlCentre:
         cols = (f"{agent} AS agent, {fn} AS function, "
                 + ("i.duration_seconds AS dur, i.status AS istatus" if attributed
                    else "NULL AS dur, NULL AS istatus"))
-        month = window_start("month", now)
-        since = min(month, now - 48 * 3600, window_start("week", now))
         rows = [dict(r) for r in db.execute(
             f"SELECT s.id, s.ts, s.provider, s.model, s.task, s.status, s.reserved_usd,"
             f" s.actual_usd, s.input_tokens, s.output_tokens, {cols} FROM spend s{join}"
@@ -208,6 +231,11 @@ class ControlCentre:
         for r in rows:
             r["project"] = project_of(r["task"], self.repos)
             r["model_id"] = f"{r['provider']}/{r['model']}"
+        return rows
+
+    def _summarise(self, db, tables, now, state) -> dict:
+        since = min(window_start("month", now), now - 48 * 3600, window_start("week", now))
+        rows = self._calls(db, tables, since)
 
         def money(subset):
             actual = sum(r["actual_usd"] for r in subset
