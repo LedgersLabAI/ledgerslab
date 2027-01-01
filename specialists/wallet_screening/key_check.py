@@ -26,6 +26,17 @@ def shape(value, depth: int = 4):
     return type(value).__name__
 
 
+def watch(client, out: list[str]) -> None:
+    """Add a line to ``out`` with the shape of each reply that ``client`` reads."""
+    send = client.call
+
+    def call(method, path, body=None):
+        answer = send(method, path, body)
+        out.append(f"{client.name}: {method} answered with {shape(answer)}")
+        return answer
+    client.call = call
+
+
 def check(env: dict, transport: Transport = no_redirect_transport) -> list[str]:
     if env.get("WALLET_SCREENING_KEY_CHECK") != "on":
         raise RuntimeError("the key check is off")
@@ -39,13 +50,7 @@ def check(env: dict, transport: Transport = no_redirect_transport) -> list[str]:
         except ValueError:
             out.append(f"{name}: the key has a space or line break in it, not asked")
             continue
-        send = asked.call
-
-        def call(method, path, body=None, send=send, name=name):
-            answer = send(method, path, body)
-            out.append(f"{name}: {method} answered with {shape(answer)}")
-            return answer
-        asked.call = call
+        watch(asked, out)
         report = asked.screen("ethereum", NOBODY)
         out.append(f"{name}: {report.status}" + (f" ({report.detail})" if report.detail else ""))
     return out
