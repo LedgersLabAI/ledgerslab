@@ -499,18 +499,19 @@ def says(page, words, aloud):
     page.click("#mic")
 
 
-@pytest.mark.parametrize("aloud", [True, False])
-def test_asking_to_sign_out_signs_you_out_without_the_model(page, aloud):
+@pytest.mark.parametrize("words, aloud", [("Can you sign out for me?", True), ("Can you sign out?", True), ("Can you sign out?", False)])
+def test_asking_to_sign_out_signs_you_out_without_the_model(page, words, aloud):
     asked = []
     page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "There's no sign-out control on my side.", "ui": []}))
-    says(page, "Can you sign out for me?", aloud)
+    says(page, words, aloud)
     page.wait_for_url("**/login", timeout=15000)
     assert not [c for c in page.context.cookies() if c["name"] == "ll_session" and c["value"]]
     assert asked == []
 
 
-def test_a_sign_out_that_failed_says_you_are_still_signed_in(page):
-    page.route("**/logout", lambda r: r.fulfill(status=503, body="<html>restarting</html>"))
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_a_sign_out_that_failed_says_you_are_still_signed_in(page, status):
+    page.route("**/logout", lambda r: r.fulfill(status=status, body="<html>not now</html>"))
     type_in(page, "sign out")
     page.wait_for_function("() => document.getElementById('it').textContent.includes('still signed in')")
     assert "/login" not in page.url
@@ -560,3 +561,108 @@ def test_each_settings_button_can_be_asked_for(page):
     type_in(page, "open the control centre")
     page.wait_for_url("**/admin", timeout=15000)
     assert asked == []
+
+
+def test_signing_out_where_there_is_no_session_goes_to_the_sign_in_page(page):
+    page.route("**/logout", lambda r: r.fulfill(status=405, json={"error": "read-only service"}))      # what local mode answers
+    type_in(page, "sign out")
+    page.wait_for_url("**/login", timeout=15000)
+
+
+LEAVING = [("sign out", "Signing you out", "**/logout"), ("open the control centre", "Opening the Control Centre", "**/admin"), ("show me the classic tables", "Opening the classic tables", "**/tower")]
+
+
+def leaves_after(page, words, where, gate):
+    """Says `words`; the voice never finishes, so only the limit (cut to 900 ms) ends the wait. Later clips stay unread."""
+    out, clips = [], []
+    page.said = False
+    page.route(where, lambda r: out.append(1) or r.fulfill(json={"ok": True}))
+    page.route("**/api/jarvis/voice/speak", lambda r: None)
+    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if page.said else (setattr(page, "said", True), r.fulfill(json={"text": words})))
+    page.evaluate("""(gate) => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
+      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1; if (gate.loud && n >= gate.loud && n < gate.start) this.loud = 50;
+      if (n === 5 || n === gate.start) { this.speech = true; return 'start'; } if (n === 15 || n === gate.end) { this.speech = false; this.loud = 0; return 'end'; } return ''; }; }""", gate)
+    page.click("#mic")
+    return out, clips
+
+
+@pytest.mark.parametrize("words, answer, where", LEAVING)
+def test_it_does_not_leave_while_you_are_still_talking(page, words, answer, where):
+    """You say "sign out", then start again before the limit: nothing happens until those words are known."""
+    out, clips = leaves_after(page, words, where, {"start": 30, "end": 65})
+    page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
+    page.wait_for_timeout(3500)                                            # past the limit: first talking, then being read
+    assert out == [] and len(clips) == 1
+    clips[0].fulfill(json={"text": "open settings"})
+    page.wait_for_function("() => location.hash.includes('settings')")
+    page.wait_for_timeout(300)
+    assert out == [] and page.evaluate("() => location.pathname") not in ("/login", "/admin", "/tower")
+
+
+@pytest.mark.parametrize("words, answer, where", LEAVING)
+def test_it_does_not_leave_just_as_you_start_to_talk(page, words, answer, where):
+    """The first moments of a word are only a louder level, not yet speech: the limit passes during them."""
+    out, clips = leaves_after(page, words, where, {"loud": 18, "start": 70, "end": 80})
+    page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
+    page.wait_for_timeout(1800)                                            # past the limit, and not yet speech
+    assert out == [] and clips == []
+    page.wait_for_timeout(2200)
+    assert out == [] and len(clips) == 1
+    clips[0].fulfill(json={"text": "open settings"})
+    page.wait_for_function("() => location.hash.includes('settings')")
+    assert out == []
+
+
+@pytest.mark.parametrize("answer", ["Yes", "No", "No, don't sign out"])
+def test_sign_out_heard_as_it_says_the_same_words_is_asked_about(page, answer):
+    """It may be you or its own voice, so it neither signs out nor drops what you said."""
+    out, heard = [], ["what now", "sign out", "yes", answer]
+    answers(page, {"what now": {"reply": "You don't need to sign out.", "ui": []}})
+    page.route("**/logout", lambda r: out.append(1) or r.continue_())
+    page.route("**/api/jarvis/voice/transcribe", lambda r: r.fulfill(json={"text": heard.pop(0)}))
+    page.route("**/api/jarvis/voice/speak", lambda r: r.fulfill(status=503, json={"error": "no voice here"}))
+    page.evaluate("""() => { window.say = 0; let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () {
+      if (!n && !window.say) return ''; n += 1; if (n === 1) { window.say = 0; this.speech = true; return 'start'; }
+      if (n === 4) { n = 0; this.speech = false; this.length = 1e6; return 'end'; } return ''; }; }""")       # a long clip: always just after the answer
+    said = "(t) => document.getElementById('it').textContent.startsWith(t)"
+    page.click("#mic")
+    for reply in ("You don't need to sign out", "Shall I sign you out?"):
+        page.evaluate("() => { window.say = 1; }")
+        page.wait_for_function(said, arg=reply)
+        page.wait_for_timeout(300)
+        assert out == []
+    page.evaluate("() => { window.say = 1; }")                               # a yes before the question has been heard whole: asked again
+    for _ in range(100):
+        if len(heard) == 1:
+            break
+        page.wait_for_timeout(50)
+    page.wait_for_timeout(300)
+    page.wait_for_function("() => !document.body.classList.contains('qh-speaking')")
+    assert out == []
+    page.evaluate("() => { window.say = 1; }")
+    if answer == "Yes":
+        page.wait_for_url("**/login", timeout=15000)
+        assert out == [1]
+    else:
+        page.wait_for_function(said, arg="OK. You're still signed in")
+        page.wait_for_timeout(300)
+        assert out == [] and "/login" not in page.url
+
+
+def test_the_wake_word_waits_until_the_microphone_is_free(page):
+    page.evaluate("() => { window.confirm = () => true; window.hearing = false; window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { window.hearing = true; } stop() { window.hearing = false; } }; }")
+    page.click("#mic")
+    page.wait_for_function("() => document.getElementById('mic').textContent === 'Listening'")
+    type_in(page, "turn on the wake word")
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Listening for my name')")
+    assert page.evaluate("() => window.hearing") is False
+    page.click("#mic")
+    page.wait_for_function("() => window.hearing")
+
+
+def test_bye_said_aloud_is_answered_on_screen_too(page):
+    """On 1 January AJ said "Can you sign out?" on the live site, where that still meant "bye": the microphone closed with no word on screen."""
+    says(page, "Bye", True)
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Bye. The microphone is off')", timeout=15000)
+    page.wait_for_function("() => document.getElementById('mic').textContent === 'Talk'")
+    assert "/login" not in page.url
