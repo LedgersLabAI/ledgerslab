@@ -575,14 +575,15 @@ LEAVING = [("sign out", "Signing you out", "**/logout"), ("show me the classic t
 
 
 def leaves_after(page, words, where, gate):
-    """Says `words`; the voice never finishes, so only the limit (cut to 900 ms) ends the wait. Later clips stay unread."""
+    """Says `words`; the voice never finishes, so only the limit ends the wait. Later clips stay unread.
+    Counted in steps, not time, so a busy machine changes nothing: you go on talking once the limit is running, and it passes at step `limit`."""
     out, clips = [], []
     page.said = False
     page.route(where, lambda r: out.append(1) or r.fulfill(json={"ok": True}))
     page.route("**/api/jarvis/voice/speak", lambda r: None)
     page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if page.said else (setattr(page, "said", True), r.fulfill(json={"text": words})))
-    page.evaluate("""(gate) => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
-      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1; if (gate.loud && n >= gate.loud && n < gate.start) this.loud = 50;
+    page.evaluate("""(gate) => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => ms === 8000 ? (window.limit = f, 0) : real(f, ms, ...a);
+      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { if (n === 15 && !window.limit) return ''; n += 1; window.steps = n; if (n === gate.limit) window.limit(); if (gate.loud && n >= gate.loud && n < gate.start) this.loud = 50;
       if (n === 5 || n === gate.start) { this.speech = true; return 'start'; } if (n === 15 || n === gate.end) { this.speech = false; this.loud = 0; return 'end'; } return ''; }; }""", gate)
     page.click("#mic")
     return out, clips
@@ -591,9 +592,11 @@ def leaves_after(page, words, where, gate):
 @pytest.mark.parametrize("words, answer, where", LEAVING)
 def test_it_does_not_leave_while_you_are_still_talking(page, words, answer, where):
     """You say "sign out", then start again before the limit: nothing happens until those words are known."""
-    out, clips = leaves_after(page, words, where, {"start": 30, "end": 65})
+    out, clips = leaves_after(page, words, where, {"start": 30, "limit": 35, "end": 65})
     page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
-    page.wait_for_timeout(3500)                                            # past the limit: first talking, then being read
+    page.wait_for_function("() => window.steps > 45")                      # past the limit, still talking
+    assert out == [] and clips == []
+    page.wait_for_function("() => window.steps > 85")                      # and now being read
     assert out == [] and len(clips) == 1
     clips[0].fulfill(json={"text": "open settings"})
     page.wait_for_function("() => location.hash.includes('settings')")
@@ -604,9 +607,9 @@ def test_it_does_not_leave_while_you_are_still_talking(page, words, answer, wher
 @pytest.mark.parametrize("words, answer, where", LEAVING)
 def test_it_does_not_leave_just_as_you_start_to_talk(page, words, answer, where):
     """The first moments of a word are only a louder level, not yet speech: the limit passes during them."""
-    out, clips = leaves_after(page, words, where, {"loud": 18, "start": 70, "end": 80})
+    out, clips = leaves_after(page, words, where, {"loud": 18, "limit": 24, "start": 70, "end": 80})
     page.wait_for_function("(t) => document.getElementById('it').textContent.startsWith(t)", arg=answer)
-    page.wait_for_timeout(1800)                                            # past the limit, and not yet speech
+    page.wait_for_function("() => window.steps > 40")                      # past the limit, and not yet speech
     assert out == [] and clips == []
     for _ in range(200):                                                   # a busy machine takes longer to reach the word's end
         if clips:
@@ -640,15 +643,15 @@ def test_it_does_not_leave_while_the_first_of_two_things_is_still_being_read(pag
         if len(clips) != 2:
             route.fulfill(json={"text": "sign out" if len(clips) == 1 else ""})
     page.route("**/api/jarvis/voice/transcribe", read)
-    page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
-      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+    page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => ms === 8000 ? (window.limit = f, 0) : real(f, ms, ...a);
+      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { if (n === 15 && !window.limit) return ''; n += 1; window.steps = n; if (n === 65) window.limit();
       if ([5, 30, 45].includes(n)) { this.speech = true; return 'start'; } if ([15, 40, 55].includes(n)) { this.speech = false; return 'end'; } return ''; }; }""")
     page.click("#mic")
     for _ in range(200):
         if len(clips) == 3:
             break
         page.wait_for_timeout(50)
-    page.wait_for_timeout(1500)                                            # past the limit
+    page.wait_for_function("() => window.steps > 85")                      # past the limit
     assert out == [] and len(clips) == 3
     clips[1].fulfill(json={"text": "open settings"})
     page.wait_for_function("() => location.hash.includes('settings')")
@@ -687,6 +690,62 @@ def test_it_waits_for_the_rest_of_an_unfinished_sentence(page, heard, sent):
             assert asked == []
     page.wait_for_function(SAID, arg="Understood.")
     assert asked == [sent]
+
+
+def test_words_are_taken_in_the_order_they_were_said(page):
+    """The beginning takes longer to read than the rest: it is still one sentence, the right way round."""
+    asked, clips, whole = [], [], "improvements I want to do, my patterns and how I talk"
+    answers(page, {whole: {"reply": "Understood."}})
+    page.on("request", lambda q: asked.append(q.post_data_json["text"]) if q.url.endswith("/api/jarvis/command") else None)
+    talks(page, [])
+    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if not clips else (clips.append(r), r.fulfill(json={"text": "patterns and how I talk"})))
+    page.click("#mic")
+    for n in (1, 2):
+        page.evaluate("() => { window.say = 1; }")
+        for _ in range(200):
+            if len(clips) == n:
+                break
+            page.wait_for_timeout(50)
+    page.wait_for_timeout(500)
+    assert len(clips) == 2 and asked == []
+    clips[0].fulfill(json={"text": "improvements I want to do, my"})
+    page.wait_for_function(SAID, arg="Understood.")
+    assert asked == [whole]
+
+
+def test_shut_up_never_waits_for_earlier_words_to_be_read(page):
+    clips = []
+    talks(page, [])
+    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if not clips else (clips.append(r), r.fulfill(json={"text": "shut up"})))
+    page.click("#mic")
+    for n in (1, 2):
+        page.evaluate("() => { window.say = 1; }")
+        for _ in range(200):
+            if len(clips) == n:
+                break
+            page.wait_for_timeout(50)
+    page.wait_for_function("() => document.getElementById('voice-state').textContent.startsWith('Quiet')", timeout=5000)
+    clips[0].fulfill(json={"text": "what needs me"})
+
+
+@pytest.mark.parametrize("how", ["type", "close"])
+def test_an_unfinished_sentence_you_leave_is_marked_and_never_sent(page, how):
+    asked = []
+    answers(page, {"what needs me": {"reply": "Nothing needs you."}})
+    page.on("request", lambda q: asked.append(q.post_data_json["text"]) if q.url.endswith("/api/jarvis/command") else None)
+    talks(page, ["improvements I want to do, my"])
+    page.click("#mic")
+    page.evaluate("() => { window.say = 1; }")
+    page.wait_for_function(SAID, arg="Go on")
+    if how == "type":
+        type_in(page, "what needs me")
+        page.wait_for_function(SAID, arg="Nothing needs you.")
+    else:
+        page.click("#mic")
+        page.wait_for_function(SAID, arg="You didn't finish that, so I left it out.")
+        assert page.evaluate("() => document.getElementById('you').textContent") == "improvements I want to do, my"
+    page.wait_for_timeout(3000)                                            # past the wait for the rest
+    assert asked == (["what needs me"] if how == "type" else [])
 
 
 def test_bye_while_it_is_quiet_is_answered_on_screen_too(page):

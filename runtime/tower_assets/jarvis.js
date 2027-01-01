@@ -3321,6 +3321,7 @@
     if (text.length > 4000) { $("ask-text").value = text; $("ask-text").dispatchEvent(new Event("input")); say("jarvis", `That's ${text.length.toLocaleString()} characters, and I can take 4,000 at a time. Nothing was sent. It's back in the box for you to shorten.`, {err: true}); return; }
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
+    if (live) leaveOut(live);
     say("you", text);
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
@@ -3625,7 +3626,7 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; }); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = new Promise((done) => { clip.done = done; }); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
@@ -3640,14 +3641,21 @@
     for (const m of part.shown) if (messages.includes(m)) messages.splice(messages.indexOf(m), 1);
     return part.text;
   }
+  // You did something else before finishing it: it stays on screen, marked, and is never sent on its own later.
+  function leaveOut(me, more) {
+    const part = me.part; me.part = null; if (!part) return false;
+    Object.assign(part.shown[1], {busy: false, text: "You didn't finish that, so I left it out." + (more ? " " + more : "")}); renderConvo(); return true;
+  }
   async function heardClip(me, blob, clip) {
     if (live !== me) return;
     const n = ++me.clip; let text = "";
     if (!me.quiet && !speaking) voiceLabel("Working on it");
     try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
     catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
-    if (live !== me) return;
+    // Words are taken in the order they were said, however long each takes to read. Only "stop" and "bye" never wait.
     const what = Talk.order(text);
+    if (!what) await clip.before;
+    if (live !== me) return;
     if (me.quiet) {
       if (what === "off") return endLive(BYE);
       const rest = Talk.woken(text);
@@ -3661,7 +3669,7 @@
     me.heardAt = Date.now();
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
-      stopSpeaking(); askTurn++; pending = null; restOf(me); say("you", text);
+      stopSpeaking(); askTurn++; pending = null; leaveOut(me); say("you", text);
       if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
@@ -3677,8 +3685,8 @@
     if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
     // Clearly unfinished, or cut by the length of one recording: give you time to go on, and take it all as one.
     if (clip.cut || Talk.unfinished(text) && !Talk.reply(text) && !atOnce(text)) {
-      askTurn++; const part = me.part = {text, shown: [say("you", text), say("jarvis", "Go on", {busy: true})]}; voiceLabel("Go on");
-      for (let left = GO_ON; left > 0;) { await new Promise((r) => setTimeout(r, 50)); if (me.part !== part) return; if (live !== me) { restOf(me); renderConvo(); return; } if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= 50; }
+      askTurn++; const part = me.part = {text, shown: [say("you", text), say("jarvis", "Go on", {busy: true})]}; voiceLabel("Go on"); clip.done();
+      for (let left = GO_ON; left > 0;) { await new Promise((r) => setTimeout(r, 50)); if (me.part !== part) return; if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= 50; }
       restOf(me);
     }
     ask(text, {voice: true});
@@ -3693,7 +3701,7 @@
   window.addEventListener("pagehide", closeMic);
   function endLive(message) {
     const me = live; if (!me) return;
-    live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
+    if (leaveOut(me, message)) message = ""; live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
     me.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); me.node.disconnect(); micAnalyser = null; level = 0;
     conversation = false;
     if (holding) carryOn();

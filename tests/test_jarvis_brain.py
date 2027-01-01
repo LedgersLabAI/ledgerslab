@@ -612,6 +612,24 @@ def test_asked_for_home_it_never_opens_another_page(tmp_path):
     assert respond(j, "where do I invite people")["ui"] == [{"do": "section", "section": "admin"}]
 
 
+@pytest.mark.parametrize("said", ["navigate home", "don't go to admin, go to home screen", "go to home screen instead of admin", "never mind, go home"])
+def test_a_command_from_the_model_cannot_open_admin_instead_of_home(tmp_path, said):
+    j, _, _ = brainy(tmp_path, {"command": "open admin"})
+    out = respond(j, said)
+    assert out["ui"] == [{"do": "home"}] and out["reply"] == "Here's everything."
+
+
+def test_refusing_or_asking_about_home_is_not_an_order_to_go_there(tmp_path):
+    said = ["don't go home", "do not go home", "never take me home", "please don't go to the home screen", "how do I go home", "why did it go to the home screen", "open the tasks, not the home screen"]
+    j, _, _ = brainy(tmp_path, *[{"answer": "All right."}] * len(said))
+    assert [respond(j, t)["ui"] for t in said] == [[]] * len(said)
+
+
+def test_the_control_centre_opens_inside_quadrahelm(tmp_path):
+    j, _, _ = brainy(tmp_path, {"command": "open the control centre"})
+    assert respond(j, "I need the page with the switches")["ui"] == [{"do": "section", "section": "admin"}]
+
+
 def test_changes_outside_the_list_are_dropped(tmp_path):
     asked = [{"act": "merge", "to": "358"}, {"act": "colour", "to": "red;} body{"}, {"act": "model", "to": "evil"},
              {"act": "switch", "name": "models", "on": True}, {"act": "switch", "name": "intro", "on": "yes"},

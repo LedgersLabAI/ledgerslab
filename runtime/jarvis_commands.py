@@ -17,6 +17,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from .budget import BudgetRefused
+from .jarvis_brain import wants_home
 from .providers import ANOTHER_COMPANY, ProviderError, company_choice, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.commands")
@@ -823,6 +824,10 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     if not carries and re.search(r"\b(full ?screen|immersive)\b", low):
         ui("fullscreen")
         out["reply"] = "Going full screen."
+        return out
+    if not carries and wants_home(low):
+        ui("home")
+        out["reply"] = "Here's everything."
         return out
     if not carries and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
         ui("section", section="admin")

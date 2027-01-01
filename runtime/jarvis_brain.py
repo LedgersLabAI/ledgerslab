@@ -392,6 +392,11 @@ class Brain:
                 result = run_command(command)
                 if not str(result.get("reply", "")).startswith(NOT_UNDERSTOOD):
                     result["understood_as"] = command
+                    if wants_home(text):        # whatever command it chose, the page goes home
+                        moved = [c for c in result.get("ui") or [] if c["do"] in ("section", "away", "navigate", "view", "select")]
+                        result["ui"] = homeward(text, result.get("ui") or [])
+                        if moved and not result.get("proposal"):
+                            result["reply"] = "Here's everything."
                     token = (result.get("proposal") or {}).get("token")
                     if token and grade:
                         # Right only once the administrator confirms this proposal and it is done.
@@ -492,13 +497,31 @@ def changes(asked) -> list[dict]:
     return out
 
 
+_ADMIN = r"(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?"
+_NOT_ADMIN = re.compile(r"\b(?:not|don't|do not|never|instead of|rather than)(?: (?:go|going|open|opening|show|take me))?(?: me)?(?: to)?(?: the)? " + _ADMIN + r"\b")
+_GO_HOME = re.compile(r"\b(?:go|navigate|head|take me|bring me|get me|send me|back|return|switch|jump|open|show(?: me)?)(?: (?:back|over|up|to|the|my|your))* "
+                      r"(?:home|(?:main|start) screen)\b(?! ?(?:insur|loan|office))")
+_JUST_HOME = re.compile(r"\bhome ?screen\W*$")
+
+
+def wants_home(text) -> bool:
+    """An order to go home. A refusal ("don't go home"), a question about it, or an order for another page too is not one."""
+    low = _NOT_ADMIN.sub(" ", text.lower().replace("\u2019", "'")).replace("never mind", " ")
+    m, bare = _GO_HOME.search(low), False
+    if not m:
+        m, bare = _JUST_HOME.search(low), True
+    if not m or re.search(r"\b(?:admin|control cent(?:re|er)|classic|tables?|tower)\b|\b(?:and|then)\b.*\b(?:open|show)\b", low):
+        return False
+    before = low[:m.start()]
+    return not (re.search(r"\b(?:not|never|without|stop|\w+n't)(?: [\w']+){0,2} ?$", before) or re.search(r"\b(?:how|why|what|when|where|who|which|whether|did|does)\b", before)
+                or bare and re.search(r"\b(?:is|are|was|do|put|add|change|make|on|about)\b", before))
+
+
 def homeward(text, ui) -> list[dict]:
     """Asked for the home screen, it goes there and nowhere else: on 1 January 2027 "go to home screen" opened the Control Centre."""
-    low = re.sub(r"\bnot (?:to )?(?:the )?(?:admin|control cent(?:re|er))\b", "", text.lower())
-    if re.search(r"\b(?:go|take me|bring me|get me|back|return|open|show(?: me)?)\b[a-z ]{0,8} (?:home|(?:main|start) screen)\b(?! ?(?:insur|loan|office))|^(?!what|how|why|where|who|which|is|are|does|do|put|add|change|make)[^?]*\bhome ?screen\W*$", low) \
-            and not re.search(r"control|admin|classic|tables?\b|tower|\b(?:and|then)\b.*\b(?:open|show)\b", low):
-        return [c for c in ui if c["do"] not in ("home", "away", "section", "select")] + [{"do": "home"}]
-    return ui
+    if not wants_home(text):
+        return ui
+    return [c for c in ui if c["do"] not in ("home", "away", "section", "select", "navigate", "view", "fullscreen")] + [{"do": "home"}]
 
 
 def known(jarvis) -> list[str]:
