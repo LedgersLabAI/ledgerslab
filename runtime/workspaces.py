@@ -119,7 +119,7 @@ class Workspaces:
         db.execute("INSERT INTO workspace_history(ts,workspace,action,actor,detail) VALUES (?,?,?,?,?)",
                    (self.clock(), workspace, action, str(actor)[:80], json.dumps(detail, sort_keys=True)))
 
-    def _tell(self, workspace, what):
+    def tell(self, workspace, what):
         for hook in list(self.changed):
             hook(workspace, what)
 
@@ -143,6 +143,10 @@ class Workspaces:
         return workspace
 
     def removed(self, provider: str, account_id) -> None:
+        for workspace in self.forget(provider, account_id):
+            self.tell(workspace, "removed")
+
+    def forget(self, provider: str, account_id) -> list[str]:
         """Someone's access ended: what GitHub said about them is forgotten, and
         their agents are off, also if they are invited again later."""
         who = (provider, str(account_id))
@@ -153,8 +157,7 @@ class Workspaces:
             for workspace in found:
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
-        for workspace in found:
-            self._tell(workspace, "removed")
+        return found
 
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
@@ -169,14 +172,15 @@ class Workspaces:
             return {tuple(r) for r in db.execute("SELECT m.provider, m.account_id FROM members m"
                                                  " JOIN workspaces w ON w.id=m.workspace WHERE w.agents")}
 
-    def set_agents(self, workspace: str, on: bool, actor: str) -> None:
+    def set_agents(self, workspace: str, on: bool, actor: str, tell: bool = True) -> None:
         if not isinstance(on, bool):
             raise WorkspaceError("agents are either on or off")
         with self._write() as db:
             if not db.execute("UPDATE workspaces SET agents=? WHERE id=?", (on, workspace)).rowcount:
                 raise WorkspaceError("no such workspace", 404)
             self._note(db, workspace, "agents", actor, on=on)
-        self._tell(workspace, "agents")
+        if tell:
+            self.tell(workspace, "agents")
 
     # -- repositories --------------------------------------------------------
     def _proven(self, person, registry) -> list:

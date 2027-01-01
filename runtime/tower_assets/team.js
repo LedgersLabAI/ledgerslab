@@ -17,7 +17,7 @@ async function call(path, post) {
 function say(text) { $("notice").textContent = text || ""; $("notice").hidden = !text; }
 
 function show(w) {
-  const connected = Boolean(w.github.login), found = w.repositories.length > 0;
+  const connected = Boolean(w.github.login), found = w.repositories.length > 0, yours = w.repositories.some((r) => r.yours);
   $("step-github").classList.toggle("done", connected);
   $("github-note").textContent = connected ? `Connected as ${w.github.login}.`
     : !w.github.available ? "Connecting GitHub isn't available here yet."
@@ -28,8 +28,9 @@ function show(w) {
   if (w.install_url) $("choose").href = w.install_url;
   $("choose").textContent = found ? "Change on GitHub" : "Choose on GitHub";
   $("choose").classList.toggle("again", found);
-  $("step-choose").classList.toggle("done", found);
-  $("step-repositories").classList.toggle("done", w.repositories.some((r) => r.yours));
+  if (!w.install_url) $("choose-note").textContent = "Choosing repositories isn't available here yet.";
+  $("step-choose").classList.toggle("done", yours);
+  $("step-repositories").classList.toggle("done", yours);
   $("check").hidden = !connected;
   $("repositories").hidden = !found;
   $("repositories").replaceChildren(...w.repositories.map((r) => {
@@ -40,8 +41,9 @@ function show(w) {
     row.append(name, state);
     return row;
   }));
-  $("repositories-note").textContent = w.repositories.some((r) => r.yours) ? "Connected. Running agents on them isn't open yet, so nothing runs."
-    : found ? "Another workspace already uses these. Ask whoever set it up, or choose others on GitHub."
+  $("repositories-note").textContent = yours ? (w.agents ? "Connected. Agents are turned on for your workspace." : "Connected. Agents are turned off for your workspace, so nothing runs on them.")
+    : found ? "Another workspace already uses these. Ask whoever set it up" + (w.install_url ? ", or choose others on GitHub." : ".")
+    : connected && !w.install_url ? "None yet."
     : connected ? "None yet. Choose them on GitHub, then come back to this page."
     : "They appear here once you've chosen them.";
 }

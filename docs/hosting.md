@@ -102,7 +102,7 @@ People invited by an administrator sign in with the Google or GitHub account the
 
 ### Open sign-up and customer workspaces (#447)
 
-With team sign-in on, `LEDGERSLAB_SIGNUP=open` lets anyone sign up as a `member` with a GitHub account, or with a Google account on a Gmail or Google Workspace address. It is off by default, and invitations work either way. At most 200 accounts can sign up in a day. Someone an administrator removed can't sign up again until they are invited.
+With team sign-in on, `LEDGERSLAB_SIGNUP=open` lets anyone sign up as a `member` with a GitHub account, or with a Google account on a Gmail or Google Workspace address. It is off by default, and invitations work either way. At most 200 accounts can sign up in a day, so that a flood of made-up accounts stops by itself; anyone after that is asked to try again the next day. Someone an administrator removed can't sign up again until they are invited.
 
 - **Workspace.** Each customer gets one, with an id that is never reused (`runtime/workspaces.py`, stored in `<state>-workspaces.db`). What is kept for a customer is filed under it.
 - **Connect GitHub.** A customer signed in with Google connects GitHub from their page; one signed in with GitHub already has. They choose repositories on GitHub's own page for the App.

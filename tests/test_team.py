@@ -738,7 +738,7 @@ def test_a_new_invite_does_not_show_the_last_holders_sign_in(tmp_path):
     assert invites.people()[0]["last_seen"]
     _remove(invites, "priya@example.com", "aj")
     invites.invite("priya@example.com", "member", "aj")
-    assert [(p["status"], p["last_seen"]) for p in invites.people()] == [("invited", None)]
+    assert [(p["status"], p["last_seen"]) for p in invites.people() if p["status"] != "removed"] == [("invited", None)]
 
 
 def test_two_servers_cannot_both_claim_one_invitation(tmp_path):

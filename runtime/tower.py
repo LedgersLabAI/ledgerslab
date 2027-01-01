@@ -789,18 +789,19 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except ValueError:
                 query = {}
             clear_state = f"{STATE_COOKIE}=; Max-Age=0" + cookie_flags
-            linking = team["sessions"].linking((query.get("state") or [""])[0]) if provider == "github" else None
+            state = (query.get("state") or [""])[0]
+            linking = team["sessions"].linking(state) if provider == "github" else None
             try:
                 user, token = flow.finish(
-                    (query.get("code") or [""])[0], (query.get("state") or [""])[0],
+                    (query.get("code") or [""])[0], state,
                     _cookie_value(self.headers.get("Cookie"), STATE_COOKIE), self._callback_uri(provider))
             except UnprovenEmail as exc:
                 return self._hop("/login?team=unproven&amp;as=" + quote(exc.email, safe=""), [clear_state])
             except TeamError:
                 return self._hop("/?github=failed" if linking else f"/login?team=failed&amp;via={provider}", [clear_state])
             if linking:   # someone already signed in connected GitHub: who they are here stays the same
-                done = team["sessions"].link(linking, token, user["login"])
-                return self._hop("/?github=connected" if done else "/login", [clear_state])
+                done = team["sessions"].link(linking, token, user["login"], state)
+                return self._hop("/?github=connected" if done else "/?github=failed", [clear_state])
             admitted = team["invites"].admit(user["id"], user["login"], provider, bool(team.get("signup")))
             if admitted is None:
                 return self._hop(f"/login?team=not-invited&amp;via={provider}&amp;as="
@@ -906,15 +907,20 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                          "github": "GitHub sign-in is off: invite an email address instead"}[provider])
                     result = team["invites"].invite(body.get("login"), str(body.get("role") or "member"), actor)
                 elif body.get("action") == "remove":
-                    result = {"removed": team["invites"].remove(body.get("id"), actor)}
-                    account = team["invites"].account(body.get("id"))
-                    if result["removed"] and account and team.get("workspaces"):
-                        team["workspaces"].removed(*account)
+                    spaces, ended = team.get("workspaces"), []
+                    result = {"removed": team["invites"].remove(
+                        body.get("id"), actor, spaces and (lambda *who: ended.extend(spaces.forget(*who))))}
+                    for workspace in ended:
+                        spaces.tell(workspace, "removed")
                 elif body.get("action") == "agents":
-                    who = team["invites"].customers().get(body.get("id")) if team.get("workspaces") else None
-                    if who is None:
-                        raise TeamError("only a member who has signed in can have agents switched on or off")
-                    team["workspaces"].set_agents(team["workspaces"].of({"via": who[0], "id": who[1]}), body.get("on"), actor)
+                    spaces = team.get("workspaces")
+                    with team["invites"].held():   # nobody is removed between the check and the switch
+                        who = team["invites"].customers().get(body.get("id")) if spaces else None
+                        if who is None:
+                            raise TeamError("only a member who has signed in can have agents switched on or off")
+                        workspace = spaces.of({"via": who[0], "id": who[1]})
+                        spaces.set_agents(workspace, body.get("on"), actor, tell=False)
+                    spaces.tell(workspace, "agents")
                     result = {"agents": body["on"]}
                 else:
                     raise TeamError("action must be invite, remove or agents")
