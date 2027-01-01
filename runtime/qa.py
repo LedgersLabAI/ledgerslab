@@ -73,7 +73,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from urllib.parse import quote
 
-from . import qa_progress
+from . import qa_lines, qa_progress, qa_verify
 from .projects import same_repo
 from .memory import Lesson, brief, clean, lesson_from_failures, lesson_from_missing_reviews
 
@@ -1108,6 +1108,7 @@ def review_comment(r: Review, head: str, rnd: int, ci: str, author: str, measure
             if f["file"]:
                 where = f"`{safe(f['file'])}`" + (f":{f['line']}" if f.get("line") else "")
             lines.append(f"| {f['id']} | {f['severity']} | {where} | {safe(f['problem'])} | {safe(f['fix'])} |")
+    lines += qa_verify.lines(record.get("check"), safe)
     if mut is not None:
         if mut.get("error"):
             lines += ["", (f"**Mutation check: could not run** ({safe(mut['error'])}). Not a pass: a "
@@ -1359,6 +1360,8 @@ class Context:
     team: bool = False             # a large change is reviewed by several vendors at once (runtime/qa_team.py)
     working_on: int | None = None  # the pull request this lane has in hand
     chain: int = 0                 # extra steps per pull request per pass; the live command uses MAX_CHAIN
+    check_findings: bool = False   # another vendor tries to disprove each blocking finding (runtime/qa_verify.py)
+    line_comments: bool = False    # blocking findings also go on their lines (runtime/qa_lines.py)
 
     def say(self, pr: int, body: str) -> None:
         try:
@@ -1870,8 +1873,13 @@ def step(ctx: Context, pr: dict) -> dict:
                      "either wrote or fixed this change, or gave no readable review. A person reviews it.",
                      "no vendor", spend.note({}, remainder=True))
     took = time.monotonic() - asked       # every vendor asked for this review, together
-    mut = None
+    mut, checked_, disputed = None, None, False
     can_fix = may_fix(ctx, pr)
+    if ctx.check_findings and known and result.verdict == "changes":
+        checked_ = qa_verify.check(ctx, pr, m, result, ci=ci, head=head, barred=authors | fixers | silent,
+                                   judged=judges(history), keep_fixer=can_fix, counted=total, spend=spend)
+        disputed = bool(checked_) and qa_verify.only_disputed(result, BLOCKING)
+        can_fix = can_fix and not disputed
     if result.verdict == "pass":
         try:
             mut = mutation(ctx.check_ws or ctx.make_ws, pr, m, ctx.left if ctx.ends is not None else None,
@@ -1906,16 +1914,25 @@ def step(ctx: Context, pr: dict) -> dict:
               "mutation": None if mut is None else mut["caught"], "at": ctx.clock(),
               "authors_known": known, "qa_fixes": ctx.qa_fixes,
               "seconds": round(took, 1), **({"once": ctx.once} if ctx.once else {})}
+    if checked_:
+        record["check"] = checked_
+        if checked_["outcome"] == "checked":      # it judged this change too, so it never fixes it
+            record["qa_vendors"] = sorted({*(record.get("qa_vendors") or []), result.vendor, checked_["vendor"]})
     if result.verdict == "pass" and not known:
         record.update(verdict="advisory", needs_signoff=False, fixable=False)
     author = ", ".join(sorted(authors)) if known else "unknown (independence not proven)"
     if (moved := _moved(ctx, pr, head, result, spend, "review")) is not None:
         return moved
-    spend.note(record, remainder=True)
+    spend.note(record, remainder=True)    # the review and the check of its findings
     ctx.say(n, review_comment(result, head, rnd, ci, author, _measured(history, spend.measured), ctx.secret,
                               record, ctx.per_pr_usd, mut=mut, counted=round(total + spend.counted, 4),
                               chosen_by="benchmark catch rate" if ctx.ranking else "",
                               check=ctx.required_check))
+    if ctx.line_comments:
+        qa_lines.post(ctx, n, head, [i for i in record["items"] if i["id"].startswith(f"R{rnd}-")], m["files"])
+    if disputed:
+        return _stop(ctx, n, head, "a person decides", "two vendors disagree on every blocker that is left, "
+                     "and a fix would not settle that. Both reasons are in the review above.", "disputed")
     if record["verdict"] == "advisory":
         return {"pr": n, "status": "a person decides (authorship unknown)"}
     _came_back(ctx, n, record)

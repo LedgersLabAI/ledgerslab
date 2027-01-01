@@ -57,6 +57,8 @@ REASONS = {
     "no vendor": ("No vendor is left that neither wrote nor fixed this change, so no independent review is "
                   "possible. Add a model from another company to `LEDGERSLAB_QA_MODELS`, or a person reviews it."),
     "rounds": "The fix rounds ran out without `qa:pass`. A person reads the checklist and decides.",
+    "disputed": "The reviewer and the vendor that checked its findings disagree on every blocker left. A person "
+                "decides who is right.",
     "limit": "This pull request's QA spending limit is reached. A person decides whether to spend more.",
 }
 
