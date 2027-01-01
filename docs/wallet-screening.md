@@ -34,6 +34,34 @@ One provider is enough to stop a withdrawal, and no provider can overrule anothe
 
 A compliance officer sets four things in a private JSON file: `hold_level`, `source_check_usd`, `min_explained_pct` and `providers`. The defaults in the code are placeholders, not advice. Real values never go in this repository, because they would show people how to stay under them. The sanctions rules, and holding until every provider in use has answered, can't be switched off.
 
+## Any company's withdrawals
+
+The bot isn't built for one company or one payment system. Any system that can export its waiting withdrawals as a CSV or JSON list can use it. Each company has its own settings file, kept private:
+
+```json
+{
+  "id": "example-one",
+  "fields": {"id": "Withdrawal No", "customer": "Account", "usd": "Value USD"},
+  "chains": {"ERC20": "ethereum", "TRC20": "tron"},
+  "policy": {"providers": ["chainalysis"]}
+}
+```
+
+- `fields` says what the company's system calls each field. The bot needs `id`, `customer`, `chain`, `asset`, `address` and `usd`, and can use `funding_wallets` (a JSON list, or separated by spaces in a CSV). Anything not listed is expected under that name.
+- `chains` turns the company's chain names into the bot's. An unknown chain is never guessed.
+- `policy` holds the company's own limits and providers.
+
+To screen an export, set the following where the company's keys are kept, then run `python -m specialists.wallet_screening withdrawals.csv`:
+
+```
+WALLET_SCREENING_LIVE=on
+WALLET_SCREENING_COMPANY=<the settings file>
+WALLET_SCREENING_DATA=<folder for the case store>
+WALLET_SCREENING_MARKS=<a different, better protected folder for the mark>
+```
+
+Every row in the export comes back. One that can't be read, or that shares its id with another row, is listed as held and not screened. A batch holds up to 1,000 withdrawals, and sending one again screens it again, which can count towards the provider's paid usage. Each company has its own case store, so nothing about one company's customers reaches another's cases.
+
 ## Chainalysis alone
 
 By default all three providers are used. The setting `"providers": ["chainalysis"]` uses Chainalysis alone, and only its key is needed. Chainalysis can't be left out. Every case and note says which providers weren't asked. Compared with all three:
@@ -84,7 +112,7 @@ The bot doesn't register withdrawals with Chainalysis KYT. A payment system that
 
 ## Not built yet
 
-- The connection to a payment system, the alert to reviewers and a review screen.
+- A live connection to a payment system (exports work now), the alert to reviewers and a review screen.
 - Screening the customer's funding wallets themselves: they are traced, not scored.
 - Checking again after a payout, when a wallet is flagged later. The note does list earlier withdrawals to the same wallet.
 - Retention and deletion of case records.
