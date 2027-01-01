@@ -1351,6 +1351,8 @@ def cmd_qa(args) -> int:
                          fix_fallbacks=max(qa.FIX_FALLBACKS_PER_PASS, len(providers) - 2),
                          team=os.environ.get("LEDGERSLAB_QA_TEAM", "").strip().lower() == "on",
                          chain=qa.MAX_CHAIN, ends=own_ends(args, os.environ, ends), lanes=qa.LANES,
+                         check_findings=os.environ.get("LEDGERSLAB_QA_CHECK", "").strip().lower() == "on",
+                         line_comments=os.environ.get("LEDGERSLAB_QA_LINES", "").strip().lower() == "on",
                          notice="".join(notice),
                          ranking=[v.strip() for v in os.environ.get("LEDGERSLAB_QA_RANKING", "").split(",")
                                   if v.strip()])
