@@ -214,7 +214,7 @@ def test_one_pull_request_can_be_tried_first(world):
 
 def test_the_one_to_try_is_found_however_many_are_open(world):
     """Past the first page of GitHub's list, for the run and for the host that wakes it."""
-    world.gh.pulls[4] = pull(4, head="c" * 40)
+    world.gh.pulls[4] = {**pull(4, head="c" * 40), "user": {"id": 12, "login": "other"}}     # not on the first page either
     plain = world.gh.answer
     world.gh.answer = lambda method, path, query, data: (
         [pull(3)] if path == f"/repos/{REPO}/pulls" else plain(method, path, query, data))
@@ -412,6 +412,34 @@ def test_a_host_that_lost_its_settings_never_says_qa_stopped(world):
     world.deploy()
     with pytest.raises(MissionsError, match="may still be running"):
         gone.project_off(REPO, "op")
+
+
+def test_the_master_stop_says_when_it_could_not_reach_deployed_qa(world, tmp_path):
+    from runtime.control import LocalControlStore
+    from runtime.control_centre import AdminAuth, ControlCentre
+    from tests.test_jarvis import Writer, make_jarvis
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "c.db")), str(tmp_path / "ledger.db"), AdminAuth("0" * 64), {})
+    j, _ = make_jarvis(tmp_path, writer=Writer(), centre=centre)
+    world.deploy()
+    j.qa_deploy = qd.QADeployments(world.missions, None, qd.missing_settings({}), events=world.events)
+    done = j.execute(j.propose({"kind": "master_stop"}, "x")["token"], "test")
+    assert "Deployed QA was NOT paused" in done["message"]
+
+
+def test_a_deployment_that_could_not_be_read_back_is_still_remembered(world, monkeypatch):
+    monkeypatch.setattr(qd, "READ_BACK_S", ())
+    monkeypatch.setattr(world.host, "_not_in_force", lambda posted: [r["repository"] for r in posted])
+    with pytest.raises(qd.DeployError, match="wasn't confirmed"):
+        world.deploy()
+    gone = qd.QADeployments(world.missions, None, qd.missing_settings({}), events=world.events)
+    assert gone.cut_off()
+
+
+def test_a_limit_of_any_size_or_kind_is_refused_plainly(world):
+    for bad in (10 ** 400, float("inf"), float("nan"), -1, 0, True, "3"):
+        with pytest.raises(qd.DeployError):
+            world.host.deploy([world.item(weekly_usd=bad)], 20, "op")
+    assert world.gh.orders == []
 
 
 def test_a_pause_that_qa_would_not_follow_is_never_shown_as_made(world):
@@ -984,6 +1012,10 @@ def test_shares_that_fill_the_week_exactly_fit_and_a_cent_more_does_not():
             autonomous.settings(env)
         with pytest.raises(ValueError):
             BudgetPolicy(**shares)
+    # As binary fractions these add up to a hair more than the week.
+    exact = {"weekly_usd": 64.16, "agents_weekly_usd": 21.66, "missions_weekly_usd": 42.21, "deployments_weekly_usd": 0.29}
+    assert 21.66 + 42.21 + 0.29 > 64.16 and BudgetPolicy(**exact)
+    assert autonomous.settings({"LEDGERSLAB": json.dumps({"on": True, **exact})})
     for value in (True, False):
         with pytest.raises(ValueError):
             BudgetPolicy.from_env({"LEDGERSLAB_BUDGET": json.dumps({"weekly_usd": 10, "agents_weekly_usd": 1, "deployments_weekly_usd": value})})

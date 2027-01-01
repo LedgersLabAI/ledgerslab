@@ -20,6 +20,18 @@ Say or type it to Quadrahelm instead: "connect to my Caliber repository", "run Q
 - Two repositories that fit are never guessed between: it asks which.
 - This is matched before the language model ([`runtime/jarvis_qa.py`](../runtime/jarvis_qa.py)), so it is free and works when no model answers. The model can also propose the same orders, in the operator's words; it is never given the list of connected repositories. What Quadrahelm answered, with the repository's name in it, is part of the conversation that later questions send to the model.
 
+## Customers
+
+Somebody who signs in with their own account uses the same page and the same words, on their own repositories only. Every read and every change goes through [`runtime/qa_customers.py`](../runtime/qa_customers.py), which is worked out again on each request:
+
+- **Theirs** means a repository that GitHub has proved they administer, or one that their own workspace deployed QA on. Anything else answers as if it weren't there. Once the proof runs out they can still pause or remove what they deployed, but not start, change or read results.
+- **Spending** needs the operator's switch for that account. Without it, everything up to Deploy works. Switching it off pauses what they deployed (`pause_workspace`).
+- **Reviews only.** Fixing would run commands that the customer writes, beside keys that aren't theirs, so the server refuses it.
+- **Asking** has its own routes, `/api/jarvis/qa/ask` and `/api/jarvis/qa/confirm`. No model reads the message, and the operator's orders can't be reached from there. Only the person who was offered an order can confirm it.
+- A customer can tell QA to look now once a minute. Missing host settings are never named to them.
+
+Who is asking comes from `jarvis.customer`, which takes a signed-in member and returns their workspace, the repositories GitHub proved and whether they may spend. Nothing sets it yet, so customers reach none of this until sign-up does.
+
 ## How it works
 
 - Deploy posts one signed, encrypted record for each repository to the locked missions issue. The newest signed record for a repository is the truth; the host keeps no copy. A change counts as made only once the host has read it back from GitHub as an order QA would follow.
@@ -51,5 +63,6 @@ Pause or Remove on the page; the master stop in Quadrahelm, which pauses every d
 
 ## Limits
 
+- All customers share `deployments_weekly_usd`: one customer's deployments can use up the week for the others.
 - QA can't yet fix projects that aren't in Python, or work on pull requests from forks.
 - A change that names no AI author gets advice, not a pass, because nothing proves that the reviewer didn't write it.

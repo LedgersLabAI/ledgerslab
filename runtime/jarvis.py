@@ -527,6 +527,7 @@ class Jarvis:
         self.reader_kind = reader_kind
         self.bot = bot_login
         self.missions = None  # jarvis_missions.Missions, set by the host when available
+        self.customer = None  # a signed-in member -> (workspace, {(installation, repository)}, may spend), or None
         self.qa_deploy = None  # qa_deploy.QADeployments, set by the host with missions
         from .qa_board import QABoard     # here: it uses this module's helpers
         self.qa_board = QABoard(tower.projects, self._repo_get, handover_key, clock)
@@ -1415,7 +1416,9 @@ class Jarvis:
             if token in self._pending:
                 self._pending[token]["on_confirm"] = callback
 
-    def execute(self, token, reason="", owner=None):
+    def execute(self, token, reason="", owner=None, customer_qa=None):
+        """Carry out what was confirmed. With ``customer_qa`` a customer confirmed it, and it can only
+        be an order to QA that they were offered (runtime/jarvis_qa.py)."""
         with self._pending_lock:
             pending = self._pending.get(token or "")
             if pending and pending.get("owner") is not None and pending["owner"] != owner:
@@ -1424,12 +1427,14 @@ class Jarvis:
                 self._pending.pop(token or "", None)
         if not pending or pending["expires"] < self.clock():
             raise PermissionError("That confirmation has expired or belongs to another session. Ask again.")
-        result = self._carry_out(pending["action"], reason)
+        if customer_qa is not None and pending["action"]["kind"] not in ("qa_deploy", "qa_state"):
+            raise PermissionError("administrators only")
+        result = self._carry_out(pending["action"], reason, customer_qa)
         if result.get("ok") and pending.get("on_confirm"):
             pending["on_confirm"]()
         return result
 
-    def _carry_out(self, action, reason):
+    def _carry_out(self, action, reason, customer_qa=None):
         kind = action["kind"]
         if kind == "master_stop":
             if self.centre is None:
@@ -1473,7 +1478,7 @@ class Jarvis:
             return {"ok": True, "message": "Dismissed. That suggestion won't be shown again."}
         if kind in ("qa_deploy", "qa_state"):
             from . import jarvis_qa
-            result = jarvis_qa.carry_out(self, action)
+            result = jarvis_qa.carry_out(self, action, customer_qa)
             self._log_action(action, "done" if result["ok"] else "failed")
             return result
         if self.writer is None:

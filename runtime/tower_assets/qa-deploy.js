@@ -11,6 +11,11 @@
     const key = (repo) => repo.toLowerCase();
     // What has been chosen so far. Kept while the page is open, so Back loses nothing.
     let draft = null, told = "";
+    // A customer sees only their own: what is running comes from their own list, and GitHub was asked when they connected.
+    let customer = false, own = null;
+    const live = () => customer ? own : state();
+    const latest = () => customer ? read("/live").then((v) => { own = v; }, () => { own = {qa_progress: {status: "unavailable"}}; }) : Promise.resolve(refresh());
+    const sync = () => customer ? Promise.resolve() : api("/api/jarvis/missions/sync", {});
     const fresh = () => ({repos: new Map(), mode: "review", perPr: null, weekly: null, test: null, setup: "", only: ""});
 
     async function read(path) { return api("/api/jarvis/qa/deployments" + path, undefined, {soft: true}); }
@@ -26,8 +31,9 @@
       return panel("What QA may do", {}, h("ul", {class: "qd-may"}, line(true, "Read the repositories you choose"), line(true, "Comment on pull requests"), line(true, "Push a fix to a pull request, only if you allow it"),
         line(false, "merge anything"), line(false, "change settings or secrets")));
     }
-    const trouble = (err, again) => stateBox(err.status === 401 ? "Sign in as the administrator to deploy QA." : err.message, "err", err.status === 401 ? null : button("Try again", again));
+    const trouble = (err, again) => stateBox(err.status === 401 ? "Sign in to use QA." : err.message, "err", err.status === 401 ? null : button("Try again", again));
     function notReady(s) {
+      if (customer) return panel("QA isn’t available just now", {cls: "qd-gold"}, h("p", {text: "You can connect GitHub and choose repositories. Please come back later to deploy."}));
       return panel("This host isn’t ready to deploy QA yet", {cls: "qd-gold"}, h("p", {text: "You can connect GitHub and look around, but Deploy can’t reach QA until these settings are on this host:"}),
         h("ul", {class: "qd-plain"}, s.missing.map((m) => h("li", {}, h("code", {text: m.name}), ": " + m.what))));
     }
@@ -41,7 +47,7 @@
         if (busy) return;
         busy = true; say.textContent = "Asking GitHub…";
         let d = null, err = null;
-        try { try { await api("/api/jarvis/missions/sync", {}); } catch (_) { /* the read below says what is wrong */ } d = await api("/api/jarvis/github/repositories", undefined, {soft: true}); }
+        try { try { await sync(); } catch (_) { /* the read below says what is wrong */ } d = await api("/api/jarvis/github/repositories", undefined, {soft: true}); }
         catch (e) { err = e; }
         busy = false;
         if (!alive()) return;
@@ -53,6 +59,7 @@
         if (on.length) box.replaceChildren(panel("GitHub is connected ✓", {cls: "qd-good"}, on.map((i) => h("div", {},
           row("Account", i.account), row("QA can see", plural(i.repositories.length, "repository", "repositories"), i.manage_url ? h("a", {href: i.manage_url, target: "_blank", rel: "noopener", text: "Change on GitHub ↗"}) : null))),
           h("div", {class: "btn-row"}, open, button("Check again", load))));
+        else if (customer && (d.app !== "configured" || !open)) box.replaceChildren(notReady());
         else if (d.app !== "configured") box.replaceChildren(panel("The Quadrahelm app isn’t on this host yet", {cls: "qd-gold"}, h("p", {text: "GitHub connects through the Quadrahelm app. This host needs its settings first: LEDGERSLAB_APP_ID, LEDGERSLAB_APP_PRIVATE_KEY and LEDGERSLAB_APP_SLUG."})));
         else box.replaceChildren(panel("Connect your GitHub", {}, h("p", {text: "GitHub opens in a new tab. Pick the account and the repositories QA may see, then come back here. This page notices by itself."}),
           open ? null : h("p", {class: "muted", text: "This host doesn’t know the app’s GitHub page: set LEDGERSLAB_APP_SLUG, or install the app from GitHub."}), h("div", {class: "btn-row"}, open, button("I’ve connected it", load))));
@@ -138,7 +145,7 @@
       const repos = [...draft.repos.values()], say = h("p", {class: "qd-bad", role: "alert"});
       if (draft.perPr == null) { draft.perPr = s.defaults.per_pr_usd; draft.weekly = s.defaults.weekly_usd; }
       if (draft.test == null) draft.test = s.defaults.test_command;
-      const noPush = repos.filter((r) => r.about.lacks.fix.length);
+      const noPush = customer ? repos : repos.filter((r) => r.about.lacks.fix.length);
       const radio = (group, value, on, title, sub, pick, off) => { const i = h("input", {type: "radio", name: group, value, checked: on, disabled: !!off, on: {change: pick}}); return h("label", {class: "qd-pick" + (off ? " off" : "")}, i, h("span", {}, h("b", {text: title}), h("small", {class: "muted", text: sub}))); };
       const field = (label, value, set, attrs = {}) => h("label", {class: "qd-field"}, h("span", {text: label}), h("input", {value: String(value), ...attrs, on: {input: (e) => { set(e.target.value); say.textContent = ""; }}}));
       const fix = h("div", {class: "qd-fix", hidden: draft.mode !== "fix"}, h("p", {class: "muted", text: "QA runs your tests before it pushes a fix. For now it can fix Python projects only; it can review any language."}),
@@ -163,13 +170,13 @@
       root.append(steps(3), h("div", {class: "qd-cols"},
         h("div", {class: "qd-stack"}, panel("What should it do?", {}, h("div", {role: "radiogroup", "aria-label": "What should it do?"},
             radio("qd-mode", "review", draft.mode === "review", "Review only", "Comments on what it finds and changes nothing", mode("review")),
-            radio("qd-mode", "fix", draft.mode === "fix", "Review and fix", noPush.length ? `Needs write access to code on ${list(noPush.map((r) => r.repository))}` : "Finds problems, fixes them, and has another AI check the fix", mode("fix"), noPush.length)), fix),
+            radio("qd-mode", "fix", draft.mode === "fix", "Review and fix", customer ? "Not available yet: QA only reviews for now" : noPush.length ? `Needs write access to code on ${list(noPush.map((r) => r.repository))}` : "Finds problems, fixes them, and has another AI check the fix", mode("fix"), noPush.length)), fix),
           panel("Where should it start?", {}, h("div", {role: "radiogroup", "aria-label": "Where should it start?"},
             radio("qd-when", "all", !draft.only, "Every pull request", "The open ones and each new one, once its tests have finished", () => { draft.only = ""; tryBox.hidden = true; }),
             radio("qd-when", "one", listed(), "Try one first", pulls.length ? "Just the one you pick. You can switch to every one afterwards." : "There is no open pull request to try it on", () => { draft.only = which.value; tryBox.hidden = false; }, !pulls.length)), tryBox)),
         h("div", {class: "qd-stack"}, panel("Most it can spend", {}, field("On each pull request ($)", draft.perPr, (v) => { draft.perPr = v; }, {inputmode: "decimal", class: "mono"}), field("On each repository in a week ($)", draft.weekly, (v) => { draft.weekly = v; }, {inputmode: "decimal", class: "mono"}),
-            h("p", {class: "muted", text: "QA stops at whichever comes first. All deployments together also stay within the weekly amount you set for deployed QA."})),
-          panel("Models", {}, row("Goes through", "Your LLM Layer"), h("p", {class: "muted", text: "The reviewer is never the AI that wrote the change."})))),
+            h("p", {class: "muted", text: "QA stops at whichever comes first. " + (customer ? "" : "All deployments together also stay within the weekly amount you set for deployed QA.")})),
+          panel("Models", {}, customer ? null : row("Goes through", "Your LLM Layer"), h("p", {class: "muted", text: "The reviewer is never the AI that wrote the change."})))),
         say, foot(3, "", h("a", {class: "btn", href: at(2), text: "Back"}), button("Next", next, "btn primary")));
     }
 
@@ -196,12 +203,14 @@
         } catch (err) { if (!alive()) return; say.textContent = "Not deployed: " + err.message; press.disabled = false; press.textContent = "Deploy QA"; }
       }, "btn primary");
       press.disabled = true;
+      const off = s.may_spend === false;
+      if (off) say.textContent = "QA isn’t switched on for your account yet, so you can’t deploy it just now.";
       // Asked of GitHub now: the list alone is what was true at the last look.
-      api("/api/jarvis/missions/sync", {}).then(() => api("/api/jarvis/github/repositories", undefined, {soft: true})).then((d) => {
+      sync().then(() => api("/api/jarvis/github/repositories", undefined, {soft: true})).then((d) => {
         if (!alive()) return;
         const seen = new Set((d.installations || []).flatMap((i) => i.repositories.map((r) => key(r.repository)))), gone = names.filter((n) => !seen.has(key(n)));
         linked.replaceWith(check(!gone.length, gone.length ? `GitHub is no longer connected for ${list(gone)}` : "GitHub is connected"));
-        press.disabled = !s.ready || gone.length > 0;
+        press.disabled = !s.ready || off || gone.length > 0;
       }, (err) => { if (alive()) linked.replaceWith(check(false, "GitHub couldn’t be read: " + err.message)); });
       const check = (ok, text) => h("li", {class: ok ? "yes" : "no"}, h("span", {"aria-hidden": "true", text: ok ? "✓" : "!"}), h("span", {text}));
       root.append(steps(4), h("div", {class: "qd-cols"},
@@ -219,15 +228,15 @@
       const lead = h("p", {class: "qd-lead", role: "status"}), sums = h("div", {class: "qd-sums"}), repos = h("div"), results = h("div"), say = h("p", {class: "qd-bad", role: "alert"});
       let board = null, boardError = null;
       let note = told; told = "";
-      const lanes = () => { const p = (state() || {}).qa_progress || {}; return (p.runs || []).filter((r) => r.status === "running" && Date.now() / 1000 - r.received < 600).flatMap((r) => r.lanes.filter((l) => l.status === "running" && !l.part && names.has(key(l.repo))).map((l) => ({...l, run: r.run_id}))); };
+      const lanes = () => { const p = (live() || {}).qa_progress || {}; return (p.runs || []).filter((r) => r.status === "running" && Date.now() / 1000 - r.received < 600).flatMap((r) => r.lanes.filter((l) => l.status === "running" && !l.part && names.has(key(l.repo))).map((l) => ({...l, run: r.run_id}))); };
       // Why the newest run couldn't start on this repository. A later run that could replaces it.
-      const runsOf = (d) => (((state() || {}).qa_progress || {}).runs || []).filter((r) => /-qa-deployed$/.test(r.run_id) && r.received > d.issued_at).sort((a, b) => b.started - a.started);
+      const runsOf = (d) => (((live() || {}).qa_progress || {}).runs || []).filter((r) => /-qa-deployed$/.test(r.run_id) && r.received > d.issued_at).sort((a, b) => b.started - a.started);
       function refusal(d) {
         const last = runsOf(d)[0], start = key(d.repository) + ": ";
-        const e = last && (((state() || {}).qa_events || {}).steps || []).find((x) => x.run_id === last.run_id && x.stage === "Can’t start" && x.reason && (key(x.reason).startsWith(start) || !/^[\w.-]+\/[\w.-]+: /.test(x.reason)));
+        const e = last && (((live() || {}).qa_events || {}).steps || []).find((x) => x.run_id === last.run_id && x.stage === "Can’t start" && x.reason && (key(x.reason).startsWith(start) || !/^[\w.-]+\/[\w.-]+: /.test(x.reason)));
         return e ? (key(e.reason).startsWith(start) ? e.reason.slice(start.length) : e.reason) : null;
       }
-      const heard = (d) => { const p = (state() || {}).qa_progress || {}; return p.status !== "ok" || !p.receiving || runsOf(d).length > 0; };
+      const heard = (d) => { const p = (live() || {}).qa_progress || {}; return p.status !== "ok" || !p.receiving || runsOf(d).length > 0; };
       const pullsOf = (d) => { const v = board && board.projects.find((x) => x.project === key(d.repository)); return v && v.status === "connected" ? v.pulls.filter((p) => !d.only || p.number === d.only) : null; };
       const WAITING = ["not_reviewed", "outdated", "unfinished"], YOURS = ["passed", "advisory", "person"];
       async function act(button_, body, path = "/api/jarvis/qa/deployment") {
@@ -252,7 +261,8 @@
           late ? h("p", {class: "qd-why"}, h("span", {text: "QA hasn’t started yet, though it was told to " + ago(d.issued_at) + "."}), again("Try again")) : null,
           ...working.map((l) => h("p", {}, h("a", {href: link("qa"), text: `#${l.pr}: ${l.stage}`}), l.reason ? h("span", {class: "muted", text: " · " + l.reason}) : null)),
           !working.length && !why && !late ? h("p", {class: "muted", text: d.state === "paused" ? "QA does nothing here until you resume it." : waits == null ? "Reading its pull requests…" : waits ? `${plural(waits, "pull request")} waiting for tests or a turn` : "Nothing waiting. QA looks again when a pull request changes."}) : null,
-          h("div", {class: "btn-row"}, toggle, button("Change", edit(d)), d.only ? button("Run on every pull request", edit(d, true)) : null, remove));
+          d.proved === false ? h("p", {class: "qd-why"}, h("span", {text: "GitHub hasn’t confirmed lately that this repository is yours. Connect it again to change it. You can still pause or remove QA."}), h("a", {class: "btn primary", href: at(1), text: "Connect it again"})) : null,
+          h("div", {class: "btn-row"}, d.proved === false && d.state !== "on" ? null : toggle, d.proved === false ? null : button("Change", edit(d)), d.only && d.proved !== false ? button("Run on every pull request", edit(d, true)) : null, remove));
       }
       function again(text) { const b = button(text, () => act(b, {}, "/api/jarvis/qa/run-now"), "btn primary"); return b; }
       function draw() {
@@ -260,7 +270,7 @@
         const working = lanes(), rows = s.deployments.flatMap((d) => (pullsOf(d) || []).map((p) => ({...p, repo: d.repository}))), need = s.deployments.filter((d) => d.state === "on" && (d.problem || refusal(d))).length;
         const yours = rows.filter((p) => YOURS.includes(p.state)).length, known = s.deployments.every(pullsOf);
         lead.replaceChildren(badge(on.length ? "Deployed" : "Paused", on.length ? "good" : "warn"), h("span", {text: note || (on.length ? `QA is watching ${plural(on.length, "repository", "repositories")}. ` + (need ? `${plural(need, "repository needs", "repositories need")} you.` : "") : "QA is paused everywhere.")}));
-        const p = (state() || {}).qa_progress || {}, sum = (v, label) => h("div", {}, h("b", {text: v}), h("span", {class: "muted", text: label}));
+        const p = (live() || {}).qa_progress || {}, sum = (v, label) => h("div", {}, h("b", {text: v}), h("span", {class: "muted", text: label}));
         const costs = rows.map((x) => x.cost_usd).filter((c) => c != null), hidden = rows.length - costs.length;
         sums.replaceChildren(sum(p.status === "ok" && p.receiving ? String(working.length) : "—", "Running now"), sum(known ? String(rows.filter((x) => !x.draft && WAITING.includes(x.state)).length) : "—", "Waiting"),
           sum(known ? money(costs.reduce((a, b) => a + b, 0)) : "—", "Spent on open pull requests" + (known && hidden ? `, ${hidden} unknown` : "")), sum(known ? String(yours) : "—", "For you to decide"));
@@ -282,11 +292,11 @@
       const look = button("Look now", () => act(look, {}, "/api/jarvis/qa/run-now")); look.hidden = !on.length;
       root.append(h("div", {class: "qd-foot"}, lead, h("div", {class: "btn-row"}, look, button("Add a repository", () => { draft = fresh(); go(at(2)); }, "btn primary"))), say, sums,
         h("div", {class: "qd-cols"}, panel("Repositories", {}, repos), panel("Results", {note: "open one to read it on GitHub"}, results)),
-        h("p", {class: "muted", text: "QA reviews; you merge. A pause stops a review that is already running within a minute. Everything goes through your LLM Layer."}));
+        h("p", {class: "muted", text: "QA reviews; you merge. A pause stops a review that is already running within a minute." + (customer ? "" : " Everything goes through your LLM Layer.")}));
       draw(); load();
       // What is running is asked for as often as the QA screen asks; the host reads
       // GitHub's results at most once a minute, however often it is asked.
-      const timers = [setInterval(load, 20000), setInterval(() => { if (!document.hidden) refresh(); }, 10000)];
+      const timers = [setInterval(load, 20000), setInterval(() => { if (!document.hidden) latest().then(() => { if (customer && alive()) draw(); }); }, 10000)];
       return {update: draw, leave: () => timers.forEach(clearInterval)};
     }
 
@@ -303,6 +313,8 @@
         let s;
         try { s = await read(""); } catch (err) { if (alive()) body.replaceChildren(trouble(err, load)); return; }
         if (!alive()) return;
+        customer = !!s.customer;
+        if (customer && !step) { await latest(); if (!alive()) return; }
         body.replaceChildren();
         if (!step && s.deployments.length) { inner = deployed(body, s, alive, load) || {}; return; }
         if (!draft) draft = fresh();
@@ -319,6 +331,7 @@
     function card() {
       const text = h("p", {text: "Reads each pull request, finds mistakes and says what to fix. It can fix them too, if you allow it."}), tag = h("span"), open = h("a", {class: "btn primary", href: at(0), text: "Set up"});
       read("").then((s) => {
+        if (s.customer) text.textContent = "Reads each pull request, finds mistakes and says what to fix.";
         const on = s.deployments.filter((d) => d.state === "on").length, all = s.deployments.length;
         if (!all) return;
         tag.replaceChildren(on ? badge("Deployed", "good") : badge("Paused", "warn")); open.textContent = "Open";

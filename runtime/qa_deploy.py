@@ -77,13 +77,15 @@ def whole_cents(value) -> int | None:
 
 
 def _usd(value, most: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or not 0 < value <= most:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= most:
         raise RecordError(f"a limit must be more than $0 and at most ${most:g}")
     cents = whole_cents(value)
     if not cents:
         raise RecordError("a limit must be in whole cents")
     return cents / 100
+
+
+WORKSPACE = re.compile(r"ws_[0-9a-f]{32}")       # the customer a deployment belongs to; none means the operator's own
 
 
 def validate(p: dict) -> dict:
@@ -110,6 +112,12 @@ def validate(p: dict) -> dict:
             raise RecordError("the limit for one pull request can't be above the weekly limit")
         if out["mode"] == "fix" and not out["test_command"]:
             raise RecordError("fixing needs the command that runs the tests")
+        if p.get("workspace"):                   # left out otherwise, so the operator's records are signed as before
+            if not isinstance(p["workspace"], str) or not WORKSPACE.fullmatch(p["workspace"]):
+                raise RecordError("the workspace is not valid")
+            if out["mode"] != "review" or out["test_command"] or out["setup_command"]:
+                raise RecordError("a customer's QA only reviews")      # no command of theirs ever reaches a runner
+            out["workspace"] = p["workspace"]
         return out
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, RecordError):
@@ -259,7 +267,7 @@ class QADeployments:
         self._readers: dict[tuple, tuple[float, object]] = {}
         self._lock, self._seen = threading.RLock(), set()
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
-        self._board = None
+        self._board, self._asked = None, {}
         self._halt, self.sleep = threading.Event(), time.sleep
 
     # -- reading ---------------------------------------------------------------
@@ -313,15 +321,24 @@ class QADeployments:
                     + ", ".join(PERMISSION[k] for k in lack) + "."}
         return None
 
-    def status(self) -> dict:
-        """Every deployment that isn't removed, and whether this host can deploy at all."""
+    def once_in(self, seconds: float, who: str) -> bool:
+        with self._lock:
+            now = self.clock()
+            self._asked = {k: t for k, t in self._asked.items() if 0 <= now - t < seconds}
+            if who in self._asked:
+                return False
+            self._asked[who] = now
+            return True
+
+    def status(self, records: dict | None = None) -> dict:
+        """Every deployment that isn't removed (or those of ``records``), and whether this host can deploy at all."""
         out = {"ready": self.channel is not None, "missing": [{"name": n, "what": SETTINGS[n]} for n in self.missing],
                "defaults": {"per_pr_usd": PR_USD, "weekly_usd": WEEK_USD, "test_command": TESTS},
                "most": {"per_pr_usd": MAX_PR_USD, "weekly_usd": MAX_WEEK_USD, "repositories": MAX_REPOS},
                "deployments": [], "now": self.clock()}
         if self.channel is None:
             return out
-        for repo, rec in sorted(self.records().items()):
+        for repo, rec in sorted((self.records() if records is None else records).items()):
             if rec["state"] != "removed":
                 out["deployments"].append({**rec, "problem": self.problem(rec) if rec["state"] == "on" else None})
         return out
@@ -365,8 +382,8 @@ class QADeployments:
                 "more": len(pulls) >= 100, "skipped": len(pulls) - len(mine),
                 "lacks": {m: [PERMISSION[k] for k in lacks(granted, m, "x")] for m in MODES}}
 
-    def board(self) -> dict:
-        """QA's results on the open pull requests of every deployed repository."""
+    def board(self, only: set[str] | None = None) -> dict:
+        """QA's results on the open pull requests of every deployed repository, or of those in ``only``."""
         from .qa_board import QABoard
         live = {r["repository"]: r for r in self.records().values() if r["state"] != "removed"}
 
@@ -378,16 +395,22 @@ class QADeployments:
                 self._board = QABoard({}, get, self.key, self.clock)
             self._board.projects, self._board._get = {n: n for n in live}, get
             board = self._board
-        return board.board()
+            views = None if only is None else {n: n for n in live if n in only}
+        if views is None:
+            return board.board()
+        # Only these are read and answered: never another customer's repositories.
+        seen = [board.board(n) for n in views]
+        return {"projects": [v for b in seen for v in b["projects"]],
+                "signatures": "checked" if self.key else "not checked", "now": self.clock()}
 
     # -- changing --------------------------------------------------------------
-    def deploy(self, items, confirm, actor: str) -> dict:
+    def deploy(self, items, confirm, actor: str, workspace: str = "") -> dict:
         """Deploy, or change, QA on these repositories. ``confirm`` is the weekly total the
         operator was shown and said yes to: anything else is refused, and nothing is sent."""
         with self._change:
-            return self._deploy(items, confirm, actor)
+            return self._deploy(items, confirm, actor, workspace)
 
-    def _deploy(self, items, confirm, actor: str) -> dict:
+    def _deploy(self, items, confirm, actor: str, workspace: str) -> dict:
         channel = self._need()
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_REPOS or not all(isinstance(i, dict) for i in items):
             raise DeployError(f"Choose between 1 and {MAX_REPOS} repositories.", 400)
@@ -397,7 +420,7 @@ class QADeployments:
                 rec = validate({**{k: it.get(k) for k in ("repository", "installation", "mode", "base", "check", "only",
                                                           "per_pr_usd", "weekly_usd", "test_command", "setup_command")},
                                 "check_app": it.get("check_app") or "github-actions",
-                                "state": "on", "actor": actor, "issued_at": now})
+                                "state": "on", "actor": actor, "issued_at": now, "workspace": workspace})
             except RecordError as exc:
                 raise DeployError(f"{str(it.get('repository') or 'A repository')[:120]}: {exc}.", 400) from None
             repo = rec["repository"]
@@ -412,7 +435,7 @@ class QADeployments:
             # Later than the record it replaces, even if the clock went back.
             rec["issued_at"] = max(now, current.get(repo, {}).get("issued_at", 0) + 0.001)
             planned.append(rec)
-        kept = [r for n, r in current.items() if r["state"] != "removed" and n not in {p["repository"] for p in planned}]
+        kept = [r for n, r in current.items() if r["state"] != "removed" and r.get("workspace", "") == workspace and n not in {p["repository"] for p in planned}]
         if len(kept) + len(planned) > MAX_REPOS:
             raise DeployError(f"QA can be deployed to at most {MAX_REPOS} repositories.")
         total = round(sum(p["weekly_usd"] for p in planned), 2)
@@ -471,13 +494,13 @@ class QADeployments:
                 sent.append(rec["repository"])
             except Exception as exc:  # noqa: BLE001  said per repository; the screen re-reads what GitHub holds
                 failed.append({"repository": rec["repository"], "error": said(exc)})
+        if self.events is not None and sent:       # before the read-back: GitHub has it, so QA may be running
+            self.events.add(f"qa-deploy:{time.time_ns()}", self.clock(), CHANGED,
+                            {"repositories": len(sent)})          # counts only in the shared stream
         for repo in self._not_in_force([r for r in planned if r["repository"] in sent]):
             sent.remove(repo)
             failed.append({"repository": repo, "error": "GitHub took it, but it isn't in force yet. If this stays so, the "
                            "account that posts it isn't in LEDGERSLAB_CONTROL_TRUSTED_IDS"})
-        if self.events is not None and sent:
-            self.events.add(f"qa-deploy:{time.time_ns()}", self.clock(), CHANGED,
-                            {"repositories": len(sent)})          # counts only in the shared stream
         if failed and not sent:
             raise DeployError(f"The change wasn't confirmed, so it may not have been made: {failed[0]['error']}. Check the "
                               "list, then try again.", 502)

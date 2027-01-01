@@ -121,7 +121,9 @@ def understood(text: str, context: dict) -> dict | None:
     return None
 
 
-def _shared(jarvis, refresh: bool) -> list[dict]:
+def _shared(jarvis, qa, refresh: bool) -> list[dict]:
+    if hasattr(qa, "shared"):
+        return qa.shared()                   # a customer's own, proved by GitHub (runtime/qa_customers.py)
     missions = jarvis.missions
     if refresh:
         try:
@@ -132,14 +134,15 @@ def _shared(jarvis, refresh: bool) -> list[dict]:
             for t in missions.registry.tenants() if t.active for repo in t.repositories]
 
 
-def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: dict) -> dict | None:
-    """The reply, or None to let the message go on as before."""
+def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: dict, qa=None) -> dict | None:
+    """The reply, or None to let the message go on as before. ``qa`` is a customer's own view of
+    QA; without it, the operator's."""
     asked = understood(text, context)
     if asked is None:
         return None
-    qa, sure = getattr(jarvis, "qa_deploy", None), asked.get("sure", True)
+    qa, sure = qa or getattr(jarvis, "qa_deploy", None), asked.get("sure", True)
     ready = qa is not None and getattr(jarvis, "missions", None) is not None
-    if not sure and not (ready and can_write and find(asked["name"], _shared(jarvis, False))):
+    if not sure and not (ready and can_write and find(asked["name"], _shared(jarvis, qa, False))):
         return None
 
     def page(step=0, repository=None):
@@ -151,6 +154,8 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
 
     if not can_write:
         return say("I'm afraid you need to be signed in as the administrator for me to do that.")
+    if customer(qa) and (not ready or jarvis.missions.app is None or qa.channel is None):
+        return say("QA isn't available just now. Please try again later.")
     if not ready or jarvis.missions.app is None:
         return say("This host isn't set up to connect GitHub repositories yet: it needs Quadrahelm's GitHub app. "
                    "The guide to setting it up is docs/qa-deploy.md.")
@@ -163,9 +168,13 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
         return say((str(exc).rstrip(".") if known else "GitHub didn't answer just now") + ". Nothing was started.")
 
 
+def customer(qa) -> bool:
+    return bool(getattr(qa, "workspace", ""))
+
+
 def _go(jarvis, qa, asked, text, say, page, propose):
     from .qa_deploy import LEDGERSLAB_REPOS, MAX_PR_USD, MAX_WEEK_USD, PR_USD, WEEK_USD
-    repos = _shared(jarvis, True)
+    repos = _shared(jarvis, qa, True)
     if not repos:
         page(1)
         return say("GitHub isn't connected yet, and only you can allow it. I've opened the page: press Connect GitHub, "
@@ -200,6 +209,12 @@ def _go(jarvis, qa, asked, text, say, page, propose):
         return propose({"kind": "qa_state", "repository": repo, "state": asked["do"]},
                        f"This pauses QA on {repo}. A review that is running stops within a minute." if asked["do"] == "paused" else
                        f"This resumes QA on {repo}, with the same limits: at most {_usd(now['weekly_usd'])} a week.")
+    if customer(qa) and not qa.may_spend:
+        page(2, repo)
+        return say(f"{repo} is connected. QA isn't switched on for your account yet, so I can't start it. "
+                   "The page is open if you want to look around.")
+    if jarvis.stop_switch()["on"] and customer(qa):
+        return say("QA is paused for everyone just now. Please try again later.")
     if jarvis.stop_switch()["on"]:
         return say("The kill switch is on, so QA can't start. Resume in the Control Centre first, then ask me again.")
 
@@ -216,6 +231,9 @@ def _go(jarvis, qa, asked, text, say, page, propose):
         page(2, repo)
         return say(f"{repo} is connected, but QA needs more access on GitHub: {_and(about['lacks']['review'])}. "
                    "I've opened the page: press Allow it on GitHub, then ask me again.")
+    if FIX.search(text) and customer(qa):
+        from .qa_customers import REVIEW_ONLY
+        return say(f"{REVIEW_ONLY} Say “run QA on {repo}” to have it reviewed.")
     if FIX.search(text):
         page(2, repo)
         return say(f"{repo} is connected. To fix things as well, QA needs the command that runs your tests, so I've opened "
@@ -250,10 +268,32 @@ def _usd(value) -> str:
     return f"${value:.2f}".removesuffix(".00")
 
 
-def carry_out(jarvis, action: dict) -> dict:
-    """The confirmed order. What was confirmed is exactly what is sent."""
+HELP = ("I can connect a GitHub repository and run QA on its pull requests. Try “connect a repository”, "
+        "“run QA on” and its name, or “pause QA on” and its name.")
+
+
+def customer_asks(jarvis, qa, text, recent, owner) -> dict:
+    """A customer's message. It is only ever about QA on their own repositories: no model reads it,
+    and none of the operator's orders, tasks or state is behind it."""
+    text = str(text or "").strip()[:1000]
+    out = {"reply": HELP, "ui": [], "proposal": None, "heard": text}
+
+    def propose(action, summary):
+        action.update(summary_text=summary, workspace=qa.workspace)
+        out["proposal"] = jarvis.propose(action, summary, owner)
+        out["reply"] = summary + " Shall I proceed?"
+        return out
+    context = {"recent": recent[-10:] if isinstance(recent, list) else []}
+    return answer(jarvis, text, context, True, lambda kind, **kw: out["ui"].append({"do": kind, **kw}), propose, out, qa) or out
+
+
+def carry_out(jarvis, action: dict, qa=None) -> dict:
+    """The confirmed order. What was confirmed is exactly what is sent, by the same customer
+    (``qa``, made afresh for this request) or by the operator."""
     from .jarvis_missions import MissionsError, TenantError
-    qa = jarvis.qa_deploy
+    if action.get("workspace", "") != getattr(qa, "workspace", ""):
+        raise PermissionError("That confirmation belongs to another account. Ask again.")
+    qa = qa or jarvis.qa_deploy
     try:
         if action["kind"] == "qa_deploy":
             item = action["item"]
