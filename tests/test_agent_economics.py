@@ -124,11 +124,36 @@ def test_two_unclosed_replies_stop_the_run_when_the_provider_marks_neither():
     assert out.failure == UNREADABLE_FAILURE and model.calls == policy.MAX_CUT_OFF_IN_A_ROW
 
 
+LOOK = json.dumps({"action": "list", "path": "."})
+FINISH = json.dumps({"action": "finish", "summary": "x"})
+
+
 def test_a_whole_action_in_a_reply_marked_cut_off_is_carried_out():
-    look = json.dumps({"action": "list", "path": "."})
-    model = CutOff([look + " and then"] * 4 + [json.dumps({"action": "finish", "summary": "x"})])
+    """And it ends the row: an unreadable reply after it is the first one again."""
+    model = CutOff([LOOK + " and then", '{"action": "write"', LOOK + " and then", FINISH])
     out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
-    assert out.failure != UNREADABLE_FAILURE and model.calls > policy.MAX_CUT_OFF_IN_A_ROW
+    assert out.failure != UNREADABLE_FAILURE and out.log[:3] == ["list", "invalid", "list"]
+    assert model.calls > policy.MAX_CUT_OFF_IN_A_ROW
+
+
+@pytest.mark.parametrize("fence", ["", "```"])
+def test_what_a_model_writes_after_its_action_is_not_sent_back(fence):
+    """QA's fixer on #444 wrote on to the length limit after each action; six calls took its input
+    from 11,000 to 95,000 tokens, and the fix ended at the pull request's limit."""
+    invented = 'RESULT:\ninvented listing\n' + json.dumps({"action": "read", "path": "made_up.py"}) + "y" * 9000
+    first = (fence + "json\n" if fence else "") + LOOK + "\n" + fence + "\n"
+    model = Spy(["Looking first. " + first + invented, FINISH])
+    out = Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    said, result = model.seen[1]["content"], model.seen[2]["content"]
+    assert said.startswith("Looking first. ") and said.endswith(LOOK)
+    assert "made_up.py" not in json.dumps(model.seen) and "invented listing" not in json.dumps(model.seen)
+    assert "Only the first action in your reply was carried out" in result and out.log[0] == "list"
+
+
+def test_one_action_with_a_few_words_after_it_gets_no_warning():
+    model = Spy([LOOK + "\nThat lists the files.", FINISH])
+    Agent(model, FakeWS(), "pytest", max_steps=40).run("build", "TASK")
+    assert model.seen[1]["content"] == LOOK and "Only the first action" not in json.dumps(model.seen)
 
 
 def test_a_build_stopped_for_unreadable_replies_says_so_in_its_signed_reason():
