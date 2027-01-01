@@ -666,3 +666,36 @@ def test_bye_said_aloud_is_answered_on_screen_too(page):
     page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Bye. The microphone is off')", timeout=15000)
     page.wait_for_function("() => document.getElementById('mic').textContent === 'Talk'")
     assert "/login" not in page.url
+
+
+def test_what_it_learnt_is_listed_by_kind_and_each_note_can_go(page):
+    mine = {"name": "Jo", "sound": "", "look": "", "facts": ["Likes tea"], "known": True, "via": "google", "login": "jo@example.com", "tag": "mine",
+            "learning": False, "learned": [], "cannot_learn": "", "learn_fault": ""}
+    sent = []
+
+    def me(route):
+        if route.request.method == "POST":
+            asked = route.request.post_data_json
+            sent.append(asked)
+            if "learning" in asked:
+                mine.update(learning=asked["learning"], learned=[
+                    {"id": "1", "kind": "building", "text": "Wants a memory that learns", "first": 1, "last": 1.8e9, "times": 3},
+                    {"id": "2", "kind": "talks", "text": "Likes short answers", "first": 1, "last": 1.8e9, "times": 1}])
+            if "forget" in asked:
+                mine["learned"] = [n for n in mine["learned"] if n["text"] != asked["forget"]]
+        route.fulfill(json=mine)
+    page.route("**/api/jarvis/me", me)
+    page.reload()
+    page.wait_for_function("() => window.location.hash !== undefined && document.querySelector('#ask-text')")
+    type_in(page, "Learn about me")
+    page.wait_for_selector("text=Wants a memory that learns")
+    assert {"learning": True} in sent
+    view = page.inner_text("#view")
+    assert "What you're building" in view and "Came up 3 times" in view and "How you talk" in view and "What you want better" not in view
+    page.click("[aria-label='Forget: Likes short answers']")
+    page.wait_for_selector("[aria-label='Forget: Likes short answers']", state="detached")
+    assert "Likes tea" in page.inner_text("#view")
+    mine.update(cannot_learn="This sign-in is shared.", learning=False, learned=[], via="password")
+    page.reload()
+    page.wait_for_selector("text=This sign-in is shared.")
+    assert page.query_selector("#learning") is None

@@ -9,8 +9,9 @@ from runtime.control import LocalControlStore
 from runtime.control_centre import AdminAuth, ControlCentre
 from runtime.hosting import SessionAuth
 from runtime.jarvis import EventLog
-from runtime.jarvis_brain import changes
-from runtime.personal import MAX_FACTS, People, Refused, key_of
+from runtime.jarvis_brain import Brain, _compact_state, changes
+from runtime.jarvis_commands import stuck_tasks
+from runtime.personal import MAX_FACTS, People, Refused, key_of, set_aside
 from runtime.team import TEAM_COOKIE, Invites, TeamSessions
 from runtime.tower import make_handler
 from tests.test_jarvis import HOST, Writer, _call, make_jarvis
@@ -31,8 +32,9 @@ def test_it_is_filed_by_email_whatever_the_device_and_the_email_is_not_stored():
 
 def test_nobody_gets_anybody_elses(people):
     people.change("a", {"name": "Vidya", "sound": "Vid-yah", "look": "#ff2d2d", "remember": "likes short answers."})
-    assert people.get("a") == {"name": "Vidya", "sound": "Vid-yah", "look": "#ff2d2d", "facts": ["Likes short answers"], "known": True}
-    assert people.get("b") == {"name": "", "sound": "", "look": "", "facts": [], "known": False}
+    assert people.get("a") == {"name": "Vidya", "sound": "Vid-yah", "look": "#ff2d2d", "facts": ["Likes short answers"], "known": True,
+                               "rules": [], "ignored": [], "learning": False, "learned": [], "dropped": []}
+    assert people.get("b") == {"name": "", "sound": "", "look": "", "facts": [], "known": False, "rules": [], "ignored": [], "learning": False, "learned": [], "dropped": []}
 
 
 def test_facts_can_be_dropped_one_by_one_or_all(people):
@@ -105,21 +107,73 @@ def test_two_people_and_the_shared_password_over_http(tmp_path):
         assert me(ann)[1]["login"] == "ann@example.com" and me(shared)[1]["via"] == "password" and me(shared)[1]["login"] is None
         assert len({me(x)[1]["tag"] for x in (ann, bob, shared)}) == 3                 # so a shared browser never mixes them up
         assert me({})[0] == 401 and me(member)[0] == 403
+        assert me(ann, ignore={"number": 354})[0] == 200
         status, body = me(ann, remember="my password is hunter2")
         assert status == 422 and "hunter2" not in json.dumps(body)
         assert _call(base, "/api/jarvis/me", "POST", b'{"name": "X"}', {**ann, "Content-Type": "application/json"})[0] == 403
         given = {}
 
         def respond(jarvis, text, context, **kw):
-            given[text] = context["about"]
+            given[text] = context["about"], context["ignored"]
             return {"reply": "ok", "ui": []}
         from unittest import mock
         with mock.patch("runtime.jarvis_commands.respond", respond):
             for name, who in (("ann", ann), ("bob", bob)):
-                _call(base, "/api/jarvis/command", "POST", json.dumps({"text": name, "context": {"about": ["forged"]}}).encode(),
+                _call(base, "/api/jarvis/command", "POST", json.dumps({"text": name, "context": {"about": ["forged"], "ignored": ["forged"]}}).encode(),
                       {**who, "Content-Type": "application/json", "X-Requested-With": "ledgerslab-admin"})
-        assert given == {"ann": ["Likes tea"], "bob": []}
+        assert given == {"ann": (["Likes tea"], [{"number": 354, "project": ""}]), "bob": ([], [])}
         assert "ann@example.com" not in "\n".join(j.events.db.iterdump())
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_a_standing_request_is_kept_until_it_is_taken_back(people):
+    people.change("a", {"rule": "never offer to draft a task."})
+    assert people.change("a", {"rule": "Never offer to draft a task"})["rules"] == ["Never offer to draft a task"]
+    with pytest.raises(Refused):
+        people.change("a", {"rule": "The password is hunter2"})
+    assert people.change("a", {"forget": "never offer to draft a task"})["rules"] == []
+    for i in range(20):
+        people.change("a", {"rule": f"Rule {i}"})
+    with pytest.raises(Refused):
+        people.change("a", {"rule": "One more"})
+
+
+def test_a_task_is_ignored_in_its_own_project_until_it_is_brought_back(people):
+    for project in ("One", "Two", "One"):
+        people.change("a", {"ignore": {"number": 354, "project": project}})
+    assert len(people.get("a")["ignored"]) == 2
+    assert people.change("a", {"unignore": {"number": 354, "project": "One"}})["ignored"] == [{"number": 354, "project": "Two"}]
+    assert people.change("a", {"unignore": {"number": 354}})["ignored"] == []
+    for bad in (354, {"number": "354"}, {"number": True}, {"number": 0}, {}):
+        with pytest.raises(Refused):
+            people.change("a", {"ignore": bad})
+
+
+def test_an_ignored_task_is_not_brought_up_but_can_still_be_asked_about():
+    def task(number, project="One"):
+        return {"id": f"task:{project}#{number}", "number": number, "project": project, "title": f"Title {number}", "status": "blocked",
+                "phase": {"state": "failed", "rounds": 1}, "attention": {"level": "critical", "reason": f"reason {number}"}}
+    tasks = [task(354), task(354, "Two"), task(7)]
+    signals = [{"kind": "stalled", "text": "#354 stalled", "task": "task:One#354", "project": "One"}, {"kind": "x", "text": "#354 and #7 failed", "task": None, "project": "One"},
+               {"kind": "x", "text": "No number", "task": None, "project": "One"}]
+    state = {"tasks": tasks, "attention": list(tasks), "signals": signals, "summary": {"needs_you": 3, "blocked": 3, "tasks_open": 3}}
+    seen = set_aside(state, [{"number": 354, "project": "One"}])
+    assert [(t["number"], t["project"]) for t in seen["attention"]] == [(354, "Two"), (7, "One")] and seen["signals"] == signals[1:]
+    assert [(t["number"], t["project"]) for t in stuck_tasks(seen)] == [(354, "Two"), (7, "One")]
+    assert seen["summary"] == {"needs_you": 2, "blocked": 2, "tasks_open": 3}
+    assert len(seen["tasks"]) == 3 and state["tasks"][0]["attention"] and set_aside(state, []) is state
+    assert [t["number"] for t in _compact_state(seen)["tasks"]] == [354, 7]
+
+
+def test_the_model_is_told_to_keep_to_them_and_can_set_them(tmp_path):
+    asked = [{"act": "ignore", "to": "#354"}, {"act": "unignore", "to": "354"}, {"act": "ignore", "to": "it"}, {"act": "rule", "to": "Be brief"}]
+    assert changes(asked) == [{"do": "ignore", "number": 354}, {"do": "unignore", "number": 354}, {"do": "rule", "to": "Be brief"}]
+    from types import SimpleNamespace
+    j, _ = make_jarvis(tmp_path)
+    seen = []
+    provider = SimpleNamespace(budget=None, complete=lambda system, prompt, max_tokens: seen.append(prompt) or SimpleNamespace(text='{"answer": "ok"}'))
+    j.assistant = SimpleNamespace(provider=provider, _count=lambda done: None)
+    Brain().think(j, "hi", j.state(), {"rules": ["Be brief"], "ignored": [{"number": 354, "project": "One"}]}, None)
+    assert "STANDING REQUESTS" in seen[0] and "Be brief" in seen[0] and "#354 (One)" in seen[0]

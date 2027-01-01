@@ -341,7 +341,7 @@ def briefing(state, name=None):
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 18 else "Good evening"
     parts = [f"{greeting}{', ' + name if name else ''}. Here is the verified picture."]
     parts.append(completed(state, 24))
-    rounds = [t for t in state["tasks"] if t["phase"]["rounds"]]
+    rounds = [t for t in state["tasks"] if t["phase"]["rounds"] and not t.get("set_aside")]
     if rounds:
         parts.append("Recovered after rejection: " + ", ".join(f"#{t['number']}" for t in rounds[:5]) + ".")
     att = [t for t in state["attention"] if t["attention"]["level"] != "info"]
@@ -480,7 +480,7 @@ def needing_you(state) -> list:
 def stuck_tasks(state) -> list:
     """The open tasks that are blocked, rejected, stalled or failed: the same
     rule as the Blocked count on the screens."""
-    return [t for t in state["tasks"] if t["status"] not in ("merged", "closed")
+    return [t for t in state["tasks"] if t["status"] not in ("merged", "closed") and not t.get("set_aside")
             and (t["status"] == "blocked" or t["phase"]["state"] in ("rejected", "stalled", "failed"))]
 
 
@@ -728,7 +728,8 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                          "Please send a shorter version.", "ui": [], "proposal": None, "subject": None, "heard": raw[:500]}
     text = WAKE.sub("", raw).strip()
     low = text.lower()
-    state = jarvis.state()
+    from .personal import set_aside         # here, because personal reads names with the brain
+    state = set_aside(jarvis.state(), context.get("ignored") or [])
     now = state["now"]
     out = {"reply": "", "ui": [], "proposal": None, "subject": None, "heard": raw}
 

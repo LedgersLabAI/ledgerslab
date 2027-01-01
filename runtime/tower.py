@@ -572,10 +572,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         assets["/logos/" + _logo.name] = ("image/svg+xml", "logos/" + _logo.name)
         public.add("/logos/" + _logo.name)
 
-    people = None
+    people = learner = None
     if jarvis is not None:
+        from .learn_you import Learner
         from .personal import People
         people = People(jarvis.events)
+        learner = Learner(people, lambda: getattr(jarvis, "assistant", None))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ControlTower"
@@ -998,7 +1000,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
         def _mine(self, found):
             key, via, login = self._me()
-            return {**found, "via": via, "login": login, "tag": hashlib.sha256(b"tag:" + key.encode()).hexdigest()[:16]}
+            found = {k: v for k, v in found.items() if k != "dropped"}
+            return {**found, "cannot_learn": learner.why_not(via), "learn_fault": learner.faults.get(key, ""),
+                    "via": via, "login": login, "tag": hashlib.sha256(b"tag:" + key.encode()).hexdigest()[:16]}
 
         def _jarvis_get(self, parsed):
             if jarvis is None:
@@ -1287,12 +1291,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 from .personal import Refused
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
+                key, via, _ = self._me()
+                if body.get("learning") is True and learner.why_not(via):
+                    return self._json(422, {"error": learner.why_not(via)})
+                if "forget" in body or "learning" in body:
+                    learner.drop(key)           # first, or what was just said would bring it back
                 try:
-                    return self._json(200, self._mine(people.change(self._me()[0], body)))
+                    return self._json(200, self._mine(people.change(key, body)))
                 except Refused as exc:
                     return self._json(422, {"error": str(exc)})
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
+                from .personal import noticed
                 from .providers import choosing_models
                 context = body.get("context") if isinstance(body.get("context"), dict) else {}
                 context = {k: str(v)[:200] for k, v in context.items()
@@ -1301,9 +1311,21 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 sent = body.get("context")
                 if isinstance(sent, dict) and isinstance(sent.get("recent"), list):
                     context["recent"] = sent["recent"][-10:]        # cleaned where it is used (jarvis_brain.turns)
+                models = body.get("models")
                 if self._operator():
-                    context["about"] = people.get(self._me()[0])["facts"]   # theirs, from their own sign-in
-                with choosing_models(body.get("models"), body.get("company")):
+                    key, via, _ = self._me()
+                    mine = people.get(key)
+                    context["about"] = mine["facts"]        # theirs, from their own sign-in
+                    context["rules"], context["ignored"] = mine["rules"], mine["ignored"]
+                    learner.heard(key, via, body.get("text"))
+                    if mine["learning"] and mine["learned"] and not learner.why_not(via):
+                        # What it learnt by itself goes only to approved companies. "Every model" is narrowed to
+                        # them; somebody who asked for open source or one company gets that, without the notes.
+                        if models == "all" and not body.get("company"):
+                            models = "private"
+                        if models not in ("all", "open"):
+                            context["learned"] = noticed(mine["learned"])
+                with choosing_models(models, body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,
                                      can_write=self._operator(),
                                      name=os.environ.get("JARVIS_OPERATOR_NAME") or None,
