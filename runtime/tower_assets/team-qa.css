@@ -2,6 +2,7 @@
 :root { --ink2: #D3E2F8; --indigo: #8FC6FF; --line: #3E9BFF33; --line-strong: #3E9BFF66; --glass: #0A1029E6; --field: #050A1CE6;
   --good: #7BE3B4; --good-bg: #7BE3B41F; --warn-bg: #FFCB6B1F; --bad-bg: #FF8FA31F; --grad: linear-gradient(135deg, #1C5CFF, #2B7BFF); }
 #agents { position: relative; width: min(1080px, 100%); margin-top: 28px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+#agents[hidden] { display: none; }
 #agents h2 { margin: 0; font: 600 22px/1.3 "Space Grotesk", Inter, sans-serif; }
 #agents a { text-decoration: none; }
 #agents .back { display: inline-flex; align-items: center; min-height: 44px; color: var(--indigo); font-weight: 600; }

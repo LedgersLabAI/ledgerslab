@@ -256,3 +256,20 @@ def test_a_customer_goes_the_whole_way_and_reads_nothing_of_the_operators(page, 
     press(page, f"Pause QA on {REPO}")
     page.wait_for_selector(".qd-dep:has-text('Paused')")
     assert world.host.records(fresh=True)[REPO]["state"] == "paused" and "/api/jarvis/missions/sync" not in asked
+
+
+def test_the_conversation_sends_back_the_questions_id(page):
+    asked = []
+
+    def answer(route):
+        asked.append(route.request.post_data_json)
+        route.fulfill(json={"reply": "Which repository should QA check?", "question": f"q{len(asked)}", "ui": [], "proposal": None})
+    page.route("**/api/jarvis/command", answer)
+    for text in ("pause QA on app", "acme"):
+        if not page.locator("#ask-text").is_visible():
+            page.click("#kbd")
+        page.fill("#ask-text", text)
+        page.press("#ask-text", "Enter")
+        page.wait_for_function("document.querySelector('#ask-text').value === ''")
+        page.wait_for_timeout(300)
+    assert asked[1]["context"]["recent"][-1]["question"] == "q1"

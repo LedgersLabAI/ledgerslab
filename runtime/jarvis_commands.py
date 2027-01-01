@@ -791,7 +791,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             result = brain.think(jarvis, text, state, context or {},
                                  lambda command: respond(jarvis, command, context, can_write, name,
                                                          owner, _brain=False))
-            for key in ("ui", "proposal", "subject", "understood_as"):
+            for key in ("ui", "proposal", "subject", "understood_as", "question"):
                 if key in result:
                     out[key] = result[key]
             out["reply"] = result.get("reply", "")

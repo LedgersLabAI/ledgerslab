@@ -49,6 +49,8 @@ def test_a_customer_deploys_qa_from_their_own_page_and_reads_the_result(page, wo
     page.wait_for_selector("#agents .qd-card")
     page.click(".qd-card a")
     page.wait_for_selector("text=GitHub is connected")
+    may = page.inner_text(".qd-may")
+    assert "push to your repositories" in may and "Push a fix" not in may
     press(page, "Next: choose repositories")
     page.locator(f'.qd-repo:has-text("{REPO}") label.cg-check').click()
     page.wait_for_selector(".qd-detail select")
@@ -88,3 +90,24 @@ def test_a_customer_starts_qa_by_asking(page, world):  # noqa: F811
     page.fill("#ask-text", "turn on the emergency stop")
     press(page, "Send")
     page.wait_for_selector("#ask-reply:has-text('I can connect a GitHub repository')")
+
+
+def test_the_answer_carries_its_questions_id(page):
+    asked = []
+
+    def answer(route):
+        asked.append(route.request.post_data_json)
+        route.fulfill(json={"reply": "Which repository should QA check?", "question": f"q{len(asked)}", "ui": [], "proposal": None})
+    page.route("**/api/jarvis/qa/ask", answer)
+    for text in ("pause QA on app", "acme"):
+        page.fill("#ask-text", text)
+        press(page, "Send")
+        page.wait_for_function("document.querySelector('#ask-text').value === ''")
+        page.wait_for_timeout(300)
+    assert asked[1]["recent"][-1]["question"] == "q1"
+
+
+def test_the_agents_stay_hidden_until_there_is_something_to_run(page):
+    page.wait_for_selector("#agents .qd-card")
+    page.evaluate("document.querySelector('#agents').hidden = true")
+    assert not page.is_visible("#agents")

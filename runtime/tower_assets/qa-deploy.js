@@ -28,8 +28,8 @@
     const foot = (n, note, ...buttons) => h("div", {class: "qd-foot"}, h("span", {class: "muted", text: `Step ${n} of 4` + (note ? " · " + note : "")}), h("div", {class: "btn-row"}, buttons));
     function may() {
       const line = (ok, text) => h("li", {class: ok ? "yes" : "no"}, h("span", {"aria-hidden": "true", text: ok ? "✓" : "✕"}), h("span", {text: (ok ? "" : "Never: ") + text}));
-      return panel("What QA may do", {}, h("ul", {class: "qd-may"}, line(true, "Read the repositories you choose"), line(true, "Comment on pull requests"), line(true, "Push a fix to a pull request, only if you allow it"),
-        line(false, "merge anything"), line(false, "change settings or secrets")));
+      return panel("What QA may do", {}, h("ul", {class: "qd-may"}, line(true, "Read the repositories you choose"), line(true, "Comment on pull requests"), customer ? null : line(true, "Push a fix to a pull request, only if you allow it"),
+        customer ? line(false, "push to your repositories") : null, line(false, "merge anything"), line(false, "change settings or secrets")));
     }
     const trouble = (err, again) => stateBox(err.status === 401 ? "Sign in to use QA." : err.message, "err", err.status === 401 ? null : button("Try again", again));
     function notReady(s) {

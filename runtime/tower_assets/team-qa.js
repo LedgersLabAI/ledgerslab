@@ -75,7 +75,7 @@ window.QuadrahelmTeamQa = (() => {
     token = null; $("ask-yes").hidden = true; send.disabled = true; reply("One moment…");
     try {
       const d = await api("/api/jarvis/qa/ask", {text, recent: said.slice(-10)});
-      said.push({who: "you", text}, {who: "it", text: d.reply});
+      said.push({who: "you", text}, {who: "it", text: d.reply, question: d.question});
       reply(d.reply); $("ask-text").value = "";
       if (d.proposal) { token = d.proposal.token; $("ask-yes").hidden = false; }
       const open = (d.ui || []).find((x) => x.do === "qa");

@@ -5,6 +5,7 @@ Keeps FB-G: nothing is sent, and nothing can be spent, before the operator confi
 that names the repository and the most it can cost.
 """
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,7 +132,7 @@ def test_somebody_who_is_not_signed_in_gets_nothing(jarvis, world):  # noqa: F81
 def test_the_question_which_one_takes_a_name_as_its_answer(jarvis):
     first = ask(jarvis, "how do I connect a GitHub repository?")
     assert first["reply"].endswith(jq.WHICH) and first["ui"] == [{"do": "qa", "step": 2, "repo": None}]
-    recent = [{"who": "you", "text": "connect"}, {"who": "it", "text": first["reply"]}]
+    recent = [{"who": "you", "text": "connect"}, {"who": "it", "text": first["reply"], "question": first["question"]}]
     assert ask(jarvis, "the app one", recent=recent)["proposal"]["kind"] == "qa_deploy"
     assert ask(jarvis, "the app one")["proposal"] is None              # the same words alone are no order
     recent.append({"who": "it", "text": "Nothing needs you."})
@@ -225,7 +226,7 @@ def test_the_answer_to_which_one_goes_on_with_the_order_it_was_asked_for(jarvis,
 
     def say(text):
         res = ask(jarvis, text, recent=list(talk))
-        talk.extend([{"who": "you", "text": text}, {"who": "it", "text": res["reply"]}])
+        talk.extend([{"who": "you", "text": text}, {"who": "it", "text": res["reply"], "question": res.get("question")}])
         return res
     assert say("run QA on pull request 3 of app, at most $2")["reply"].endswith(jq.WHICH)
     res = say("acme")                                                  # the owner is enough
@@ -311,8 +312,9 @@ def two(monkeypatch):
     return share
 
 
-def asked_which(text):
-    return [{"who": "you", "text": text}, {"who": "it", "text": f"I can see acme/app and other/app. {jq.WHICH}"}]
+def asked_which(text, asked):
+    """What the page sends after the question which repository."""
+    return [{"who": "you", "text": text}, {"who": "it", "text": asked["reply"], "question": asked["question"]}]
 
 
 def test_the_order_waits_here_and_not_in_what_the_page_remembers(jarvis, world, two):  # noqa: F811
@@ -322,13 +324,42 @@ def test_the_order_waits_here_and_not_in_what_the_page_remembers(jarvis, world, 
     for command, said, then in (("pause QA on app", "hold off on checking that app for now", "isn't deployed"),
                                 ("run QA on pull request 4 of app, limit $0.50", "look over four, fifty cents tops", "number 4. It can spend at most $0.50."),
                                 ("run QA on every pull request of app " + "please " * 80 + "at most $1", "a long one", "at most $1 on each")):
-        assert ask(jarvis, command)["reply"].endswith(jq.WHICH)
+        asked = ask(jarvis, command)
         for _ in range(6):
-            assert ask(jarvis, "the app one", recent=asked_which(said))["reply"].endswith(jq.WHICH)
-        assert then in ask(jarvis, "acme", recent=asked_which(said))["reply"]
+            assert asked["reply"].endswith(jq.WHICH)
+            asked = ask(jarvis, "the app one", recent=asked_which(said, asked))
+        assert then in ask(jarvis, "acme", recent=asked_which(said, asked))["reply"]
+    asked = ask(jarvis, "pause QA on app")
     jarvis._qa_waiting.clear()                                         # restarted, or asked too long ago
-    res = ask(jarvis, "acme", recent=asked_which("pause QA on app"))
+    for lost in (asked, {**asked, "question": None}, {**asked, "question": ["x"]}):
+        res = ask(jarvis, "acme", recent=asked_which("pause QA on app", lost))
+        assert "say it again in full" in res["reply"] and not res["proposal"]
+
+
+def test_two_tabs_each_keep_their_own_order(jarvis, world, two):  # noqa: F811
+    two(REPO, "other/app")
+    world.gh.pulls[4] = pull(4)
+    first, second = ask(jarvis, "run QA on pull request 4 of app, at most $1"), ask(jarvis, "run QA on every pull request of app, at most $7")
+    assert first["reply"] == second["reply"] and first["question"] != second["question"]
+    assert "number 4. It can spend at most $1." in ask(jarvis, "acme", recent=asked_which("x", first))["reply"]
+    assert "at most $7 on each" in ask(jarvis, "acme", recent=asked_which("x", second))["reply"]
+    other = ask(jarvis, "run QA on app")
+    res = respond(jarvis, "acme", {"recent": asked_which("x", other)}, can_write=True, owner="somebody else")
     assert "say it again in full" in res["reply"] and not res["proposal"]
+    for _ in range(jq.WAITING + 5):
+        ask(jarvis, "run QA on app")
+    assert len(jarvis._qa_waiting["me"]) == jq.WAITING
+
+
+def test_the_questions_id_survives_the_model(jarvis, two):
+    two(REPO, "other/app")
+
+    class Brain:
+        def think(self, j, text, state, context, run):
+            return run("pause QA on app")
+    jarvis.assistant, jarvis.brain = SimpleNamespace(provider=None), Brain()
+    asked = ask(jarvis, "hold off on that one for now")
+    assert asked["reply"].endswith(jq.WHICH) and asked["question"] in jarvis._qa_waiting["me"]
 
 
 def test_a_repositorys_name_never_changes_the_order(jarvis, world, two):  # noqa: F811
@@ -336,8 +367,9 @@ def test_a_repositorys_name_never_changes_the_order(jarvis, world, two):  # noqa
     world.gh.repo = "acme/everything"
     seen = []
     world.host.inspect = lambda iid, repo: seen.append(repo) or {"lacks": {"review": []}, "base": "main", "checks": [], "pulls": [{"number": 3, "base": "main"}]}
-    assert ask(jarvis, "run QA on everything")["reply"].endswith(jq.WHICH)
-    for res in (ask(jarvis, "acme", recent=asked_which("run QA on everything")), ask(jarvis, "run QA on acme/everything"),
+    asked = ask(jarvis, "run QA on everything")
+    assert asked["reply"].endswith(jq.WHICH)
+    for res in (ask(jarvis, "acme", recent=asked_which("run QA on everything", asked)), ask(jarvis, "run QA on acme/everything"),
                 ask(jarvis, "run QA on acme/skip pull request 3"), ask(jarvis, "run QA on why")):
         assert "one pull request, number 3" in res["reply"] and res["proposal"]
     assert seen == ["acme/everything", "acme/everything", "acme/skip", "acme/why"]
@@ -355,8 +387,12 @@ def test_what_was_said_about_money_is_used_or_asked_about(jarvis, two):
     for text, why in (("run QA on acme/app, at most $2, no, $5 max", "two different limits"), ("run QA on every pull request of acme/app, $90000 a week", "for a week")):
         res = ask(jarvis, text)
         assert why in res["reply"] and not res["proposal"]
-    assert ask(jarvis, "run QA on app, at most $2")["reply"].endswith(jq.WHICH)
-    assert "two different limits" in ask(jarvis, "acme $5 max", recent=asked_which("run QA on app, at most $2"))["reply"]
+    for text in ("at most fifty cents per pull request, and $10 per week", "at most two each and $10 a week", "up to €5 each, $10 a week", "at most a dollar",
+                 "no more than 2 each, $10 weekly", "20 quid, $10 a week"):
+        res = ask(jarvis, "run QA on every pull request of acme/app, " + text)
+        assert "couldn't read that limit" in res["reply"] and not res["proposal"], text
+    asked = ask(jarvis, "run QA on app, at most $2")
+    assert "two different limits" in ask(jarvis, "acme $5 max", recent=asked_which("run QA on app, at most $2", asked))["reply"]
 
 
 def test_which_pull_request_is_never_a_guess(jarvis, world):  # noqa: F811
@@ -364,7 +400,8 @@ def test_which_pull_request_is_never_a_guess(jarvis, world):  # noqa: F811
     assert "one pull request, number 4" in ask(jarvis, "run QA on acme/app for pull request four")["reply"]
     for text in ("run QA on acme/app, not every pull request", "run QA on the latest pull request of acme/app"):
         assert "one pull request" in ask(jarvis, text)["reply"], text
-    for text in ("for pull request 0", "for pull requests 3 and 4", "#3 and #4", ", not the latest one", "for pull request thirteen hundred"):
+    for text in ("for pull request 0", "for pull requests 3 and 4", "#3 and #4", ", not the latest one", "for pull request thirteen hundred", "for the pull request thirteen",
+                 "for the pull request twenty-three", "for pull request one hundred", "for pull request one and two", "for the pull request one or 2", "for pull request 3 and four"):
         res = ask(jarvis, "run QA on acme/app " + text)
         assert "nothing was started" in res["reply"] and not res["proposal"], text
 

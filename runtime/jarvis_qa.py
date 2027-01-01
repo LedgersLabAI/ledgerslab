@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import difflib
 import re
+import secrets
 
 from .qa_deploy import DeployError, whole_cents
 
 ACTOR = "administrator via Quadrahelm"
 WHICH = "Which repository should QA check?"
 WAITS_S = 1800
+WAITING = 20            # questions kept for one person
 ASKED = re.compile(re.escape(WHICH) + r"\s*$")
 
 _JUST_QA = r"(?:q\.?\s?(?:&|and)?\s?a\.?|quality assurance)"
@@ -65,23 +67,29 @@ CUT = re.compile(r"\s*(?:[,;:!?]|\.(?:\s|$)|\s-+\s|#|\$|(?<![\w./-])(?:and|not|t
                  r"pull|prs?|every|all|at most|up to|limit|number|except|excluding|skip|without|using|via|through|on|to|are|can|is)(?![\w/-])).*$", re.I | re.S)
 _LOOSE = re.compile(r"(?<![\w./-])(?:the|my|our|a|an|this|that|git ?hub|repo(?:sitor(?:y|ies))?s?|projects?|called|named|code|it|them|one)(?![\w/-])", re.I)
 _NUMBERS = {w: str(i) for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve".split(), 1)}
-_SPELT = re.compile(r"(\b(?:pull requests?|prs?)\s+(?:numbers?\s+)?)(" + "|".join(_NUMBERS) + r")\b", re.I)
+_WORD = (r"(?:" + "|".join(_NUMBERS) + r"|(?:thir|four|fif|six|seven|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|dozen)")
+# "Pull request four", but not the start of "one hundred" or of "one and two".
+_SPELT = re.compile(r"(\b(?:pull requests?|prs?)\s+(?:numbers?\s+)?)(" + "|".join(_NUMBERS) + r")\b(?!(?:[\s,&-]|\b(?:and|or|to)\b)+(?:#?[0-9]|" + _WORD + r"\b)(?!\S*\s*(?:dollars?|cents?|¢)))", re.I)
 _MONEY = r"(?!\s*(?:us\s+)?(?:dollars?|cents?|¢)|\.[0-9])"
-PULL = re.compile(r"(?:#|\b(?:pull requests?|prs?)\s+(?:numbers?\s+)?#?)([0-9]{1,7})\b(?P<more>(?:\s*(?:,|and|or|&|to|-)+\s*(?:#|prs?\s+)?[0-9]{1,7}\b" + _MONEY + ")*)", re.I)
+PULL = re.compile(r"(?:#|\b(?:pull requests?|prs?)\s+(?:numbers?\s+)?#?)([0-9]{1,7})\b(?P<more>(?:\s*(?:,|and|or|&|to|-)+\s*(?:#|prs?\s+)?(?:[0-9]{1,7}|" + _WORD + r")\b" + _MONEY + ")*)", re.I)
 # A pull request is meant, and not simply the latest.
 SOME_PULL = re.compile(r"\b(?:pull requests?|prs?)\b|#[0-9]|\bnot\s+(?:on\s+)?(?:the\s+)?(?:latest|newest|last|most recent)\b", re.I)
-LATEST = re.compile(r"\b(?:the|its|a|an|one|my)\s+(?:(?:latest|newest|last|most recent|single|open)\s+)*(?:pull request|pr)\b(?!\s+(?:number|#))", re.I)
+LATEST = re.compile(r"\b(?:the|its|a|an|one|my)\s+(?:(?:latest|newest|last|most recent|single|open)\s+)*(?:pull request|pr)\b(?!\s+(?:number|#|" + _WORD + r"\b))", re.I)
 NOT_LATEST = re.compile(r"\bnot\s+(?:on\s+)?(?:the\s+)?(?:latest|newest|last|most recent)\b", re.I)
 EVERY = re.compile(r"\b(?:every|all|each|any)\s+(?:of\s+)?(?:the\s+|its\s+|open\s+|new\s+)*(?:pull requests?|prs?)\b|\bevery(?:thing)?\s*[.!?]*$", re.I)
 NOT_EVERY = re.compile(r"\b(?:not|never|instead of|rather than)\s+(?:on\s+|for\s+|of\s+)?(?:every|all|each|any)\b(?:\s+(?:of|the|its|open|new|one|single))*(?:\s+(?:pull requests?|prs?)\b)?", re.I)
 FIX = re.compile(r"\b(?:and|also|can|may|to|let it)\s+(?:also\s+)?fix\b|\breview and fix\b", re.I)
 # An amount is a limit, unless it is about the past: "it cost $7 last time" isn't one.
 _SUM = re.compile(r"(?:\$\s?[0-9][0-9,]*(?:\.[0-9]+)?|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:(?:us\s+)?dollars?\b|cents?\b|¢))", re.I)
+# An amount that isn't read: "fifty cents", "€5", "20 quid".
+_UNREAD = re.compile(r"\b(?:" + _WORD + r"|half|an?|few|couple(?: of)?)[\s-]+(?:us\s+)?(?:dollars?|cents?|bucks?)\b|[€£]\s?[0-9]|\b[0-9][0-9.,]*\s*(?:bucks?|euros?|pounds?|quid|pence)\b", re.I)
 _PAST = (re.compile(r"\b(?:cost|costs|spent|was|were|wasn['’]?t|weren['’]?t|used|charged|paid)\b[^,.;]{0,30}$", re.I),
          re.compile(r"^[^,.;$]{0,20}\b(?:last (?:time|week|month|night|year)|yesterday|before|previously|already|so far|ago)\b", re.I))
 _WEEKLY = (re.compile(r"\bweekly\b[^,.;$]{0,25}$|\b(?:a|per|each|every) week\b[^,.;$0-9]{0,15}$", re.I), re.compile(r"^\s*(?:(?:a|per|each|every|/)\s*week\b|weekly\b)", re.I))
 # Words for a limit, whatever amount follows: one that can't be read is asked about, never replaced by the usual one.
 LIMITED = re.compile(r"\b(?:at most|up to(?! date\b| speed\b| now\b)|limit(?:ed)?|max(?:imum)?|(?:no|not) more than|less than|budget|cap(?:ped)?|spend(?:ing)?)\b", re.I)
+# "At most two each": a limit with no "$" to read it by.
+_BARE_LIMIT = re.compile(LIMITED.pattern + r"\s+(?:(?:of|to|at|is)\s+)?(?:[0-9]|" + _WORD + r"\b)", re.I)
 # "… but not on pull request 3": QA can't leave one out, so it is never the one proposed.
 LEFT_OUT = re.compile(r"\b(?:not|except|excluding|skip(?:ping)?|without|ignor(?:e|ing)|apart from|other than|leav(?:e|ing) out)\b[^.;!?]{0,30}?" + PULL.pattern, re.I)
 
@@ -112,7 +120,8 @@ def _around(text: str, name: str = "") -> str:
 
 def _limits(text: str) -> tuple[float | None, float | None]:
     """The limits asked for in dollars, for one pull request and for a week, each None when it
-    wasn't said. Raises ValueError on one that can't be read, and on two that differ."""
+    wasn't said. Raises ValueError on one that can't be read, even beside one that can, and on two
+    that differ."""
     found: dict[bool, set] = {False: set(), True: set()}
     for m in _SUM.finditer(text):
         before, after = text[:m.start()], text[m.end():]
@@ -125,7 +134,9 @@ def _limits(text: str) -> tuple[float | None, float | None]:
         found[bool(_WEEKLY[1].search(after) or _WEEKLY[0].search(before))].add(float(amount) / (100 if cents else 1))
     if max(len(found[False]), len(found[True])) > 1:
         raise ValueError("I heard two different limits")
-    if not found[False] and not found[True] and LIMITED.search(text):
+    past = lambda m: _PAST[0].search(text[:m.start()]) or _PAST[1].search(text[m.end():])  # noqa: E731
+    if (any(not past(m) for p in (_UNREAD, _BARE_LIMIT) for m in p.finditer(_SUM.sub(lambda m: "$" * len(m[0]), text)))
+            or not found[False] and not found[True] and LIMITED.search(text)):
         raise ValueError("I couldn't read that limit")
     return next(iter(found[False]), None), next(iter(found[True]), None)
 
@@ -190,12 +201,16 @@ def _count(n: int, one: str, many: str) -> str:
 
 
 def _waiting(jarvis, owner) -> dict:
-    """The orders waiting for the answer to "Which repository should QA check?", by who was asked.
+    """The orders ``owner`` has waiting for the answer to "Which repository should QA check?", each by
+    its question's own id, which comes back with the answer: a second tab has its own question.
     They are kept here, whole: the page cuts long messages, and the words may have been a model's."""
     held, now = jarvis.__dict__.setdefault("_qa_waiting", {}), jarvis.clock()
-    for who in [w for w, order in list(held.items()) if now - order["at"] > WAITS_S]:
-        held.pop(who, None)
-    return held
+    for who, orders in list(held.items()):
+        for question in [q for q, order in list(orders.items()) if now - order["at"] > WAITS_S]:
+            orders.pop(question, None)
+        if not orders and who != owner:
+            held.pop(who, None)
+    return held.setdefault(owner, {})
 
 
 def _clarified(text: str, context: dict, waiting: dict | None) -> dict | None:
@@ -207,10 +222,12 @@ def _clarified(text: str, context: dict, waiting: dict | None) -> dict | None:
         return None
     full = _FULL.findall(text)
     name = full[0] if len(full) == 1 else _said(re.sub(r"^\s*(?:let['’]?s\s+(?:do|use|try)|use|try|it['’]?s|check)\s+", "", text, flags=re.I))
-    if waiting is None:
+    question = recent[-1].get("question")
+    order = (waiting or {}).get(question) if isinstance(question, str) else None
+    if order is None:
         return {"do": "repeat", "name": name, "sure": False, "among": recent[-1]["text"]}
-    return {"do": waiting["do"], "name": name, "sure": False, "among": waiting["names"], "order": waiting["text"],
-            "text": f"{_around(text, name)}, {waiting['text']}"}
+    return {"do": order["do"], "name": name, "sure": False, "among": order["names"], "order": order["text"],
+            "text": f"{_around(text, name)}, {order['text']}", "question": question}
 
 
 def _order(m, text: str) -> bool:
@@ -275,7 +292,7 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
     """The reply, or None to let the message go on as before. ``qa`` is a customer's own view of
     QA; without it, the operator's."""
     held = _waiting(jarvis, owner)
-    asked = understood(text, context, held.get(owner))
+    asked = understood(text, context, held)
     if asked is None:
         return None
     qa, sure = qa or getattr(jarvis, "qa_deploy", None), asked.get("sure", True)
@@ -291,7 +308,10 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
         return out
 
     def which(reply, names=()):
-        held[owner] = {"do": asked["do"], "text": asked.get("order", asked["text"]), "names": " ".join(names), "at": jarvis.clock()}
+        out["question"] = secrets.token_hex(8)
+        while len(held) >= WAITING:
+            held.pop(next(iter(held)))
+        held[out["question"]] = {"do": asked["do"], "text": asked.get("order", asked["text"]), "names": " ".join(names), "at": jarvis.clock()}
         return say(reply + WHICH)
 
     if not can_write:
@@ -301,6 +321,7 @@ def answer(jarvis, text: str, context: dict, can_write: bool, ui, propose, out: 
     if not ready or jarvis.missions.app is None:
         return say("This host isn't set up to connect GitHub repositories yet: it needs Quadrahelm's GitHub app. "
                    "The guide to setting it up is docs/qa-deploy.md.")
+    held.pop(asked.get("question"), None)    # answered: asked again, it is a new question
     try:
         return _go(jarvis, qa, asked, say, page, propose, ui, which)
     except Exception as exc:  # noqa: BLE001
@@ -397,7 +418,7 @@ def _go(jarvis, qa, asked, say, page, propose, ui, which):
         return say(f"QA is {'paused' if paused else 'already running'} on {repo}, {_scope(now)}. "
                    + (f"Say “resume QA on {repo}” to go on with that. " if paused else "")
                    + f"For something else, say “run QA on pull request” with its number, or “run QA on every pull request”, and “of {repo}”"
-                   + (", with the limit you want." if limit or weekly else "."))
+                   + (", with the limit you want." if limit is not None or weekly is not None else "."))
     about = qa.inspect(iid, repo)
     if about["lacks"]["review"]:
         page(2, repo)

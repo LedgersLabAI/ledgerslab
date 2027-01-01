@@ -131,6 +131,15 @@ def test_looking_now_is_once_a_minute_for_each_customer(world, ann):  # noqa: F8
     assert ann.run_now()["started"]
 
 
+def test_looking_now_carries_no_order(world, ann, monkeypatch):  # noqa: F811
+    """It only brings the next timed look forward: what runs, and how, is what was already confirmed."""
+    put(world, ann)
+    before, sent = world.host.records(fresh=True), []
+    monkeypatch.setattr(world.host.channel, "_send", lambda body, *_: sent.append(body))
+    assert ann.run_now()["started"]
+    assert sent == [f"QA wake\n\n{qd.WAKE}{world.at:.0f} -->"] and world.host.records(fresh=True) == before
+
+
 @pytest.fixture
 def site(tmp_path, world):  # noqa: F811
     """The real routes. Who is asking comes from a header here; sign-in itself is tested in test_team."""
