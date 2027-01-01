@@ -1307,6 +1307,8 @@ class Assistant:
 
     def answer(self, question, state, context, attachment=None):
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_brain import for_model
+        state = for_model(state)
         compact = {
             "summary": state["summary"],
             "projects": [{k: p.get(k) for k in ("name", "status", "counts")} for p in state["projects"]],
