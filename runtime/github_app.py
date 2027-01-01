@@ -119,7 +119,7 @@ class GitHubApp:
             headers["Content-Type"] = "application/json"
         status, raw = self.transport(method, API + path, headers, data, 30.0)
         if status >= 400:
-            raise AppAuthError(f"GitHub {method} {path.split('/')[1]} returned HTTP {status}")
+            raise AppAuthError(f"GitHub {method} {path.split('/')[1]} returned HTTP {status}", status)
         return json.loads(raw) if raw else {}
 
     def _jwt(self):

@@ -530,6 +530,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     from .workspaces import Reach, WorkspaceError
     team = (hosting or {}).get("team")
+    if team and team.get("workspaces"):
+        team["workspaces"].app = lambda: getattr(getattr(jarvis, "missions", None), "app", None)
     if team and team.get("workspaces") and jarvis is not None:
         from .qa_customers import follow
         follow(team["workspaces"], lambda: getattr(jarvis, "qa_deploy", None))
