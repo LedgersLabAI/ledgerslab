@@ -9,7 +9,7 @@ import pytest
 
 from runtime.connected_reader import RETRY_S, TOKEN_S, ConnectedReader
 from runtime.jarvis import PublicReader
-from runtime.jarvis_brain import WITHHELD, _compact_state, _headlines, for_model, replayable
+from runtime.jarvis_brain import COMPANIES, SWITCHES, WITHHELD, _compact_state, _headlines, for_model, page_look, replayable
 from runtime.providers import choosing_models
 from runtime.tenancy import CredentialBroker
 from tests.test_jarvis import FakeApp, make_missions
@@ -187,6 +187,9 @@ def test_client_text_is_withheld_unless_private(choice):
     assert TITLE not in text and "Explain tasks" in text and "own signal" in text
     assert seen["tasks"][0]["number"] == 5 and seen["tasks"][0]["status"] == "blocked"
     assert seen["tasks"][0]["title"] == WITHHELD
+    assert seen["tasks"][0]["blockers"] == _compact_state(seen)["tasks"][0]["blockers"] == [WITHHELD]    # blocked, not by what
+    with choosing_models(choice):
+        assert for_model({**full, "tasks": [{**full["tasks"][0], "blockers": []}]})["tasks"][0]["blockers"] == []
     assert full == before                                            # the screen still shows it
 
 
@@ -233,12 +236,12 @@ def test_a_read_keeps_the_token_it_was_given(tmp_path, monkeypatch):
     assert r.get("/repos/acme/app/issues") == "client" and seen[0][1] == "token app-1"
 
 
-def asked(tmp_path, choice, question="how is everything?", context=None, tasks=None, attachment=None):
+def asked(tmp_path, choice, question="how is everything?", context=None, tasks=None, attachment=None, projects=("Ledger’s Lab", "Caliber")):
     """What the provider is really sent, through respond(): the system text and every prompt."""
     from runtime.jarvis_commands import respond
     tmp_path.mkdir(exist_ok=True)
     j, model, _ = brainy(tmp_path, {"tool": "state"}, {"tool": "task", "args": {"number": 5}}, {"answer": "Fine."})
-    full = {**j.state(), **state(), "projects": [{"name": "Ledger’s Lab"}, {"name": "Caliber"}]}
+    full = {**j.state(), **state(), "projects": [{"name": name} for name in projects]}
     full["summary"] = j.state()["summary"]
     if tasks is not None:
         full.update(tasks=tasks, attention=tasks, signals=[])
@@ -269,6 +272,9 @@ def test_earlier_private_talk_is_not_sent_after_switching_even_if_the_task_was_r
     for choice in ("all", "open"):
         sent = asked(tmp_path / choice, choice, context={"recent": recent}, tasks=renamed)
         assert "Hopper" not in sent and "Something else" not in sent and "is the kettle on" in sent
+        removed = asked(tmp_path / (choice + "-removed"), choice, context={"recent": recent}, tasks=renamed[1:],
+                        projects=("Ledger’s Lab",))
+        assert "Hopper" not in removed and TITLE not in removed and "is the kettle on" in removed
     assert f"#5 is {TITLE}" in asked(tmp_path / "private", "private", context={"recent": recent}, tasks=renamed)
 
 
@@ -283,3 +289,18 @@ def test_only_a_models_own_answer_on_an_open_choice_may_be_shown_again():
 def test_only_an_id_goes_along_from_the_screen(tmp_path):
     sent = asked(tmp_path, "all", context={"selected": f"#5 {TITLE}", "last_subject": "Caliber:5"})
     assert TITLE not in sent and "selected=None, last subject=Caliber:5" in sent
+
+
+@pytest.mark.parametrize("attachment", [None, FILE])
+@pytest.mark.parametrize("choice", ["all", "open"])
+def test_words_sent_as_page_settings_or_selection_do_not_go_along(tmp_path, choice, attachment):
+    look = f"colour {TITLE}; theme dark; answering: {TITLE}; intro on, {TITLE} off"
+    sent = asked(tmp_path, choice, context={"look": look, "selected": TITLE}, attachment=attachment)
+    assert TITLE not in sent
+    assert attachment or "The page now: theme dark; intro on" in sent
+
+
+def test_every_setting_the_page_can_have_is_still_told():
+    for who in ("automatic", *COMPANIES.values()):
+        said = [f"colour {'blue' if who == 'GPT' else '#ff2d2d'}", "theme light", f"answering: {who}", *(f"{k} off" for k in SWITCHES)]
+        assert page_look("; ".join(said[:3]) + "; " + ", ".join(said[3:])) == "; ".join(said)
