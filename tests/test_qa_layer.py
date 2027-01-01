@@ -11,6 +11,7 @@ from runtime import preflight, qa, qa_layer
 from runtime.budget import Budget, BudgetPolicy
 from runtime.providers import AJLayerProvider, ProviderError
 from runtime.store import Store
+from tests.test_qa import CHANGES, WS
 from tests.test_qa_ajllm import AJ, GH, KEY, LOGIN, PASS, SECRET, URL, pr
 
 MODELS = "openai/gpt-6.2-sol,x-ai/grok-4.7,moonshotai/kimi-k3.1-pro"
@@ -135,6 +136,31 @@ def test_a_maker_without_a_medium_effort_is_asked_for_low():
     for p in team(layer, LEDGERSLAB_QA_LAYER_MODELS=MODELS + ",deepseek/deepseek-v4-pro").providers:
         p.complete("s", "hi")
     assert [r["effort"] for r in layer.paid] == ["medium", "medium", "medium", "low"]
+
+
+def test_a_fixer_thinks_less_on_each_turn_and_reviewers_as_before():
+    layer = Layer()
+    gh = GH([pr()])
+    providers = team(layer).providers
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def make_agent(provider, ws):
+        seen.append(provider)
+        provider.chat("s", [{"role": "user", "content": "fix"}], 100)
+        raise Stop
+    ctx = qa.Context(gh, LOGIN, SECRET, providers, {AJ}, qa_fixes=True, make_agent=make_agent,
+                     make_ws=lambda branch: WS(gh, 7))
+    layer.replies = [{"text": CHANGES}]
+    qa.run(ctx)
+    qa.run(ctx)
+    assert seen and [r["effort"] for r in layer.paid][:2] == ["medium", "low"]
+    assert all(p.effort == "medium" for p in providers)          # a copy: the next review is unchanged
+    same = providers[0]
+    same.effort = None
+    assert qa_layer.for_turns(same) is same                      # the maker's own default is left alone
 
 
 def test_a_model_without_a_price_is_left_out():
@@ -282,11 +308,12 @@ def test_one_companys_empty_account_is_not_the_apps_limit():
 
 
 def test_grok_is_reserved_with_the_room_its_seller_can_bill_for_hidden_thinking():
-    for seller, output in ((("xai", "grok-4.7"), 36.0), (("openrouter", "x-ai/grok-4.7"), 15.0)):
+    for seller in (("xai", "grok-4.7"), ("openrouter", "x-ai/grok-4.7")):
         sale = {k: v for k, v in SALE.items() if "grok" not in k[1]} | {seller: (2.0, 6.0)}
         b = budget()
         team(Layer(sale), b)
-        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, output)
+        assert b.prices[("ajllm", "x-ai/grok-4.7")] == (4.0, 36.0)
+        assert 36.0 * 16_000 > qa_layer.PINNED_ATTEMPTS * 6.0 * 31_202     # the most one reply was billed for
         assert b.prices[("ajllm", "openai/gpt-6.2-sol")] == (4.0, 20.0)
 
 

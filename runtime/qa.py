@@ -2110,6 +2110,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         if any(r.get("kind") == "fix" and r.get("from_head") == head and _refused_lately(ctx, r) for r in history):
             return {"pr": n, "status": "waiting for the budget"}      # one was only refused payment
         return _no_fixer(ctx, pr)
+    from .qa_layer import for_turns
+    provider = for_turns(provider)
     ctx.check(provider, "build")
     qa_progress.update("Fix", "Preparing the checkout")
     base_record = {"repo": ctx.gh.repo.lower(), "pr": n, "head": head, "kind": "fix", "from_head": head,
