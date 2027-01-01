@@ -699,6 +699,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 finally:
                     self.connection.settimeout(waited)
 
+        @contextmanager
+        def _standing(self, person):
+            """Whether the invitation this request came in with still stands,
+            true until the block ends: a removal waits for it."""
+            with team["invites"].held():
+                yield team["invites"].access(person["id"], person["via"]) == ("member", person["invitation"])
+
         def _member(self):
             """A signed-in member who is not an administrator."""
             person = self._person()
@@ -863,7 +870,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502)
                     return answer
                 try:
-                    workspaces.refresh(person, ask, registry, app)
+                    workspaces.refresh(person, ask, registry, app, lambda: self._standing(person))
                 except WorkspaceError as exc:
                     return self._json(exc.status, {"error": str(exc)})
             return self._json(200, {**workspaces.view(person, registry),

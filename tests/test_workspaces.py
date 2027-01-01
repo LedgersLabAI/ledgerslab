@@ -387,21 +387,26 @@ def test_removing_a_person_forgets_their_proof_and_tells_whoever_asked(site):
     assert not site.team["workspaces"].reach(person, site.registry).repositories
 
 
-def test_what_github_says_after_a_removal_is_not_kept(site):
-    """Removed while GitHub is still answering, then invited again."""
-    spaces, sam = site.team["workspaces"], _sign_up(site)
-    workspace, person = _view(site, sam)[1]["workspace"], _person(site, sam)
+@pytest.mark.parametrize("moment", ["before anything is asked", "while GitHub answers"])
+def test_what_github_says_after_a_removal_is_not_kept(site, monkeypatch, moment):
+    """Removed, and invited again, during a refresh that had been let in."""
+    spaces, invites, sam = site.team["workspaces"], site.team["invites"], _sign_up(site)
+    _view(site, sam)
+    person = _person(site, sam)
 
-    def ask(path):
-        spaces.forget("github", person["id"])
-        return json.loads(site.world("GET", "https://api.github.com" + path,
-                                     {"Authorization": f"Bearer {USER_TOKEN}sam-ledgerslab"}, None, 5)[1])
-    site.now[0] += REFRESH_SECONDS
-    with pytest.raises(WorkspaceError, match="access changed"):
-        spaces.refresh(person, ask, site.registry, site.world)
+    def remove(*_):
+        row = next(p for p in invites.people() if p["status"] == "active" and p["login"] == "sam-ledgerslab")
+        assert invites.remove(row["id"], "aj", also=spaces.forget)
+        invites.invite("sam-ledgerslab", "member", "aj")
+        assert invites.admit(person["id"], "sam-ledgerslab")
+    where = (spaces, "of") if moment.startswith("before") else (site.team["github"], "ask")
+    real, done = getattr(*where), []
+    monkeypatch.setattr(*where, lambda *a: (done or done.append(remove()), real(*a))[1])
+    status, answer = _view(site, sam, refresh=True)
+    assert status == 409 and "access changed" in answer["error"] and len(done) == 1
+    monkeypatch.undo()
     assert not spaces.view(person, site.registry)["repositories"]
-    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]     # asked again, it counts
-    assert spaces.reach(person, site.registry).workspace == workspace
+    assert _yours(_view(site, _sign_up(site), refresh=True)[1]) == ["acme/app"]   # signed in again, it counts
 
 
 def test_removing_a_person_frees_their_repositories(site):

@@ -125,14 +125,22 @@ def test_bad_private_keys_fail_without_leaking(raw, msg):
 
 
 def test_every_repository_is_listed_or_none(monkeypatch):
-    app, total = GitHubApp(APP_ID, PEM, transport=FakeGitHub()), 5_050
+    app, total, broken = GitHubApp(APP_ID, PEM, transport=FakeGitHub()), [5_050], {}
 
     class Client:
         def get(self, path):
             page = int(path.rsplit("=", 1)[1])
-            return {"repositories": [{"full_name": f"a/r{n}"} for n in range((page - 1) * 100, min(page * 100, total))]}
+            return broken.get(page, {"repositories": [
+                {"full_name": f"a/r{n}"} for n in range((page - 1) * 100, min(page * 100, total[0]))]})
     monkeypatch.setattr(app, "readonly_token", lambda installation: Client())
-    assert len(app.installation_repositories({"id": 1})) == total
-    monkeypatch.setattr("runtime.github_app.MAX_REPOSITORY_PAGES", 50)
+    assert len(app.installation_repositories({"id": 1})) == 5_050
+    monkeypatch.setattr("runtime.github_app.MAX_REPOSITORY_PAGES", 3)
+    total[0] = 300                                                       # exactly the limit
+    assert len(app.installation_repositories({"id": 1})) == 300
+    total[0] = 301
     with pytest.raises(AppAuthError, match="too many"):
         app.installation_repositories({"id": 1})
+    for answer in (None, {}, {"repositories": None}, []):                # unreadable after a full page
+        broken[2] = answer
+        with pytest.raises(AppAuthError, match="couldn't be read"):
+            app.installation_repositories({"id": 1})

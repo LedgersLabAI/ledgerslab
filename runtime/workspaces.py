@@ -166,11 +166,6 @@ class Workspaces:
         db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
                    " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
 
-    @staticmethod
-    def _endings(db, workspace: str) -> int:
-        return db.execute("SELECT count(*) FROM workspace_history WHERE workspace=? AND action='access_ended'",
-                          (workspace,)).fetchone()[0]
-
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
         """Whether paid agent work may be started for this workspace."""
@@ -238,10 +233,12 @@ class Workspaces:
                 "repositories": [{"repository": repo, "private": private, "yours": holder == workspace}
                                  for _, repo, private, _, holder in proven]}
 
-    def refresh(self, person, ask, registry, app) -> None:
+    def refresh(self, person, ask, registry, app, standing) -> None:
         """Ask GitHub, as this person, what they administer. ``ask(path)`` gives
         GitHub's answer or raises WorkspaceError; on any failure the earlier
-        answer stays as it was."""
+        answer stays as it was. ``with standing() as ok`` says whether the
+        person still has the access they asked with, and holds off a removal
+        until the block ends: what GitHub said is saved only under that."""
         who, now = (person["via"], str(person["id"])), self.clock()
         with self._lock:
             self._asked = {k: t for k, t in self._asked.items() if now - t < REFRESH_SECONDS}
@@ -249,8 +246,6 @@ class Workspaces:
                 raise WorkspaceError("GitHub was asked a moment ago. Try again in a few seconds.", 429)
             self._asked[who] = now
         workspace, found = self.of(person), {}
-        with self._db() as db:
-            endings = self._endings(db, workspace)
         installations = _pages(ask, "/user/installations", "installations")
         if len(installations) > MAX_INSTALLATIONS:
             raise WorkspaceError(TOO_MANY)
@@ -260,9 +255,8 @@ class Workspaces:
                       if (r.get("permissions") or {}).get("admin") is True]
             if theirs and _register(registry, app, iid):
                 found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
-        with self._write() as db:
-            if self._endings(db, workspace) != endings:
-                # Removed while GitHub was answering: nothing it said is kept.
+        with standing() as ok, self._write() as db:
+            if not ok:   # removed meanwhile, whether or not they are invited again
                 raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",

@@ -174,13 +174,19 @@ class GitHubApp:
         with a short-lived read-only token that is discarded afterwards."""
         client = self.readonly_token(installation)
         out = []
-        for page in range(1, MAX_REPOSITORY_PAGES + 1):
-            batch = client.get(f"/installation/repositories?per_page=100&page={page}") or {}
-            repos = batch.get("repositories", [])
+        # Never a part of the list as if it were all of it. One page past the
+        # limit is read, to tell a full last page from a list that goes on.
+        for page in range(1, MAX_REPOSITORY_PAGES + 2):
+            batch = client.get(f"/installation/repositories?per_page=100&page={page}")
+            repos = batch.get("repositories") if isinstance(batch, dict) else None
+            if not isinstance(repos, list):
+                raise AppAuthError("GitHub's list of repositories couldn't be read")
+            if page > MAX_REPOSITORY_PAGES and repos:
+                break
             out.extend(repos)
             if len(repos) < 100:
                 return out
-        raise AppAuthError("too many repositories to list")   # never a part as if it were all
+        raise AppAuthError("too many repositories to list")
 
 
 WRITE_REQUIRED = ("contents", "pull_requests", "issues")
