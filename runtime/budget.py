@@ -79,6 +79,8 @@ class BudgetPolicy:
     agents_weekly_usd: float | None = None
     # The fixed part that builds on private repositories may spend on the AJ LLM Layer.
     missions_weekly_usd: float | None = None
+    # The fixed part that QA deployed from Quadrahelm may spend there (qa_deploy_run).
+    deployments_weekly_usd: float | None = None
 
     def __post_init__(self):
         for name in ("total_usd", "weekly_usd"):
@@ -97,8 +99,20 @@ class BudgetPolicy:
             raise ValueError("missions_weekly_usd must be a finite amount in USD of 0 or more")
         if missions is not None and share is None:
             raise ValueError("missions_weekly_usd needs agents_weekly_usd")
-        if missions is not None and self.weekly_usd is not None and share + missions > self.weekly_usd:
-            raise ValueError("agents_weekly_usd and missions_weekly_usd together cannot be above weekly_usd")
+        deployed = self.deployments_weekly_usd
+        if deployed is not None and (isinstance(deployed, bool) or not (0 <= deployed < float("inf"))):
+            raise ValueError("deployments_weekly_usd must be a finite amount in USD of 0 or more")
+        if deployed is not None and share is None:
+            raise ValueError("deployments_weekly_usd needs agents_weekly_usd")
+        if share is not None and self.weekly_usd is not None and share + self.layer_shares > self.weekly_usd:
+            raise ValueError("agents_weekly_usd, missions_weekly_usd and deployments_weekly_usd together cannot be "
+                             "above weekly_usd")
+
+    @property
+    def layer_shares(self) -> float:
+        """What is kept on the AJ LLM Layer for missions and for deployed QA. Everyone else
+        keeps clear of all of it, spent or not, so runs at the same time never share a dollar."""
+        return (self.missions_weekly_usd or 0.0) + (self.deployments_weekly_usd or 0.0)
 
     @property
     def key_cap(self) -> float | None:
@@ -130,7 +144,8 @@ class BudgetPolicy:
             return cls(num("total_usd"),
                        {k: float(v) for k, v in data.get("per_provider_daily_usd", {}).items()},
                        num("per_task_usd"), num("max_output_tokens", int), num("weekly_usd"),
-                       num("agents_weekly_usd"), num("missions_weekly_usd"))
+                       num("agents_weekly_usd"), num("missions_weekly_usd"),
+                       num("deployments_weekly_usd"))
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError("LEDGERSLAB_BUDGET is not valid JSON limits") from exc
 

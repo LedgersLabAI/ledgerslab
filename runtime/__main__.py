@@ -1467,8 +1467,9 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     share is ``agents_weekly_usd``, stated in the ``LEDGERSLAB`` setting and
     enforced before every call against the key's weekly usage. The key's own limit
     may be higher; preflight then warns (AJ, 30 Dec 2026). Layer QA's share is the
-    weekly budget minus it, and minus ``missions_weekly_usd`` where builds on
-    private repositories have one. Neither is derived from a key, so having no key yet,
+    weekly budget minus it, minus ``missions_weekly_usd`` where builds on
+    private repositories have one, and minus ``deployments_weekly_usd`` where QA
+    deployed from Quadrahelm has one. Neither is derived from a key, so having no key yet,
     adding one mid-week, enlarging it, or switching QA between providers changes
     neither share, and the two together never pass the weekly budget. Without a
     stated share Layer QA spends nothing. The week is the key's when it resets
@@ -1505,7 +1506,10 @@ def qa_carry(env, budget, gh, login, secret, *, now=None, transport=None, route=
     missions = budget.policy.missions_weekly_usd or 0.0
     if missions:
         budget.carry(missions, "missions:layer")      # kept for private builds, whether or not they use it
-    return round(earlier + agents + missions, 4)
+    deployed = budget.policy.deployments_weekly_usd or 0.0
+    if deployed:
+        budget.carry(deployed, "qa-deployments:layer")     # the same, for QA deployed from Quadrahelm
+    return round(earlier + agents + missions + deployed, 4)
 
 
 def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
@@ -1523,7 +1527,7 @@ def qa_layer_week_fits(env, budget, gh, login, secret, *, now=None) -> float:
     share, cap = budget.policy.agents_weekly_usd, budget.policy.weekly_cap
     if cap is None:
         return 0.0                         # no weekly limit to pass
-    share = cap if share is None else share + (budget.policy.missions_weekly_usd or 0.0)
+    share = cap if share is None else share + budget.policy.layer_shares
     now = _time.time() if now is None else now
     try:
         spent = qa.weekly_spent(gh, login, secret, now, route="ajllm")

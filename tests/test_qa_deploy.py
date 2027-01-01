@@ -147,8 +147,12 @@ class World:
 
     def work(self, env=None, weekly=100.0, halted=lambda: False, **kw):
         return run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB, **(env or {})}, self.orders(), self.app,
-                           policy=BudgetPolicy(weekly_usd=weekly), secret=SECRET, state=str(self.tmp / f"q{self.at}.db"),
+                           policy=share(weekly), secret=SECRET, state=str(self.tmp / f"q{self.at}.db"),
                            halted=halted, transport=self.layer, **kw)
+
+
+def share(usd):
+    return BudgetPolicy(weekly_usd=300.0, agents_weekly_usd=0.0, deployments_weekly_usd=usd)
 
 
 @pytest.fixture
@@ -261,7 +265,7 @@ def test_the_weekly_limits_hold_across_runs_and_for_all_deployments_together(wor
     assert spent[REPO] > 0
     world.deploy(per_pr_usd=0.01, weekly_usd=0.01)        # less than it has already spent
     asked, world.gh.pulls[3]["head"]["sha"] = len(world.models), "b" * 40
-    assert world.work()[REPO] == [{"status": "error", "detail": "the weekly limit is reached"}]
+    assert world.work()[REPO] == [{"status": "error", "detail": "its weekly limit is reached"}]
     assert len(world.models) == asked
 
 
@@ -293,10 +297,10 @@ def test_orders_that_cannot_be_read_stop_the_work(world):
     orders = world.orders()
     [rec] = orders.now().values()
     world.gh.down = True
-    world.at += 60
-    assert orders.unchanged(rec)                         # a hiccup of a minute is not a stop
-    world.at += 90
+    world.at += 21                                       # older than the short cache
     assert not orders.unchanged(rec)
+    world.gh.down = False
+    assert orders.unchanged(rec)
 
 
 def test_pausing_or_removing_the_project_pauses_qa_and_says_so_when_it_could_not(world):
@@ -464,15 +468,16 @@ def test_when_the_layer_has_no_room_left_this_week_every_repository_says_so(worl
         asked.append(1)
         return [{"pr": 3, "status": f"deferred: {run.qa.LAYER_WEEK}"}]
     out = run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, type("O", (), {"now": lambda self: records})(), world.app,
-                      policy=BudgetPolicy(weekly_usd=100.0), secret=SECRET, state=str(world.tmp / "w.db"),
+                      policy=share(100.0), secret=SECRET, state=str(world.tmp / "w.db"),
                       halted=lambda: False, qa_run=one)
     assert len(asked) == 1 and set(out) == set(records)
     assert sorted(w for s, w in said if s == run.CANT) == [f"{r}: {run.LAYER_FULL}" for r in sorted(records)]
 
 
 def test_the_shares_of_the_agents_and_missions_are_never_spent_by_deployments():
-    assert run.week_share(BudgetPolicy(weekly_usd=100.0)) == 100.0
-    assert run.week_share(BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=30.0)) == 10.0
+    assert run.week_share(BudgetPolicy(weekly_usd=100.0)) == 0.0
+    assert run.week_share(BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=30.0,
+                                       deployments_weekly_usd=4.0)) == 4.0
 
 
 @pytest.fixture
@@ -611,3 +616,74 @@ def test_a_refused_change_says_why_and_no_other_address_is_followed(world):
     with pytest.raises(qd.DeployError, match="HTTP 307"):
         world.deploy()
     assert world.gh.orders == []
+
+
+def test_deployed_qa_spends_nothing_without_a_share_and_qas_other_work_never_touches_it(world):
+    """QA here and deployed QA run in two workflows, perhaps at once: each keeps to its own fixed amount."""
+    import runtime.__main__ as m
+    from runtime.budget import Budget
+    from runtime.store import Store
+    world.deploy()
+    policy = BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=39.0)
+    out = run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, world.orders(), world.app, policy=policy, secret=SECRET,
+                      state=str(world.tmp / "n.db"), halted=lambda: False, transport=world.layer)
+    assert out[REPO][0]["detail"] == run.NO_SHARE and world.models == []
+    both = BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=30.0, deployments_weekly_usd=8.0)
+    lab = Budget(Store(str(world.tmp / "lab.db")), both, prices={})
+    gh = type("G", (), {"base": "/repos/" + LAB, "get": lambda self, path: []})()
+    assert m.qa_carry({}, lab, gh, "quadrahelm[bot]", SECRET) == 98.0            # $2 is left for QA here
+    with pytest.raises(ValueError):
+        BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=39.0, deployments_weekly_usd=2.0)
+
+
+def test_a_pass_that_failed_counts_as_the_whole_limit_for_the_others(world, monkeypatch):
+    records = {r: {**world.item(weekly_usd=5), "repository": r, "state": "on", "issued_at": world.at} for r in ("acme/a", "acme/b")}
+    client = type("C", (), {"secret_values": lambda self: []})()
+    monkeypatch.setattr(run, "spent_this_week", lambda *a: ({r: 0.0 for r in records}, {r: (7, client) for r in records}))
+    monkeypatch.setattr(run, "context", lambda *a, **k: None)
+    tried = []
+
+    def breaks(ctx, **kw):
+        tried.append(1)
+        raise OSError("lost")
+    out = run.run_all({**LAYER, "LEDGERSLAB_REPOSITORY": LAB}, type("O", (), {"now": lambda self: records})(), world.app,
+                      policy=share(5.0), secret=SECRET, state=str(world.tmp / "f.db"), halted=lambda: False, qa_run=breaks)
+    assert len(tried) == 1 and run.SHARE_FULL in [rows[0]["detail"] for rows in out.values()]
+
+
+def test_a_repository_the_installation_no_longer_covers_is_refused(world):
+    world.deploy()
+    [rec] = world.orders().now().values()
+    assert run.installation_for(world.app, rec)
+    with pytest.raises(AppAuthError, match="no longer includes"):
+        run.installation_for(world.app, {**rec, "repository": "acme/elsewhere"})
+
+
+def test_the_master_stop_and_team_stop_reach_a_run_that_is_working(world, monkeypatch):
+    world.deploy()
+    master, flag, seen = [False], [False], []
+    monkeypatch.setattr("runtime.caliber.open_flag", lambda gh, label: label == "team:stop" and flag[0])
+
+    def qa_run(ctx, only, base):
+        seen.append(ctx.stopped())
+        master[0] = True
+        seen.append(ctx.stopped())
+        master[0], flag[0] = False, True
+        seen.append(ctx.stopped())
+        return []
+    world.work(qa_run=qa_run, halted=lambda: master[0])
+    assert seen == [False, True, True]
+
+
+def test_sign_off_does_not_wait_for_tests_that_do_not_exist(monkeypatch):
+    from types import SimpleNamespace
+    from runtime import qa
+    monkeypatch.setattr(qa, "_silent", lambda *a: set())
+    monkeypatch.setattr(qa, "material", lambda *a: (_ for _ in ()).throw(qa.QAError("reached")))
+    monkeypatch.setattr(qa, "_stop", lambda *a: {"status": "went on"})
+    gh = type("G", (), {"base": "/repos/x/y", "get": lambda self, path: {"check_runs": []}})()
+    pr = {"number": 1, "head": {"sha": "a" * 40}}
+    ctx = SimpleNamespace(gh=gh, required_check="", check_app="github-actions", trusted=set())
+    assert qa._signoff(ctx, pr, {}, [])["status"] == "went on"
+    ctx.required_check = "tests"
+    assert "waiting for CI" in qa._signoff(ctx, pr, {}, [])["status"]

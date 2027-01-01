@@ -164,7 +164,7 @@
             radio("qd-when", "all", !draft.only, "Every pull request", "The open ones and each new one, once its tests have finished", () => { draft.only = ""; tryBox.hidden = true; }),
             radio("qd-when", "one", !!draft.only, "Try one first", pulls.length ? "Just the one you pick. You can switch to every one afterwards." : "There is no open pull request to try it on", () => { draft.only = which.value; tryBox.hidden = false; }, !pulls.length)), tryBox)),
         h("div", {class: "qd-stack"}, panel("Most it can spend", {}, field("On each pull request ($)", draft.perPr, (v) => { draft.perPr = v; }, {inputmode: "decimal", class: "mono"}), field("On each repository in a week ($)", draft.weekly, (v) => { draft.weekly = v; }, {inputmode: "decimal", class: "mono"}),
-            h("p", {class: "muted", text: "QA stops at whichever comes first. All deployments together also stay within QA’s share of your weekly limit."})),
+            h("p", {class: "muted", text: "QA stops at whichever comes first. All deployments together also stay within the weekly amount you set for deployed QA."})),
           panel("Models", {}, row("Goes through", "Your LLM Layer"), h("p", {class: "muted", text: "The reviewer is never the AI that wrote the change."})))),
         say, foot(3, "", h("a", {class: "btn", href: at(2), text: "Back"}), button("Next", next, "btn primary")));
     }
@@ -181,7 +181,8 @@
       const items = orders(), names = items.map((i) => i.repository), total = Math.round(items.reduce((a, i) => a + i.weekly_usd, 0) * 100) / 100;
       const waiting = items.reduce((a, i) => a + (i.only ? 1 : draft.repos.get(key(i.repository)).about.pulls.filter((p) => p.base === i.base).length), 0);
       const now = Math.min(waiting * draft.perPr, total), untested = items.filter((i) => !i.check).map((i) => i.repository);
-      const say = h("p", {class: "qd-bad", role: "alert"});
+      const say = h("p", {class: "qd-bad", role: "alert"}), linked = h("li", {class: "no"}, h("span", {"aria-hidden": "true", text: "…"}), h("span", {text: "Checking that GitHub is connected"}));
+      const names_ = new Set(names.map(key)), kept = s.deployments.filter((d) => d.state === "on" && !names_.has(key(d.repository))), before = kept.reduce((a, d) => a + d.weekly_usd, 0);
       const press = button("Deploy QA", async () => {
         press.disabled = true; press.textContent = "Deploying…"; say.textContent = "";
         try {
@@ -190,14 +191,21 @@
           draft = null; go(at(0));
         } catch (err) { if (!alive()) return; say.textContent = "Not deployed: " + err.message; press.disabled = false; press.textContent = "Deploy QA"; }
       }, "btn primary");
-      press.disabled = !s.ready;
+      press.disabled = true;
+      // Asked of GitHub now: the list alone is what was true at the last look.
+      api("/api/jarvis/missions/sync", {}).then(() => api("/api/jarvis/github/repositories", undefined, {soft: true})).then((d) => {
+        if (!alive()) return;
+        const seen = new Set((d.installations || []).flatMap((i) => i.repositories.map((r) => key(r.repository)))), gone = names.filter((n) => !seen.has(key(n)));
+        linked.replaceWith(check(!gone.length, gone.length ? `GitHub is no longer connected for ${list(gone)}` : "GitHub is connected"));
+        press.disabled = !s.ready || gone.length > 0;
+      }, (err) => { if (alive()) linked.replaceWith(check(false, "GitHub couldn’t be read: " + err.message)); });
       const check = (ok, text) => h("li", {class: ok ? "yes" : "no"}, h("span", {"aria-hidden": "true", text: ok ? "✓" : "!"}), h("span", {text}));
       root.append(steps(4), h("div", {class: "qd-cols"},
         panel("Check and deploy", {}, row("Repositories", list(names), change(2)), row("It will", draft.mode === "fix" ? "Review and fix" : "Review only", change(3)), row("Starts with", items[0].only ? `Only #${items[0].only}` : "Every pull request", change(3)),
           row("Limit", `${money(draft.perPr)} a pull request, ${money(draft.weekly)} a week${items.length > 1 ? " for each repository" : ""}`, change(3)), row("Merging", "Always you")),
-        h("div", {class: "qd-stack"}, panel("Before it starts", {}, h("ul", {class: "qd-may"}, check(true, "GitHub is connected"), check(s.ready, s.ready ? "Quadrahelm can send QA its orders" : "Quadrahelm can’t send QA its orders yet"),
+        h("div", {class: "qd-stack"}, panel("Before it starts", {}, h("ul", {class: "qd-may"}, linked, check(s.ready, s.ready ? "Quadrahelm can send QA its orders" : "Quadrahelm can’t send QA its orders yet"),
             check(!untested.length, untested.length ? `Nothing tests ${list(untested)}: QA only reads the change` : "It waits for your tests to finish"))),
-          s.ready ? panel(`Deploy QA to ${plural(items.length, "repository", "repositories")}?`, {cls: "qd-gold"}, h("p", {text: (waiting ? `It starts on ${plural(waiting, "open pull request")}, and can spend up to ${money(now)} on ${waiting === 1 ? "it" : "them"}. ` : "It waits for the next pull request. ") + `At most ${money(total)} a week in total.`}),
+          s.ready ? panel(`Deploy QA to ${plural(items.length, "repository", "repositories")}?`, {cls: "qd-gold"}, h("p", {text: (waiting ? `It starts on ${plural(waiting, "open pull request")}, and can spend up to ${money(now)} on ${waiting === 1 ? "it" : "them"}. ` : "It waits for the next pull request. ") + `At most ${money(total)} a week.` + (kept.length ? ` With ${kept.length === 1 ? "the repository" : `the ${kept.length} repositories`} already deployed, at most ${money(total + before)} a week in all.` : "")}),
             h("div", {class: "btn-row"}, press, h("a", {class: "btn", href: at(3), text: "Not yet"})), say) : notReady(s))));
     }
 

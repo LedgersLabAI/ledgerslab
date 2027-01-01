@@ -7,7 +7,7 @@ deployment that is on, it runs the same QA as everywhere else (``qa.run``), with
   push is made only where the operator chose "review and fix";
 * models only through the AJ LLM Layer, one pinned vendor per reviewer, as private code;
 * the pull request and weekly limits the operator said yes to, read from QA's own signed
-  records, and all deployments together inside QA's share of the week in ``LEDGERSLAB``;
+  records, and all deployments together inside ``deployments_weekly_usd`` in ``LEDGERSLAB``;
 * a stop that reaches it while it works: a pause, removal or any change to the
   deployment, ``team:stop`` on the repository, ``LEDGERSLAB_STOP`` and the master stop.
 
@@ -31,9 +31,11 @@ EVENTS = frozenset({"workflow_dispatch", "schedule", "issue_comment"})
 # The same image the workflow builds from; a repository's own packages are added to it.
 PYTHON_IMAGE = "python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7"
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
-STOP_TTL, STOP_MAX_AGE = 20.0, 120.0
+STOP_TTL = 20.0
 PASS_USD = 6.0
 CANT = "Can’t start"
+NO_SHARE = "deployed QA has no weekly amount yet (deployments_weekly_usd in LEDGERSLAB)"
+SHARE_FULL = "the week’s amount for all deployed QA is used up"
 LAYER_FULL = "the AJ LLM Layer’s own limit for this week is used up"
 
 
@@ -58,12 +60,13 @@ class Orders:
         at = self.clock()
         if self._held and at - self._held[0] < STOP_TTL:
             return self._held[1]
-        try:
-            found = read(comments_on(self.reader, self.cfg.repository, self.cfg.issue), self.cfg.key, self.cfg.trusted)
-        except Exception:
-            if self._held and at - self._held[0] < STOP_MAX_AGE:
-                return self._held[1]
-            raise
+        for last in (False, True):           # one more try for a hiccup, then unreadable is a stop
+            try:
+                found = read(comments_on(self.reader, self.cfg.repository, self.cfg.issue), self.cfg.key, self.cfg.trusted)
+                break
+            except Exception:
+                if last:
+                    raise
         self._held = (at, found)
         return found
 
@@ -111,9 +114,10 @@ def spent_this_week(app, records, login: str, secret: bytes, now: float) -> tupl
 
 
 def week_share(policy) -> float:
-    """What every deployment together may spend in a week: the weekly limit less the shares
-    stated for the agents and for missions, which are never theirs to use."""
-    return max(0.0, policy.weekly_cap - (policy.agents_weekly_usd or 0.0) - (policy.missions_weekly_usd or 0.0))
+    """What every deployment together may spend in a week: a share of their own, stated in
+    ``LEDGERSLAB``. QA's other work keeps clear of all of it (``qa_carry``), so neither can use
+    the other's, even when both run at once. Not stated means nothing."""
+    return policy.deployments_weekly_usd or 0.0
 
 
 def refuse(repo: str, why: str) -> list[dict]:
@@ -140,6 +144,8 @@ def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halt
         qa_repos.require_layer(env)
     except ValueError:
         return {r["repository"]: refuse(r["repository"], "the AJ LLM Layer isn’t set up for deployed QA") for r in on}
+    if not week_share(policy):
+        return {r["repository"]: refuse(r["repository"], NO_SHARE) for r in on}
     login = app.app()["slug"] + "[bot]"
     spent, clients = spent_this_week(app, records, login, secret, now)
     out, full = {}, False                                # full: the Layer itself has no room left this week
@@ -159,14 +165,14 @@ def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halt
             continue
         room = min(rec["weekly_usd"], spent[repo] + week_share(policy) - sum(spent.values()))
         if room <= spent[repo]:
-            out[repo] = refuse(repo, "the weekly limit is reached")
+            out[repo] = refuse(repo, "its weekly limit is reached" if spent[repo] >= rec["weekly_usd"] else SHARE_FULL)
             continue
         try:
             installation, gh = clients[repo]
             if redact is not None:
                 redact(gh.secret_values())
             own = dataclasses.replace(policy, weekly_usd=round(room, 4), total_usd=None, agents_weekly_usd=None,
-                                      missions_weekly_usd=None)
+                                      missions_weekly_usd=None, deployments_weekly_usd=None)
             budget = Budget(Store(f"{state}.{i}"), own, prices={})
             budget.carry(spent[repo], f"qa:{repo}")
             out[repo] = (qa_run or qa.run)(

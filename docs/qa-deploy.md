@@ -16,12 +16,12 @@ Afterwards the same page shows what is running, each result with its cost, and a
 - Deploy posts one signed, encrypted record for each repository to the locked missions issue. The newest signed record for a repository is the truth; the host keeps no copy.
 - That comment starts [`qa-deployments.yml`](../.github/workflows/qa-deployments.yml) on `main`. The workflow never uses a comment's text. The runtime checks the signature and the author of each record before it acts.
 - While QA is on, the host looks every five minutes and wakes QA once for each pull request version whose tests have finished, by editing one comment. An hourly run is the fallback.
-- Before every paid step, QA reads the records again. Paused, removed, changed or unreadable all stop it.
+- Before every paid step, QA reads the records again. A change takes up to 20 seconds to be seen. Paused, removed, changed or unreadable (after one more try) all stop it.
 - Models are reached only through the AJ LLM Layer. QA reviews branches of the repository by its own people, never drafts or forks, and never merges.
 
 ## Money
 
-Three limits apply, and the lowest wins: each pull request's, each repository's for the week, and all deployments together inside QA's part of `weekly_usd` in `LEDGERSLAB` (the whole less `agents_weekly_usd` and `missions_weekly_usd`). QA reads what it has spent from its own signed comments. If one repository can't be read, its full weekly limit counts as spent.
+Three limits apply, and the lowest wins: each pull request's, each repository's for the week, and all deployments together inside `deployments_weekly_usd` in `LEDGERSLAB`. That amount is a fixed part of `weekly_usd`, beside `agents_weekly_usd` and `missions_weekly_usd`. Without it, deployed QA spends nothing. QA on this repository keeps clear of all of it, spent or not, so the two can run at once without sharing a dollar. QA reads what it has spent from its own signed comments. If one repository can't be read, its full weekly limit counts as spent.
 
 The Layer has its own weekly limit for the app, which deployments share with QA on this repository. When it is used up, the page says so and no other repository is tried in that run.
 
@@ -30,6 +30,7 @@ The Layer has its own weekly limit for the app, which deployments share with QA 
 | Where | What |
 | --- | --- |
 | The Quadrahelm host | `LEDGERSLAB_APP_ID`, `LEDGERSLAB_APP_PRIVATE_KEY`, `LEDGERSLAB_APP_SLUG`, `LEDGERSLAB_MISSIONS_ISSUE`, `LEDGERSLAB_CONTROL_KEY`, `LEDGERSLAB_CONTROL_PUBLISH_TOKEN`, `LEDGERSLAB_CONTROL_TRUSTED_IDS`. The page lists any that are missing |
+| The repository variable `LEDGERSLAB` | `deployments_weekly_usd`, for example `20`. Add it only once this version is on `main`: earlier versions refuse a setting they don't know, and everything stops |
 | GitHub environment `ledgerslab-missions` | `AJ_LLM_LAYER_KEY`, `LEDGERSLAB_PILOT_HANDOVER_KEY`, `LEDGERSLAB_TOWER_INGEST_SECRET` and the settings [missions](multi-tenant.md) already use |
 | The Quadrahelm app on GitHub | Read access to checks; write access to pull requests and issues; write access to contents only for fixing |
 
