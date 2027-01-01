@@ -29,7 +29,7 @@ def test_shut_up_and_quiet_work_the_first_time_however_they_are_said():
 
 
 def test_bye_closes_the_microphone():
-    said = ["Bye.", "bye bye", "Goodbye, Quadrahelm", "OK thanks, bye", "log out", "that's all", "Switch off", "good night"]
+    said = ["Bye.", "bye bye", "Goodbye, Quadrahelm", "OK thanks, bye", "that's all", "Switch off", "good night"]
     assert orders(*said) == ["off"] * len(said)
 
 
@@ -256,9 +256,44 @@ def test_closing_what_is_open_needs_no_model():
         return {t: bool(p) and p["do"] == "home" for t, p in zip(said, out)}
     yes = closes("Okay, close the screen", "Okay, close the screen.", "close this screen please", "Quadrahelm, can you close that window for me, please?", "close the panel now",
                  "close the task screen", "close the task 354 panel", "close the tasks page", "close the pull request tab", "hide the screen", "shut the screen", "dismiss that popup",
-                 "exit this page", "get out of this screen", "close out of the window", "close all the screens", "close everything", "close settings", "close the ledger", "close it", "close")
+                 "exit this page", "get out of this screen", "close out of the window", "close all the screens", "close everything", "close settings", "close the ledger", "close it", "close",
+                 "can we close the screen", "could we close this page", "close the spend screen", "close the what I did page", "close all the tabs", "shut the windows",
+                 "minimise the screen", "minimize this window", "close the task screen now please", "close this one", "close that one", "close a window", "close every screen",
+                 "close the whole screen", "close the other screen", "close our screen", "close the help page")
     assert all(yes.values()), yes
     no = closes("close the task", "close task 354", "close 34", "close the pull request", "close the issue", "close the agents", "close the project", "close the tasks", "close the login page",
                 "shut everything down", "shut it all down", "shut down everything", "close everything down", "close down the agents", "shut down the screen", "leave everything", "get rid of everything",
-                "leave settings", "close the screen and pause 34", "why did you close the screen", "don't close the screen", "close the controls")
+                "leave settings", "close the screen and pause 34", "why did you close the screen", "don't close the screen", "close the controls", "shut everything", "close all settings", "close every task", "close the whole project")
     assert not any(no.values()), no
+
+
+def test_signing_out_is_an_order_however_it_is_put():
+    """AJ asked "Can you sign out for me?" on 1 January and was told there was no such control."""
+    said = ["Can you sign out for me?", "sign out", "Sign me out, please.", "log out", "log me out of here", "Quadraham, sign out", "I want to log out now", "okay, sign out of Quadrahelm",
+            "could you log me off", "sign out of my account please", "I need to sign out", "go ahead and sign out"]
+    assert node(f"console.log(JSON.stringify({json.dumps(said)}.map(T.basic)))") == [{"do": "leave"}] * len(said)
+    assert orders(*said) == [""] * len(said)                       # not just the microphone closing
+    assert node('console.log(JSON.stringify(["how do I sign out?", "where can I log out"].map(T.basic)))') == [{"do": "leave", "how": True}] * 2
+    others = ["don't sign out", "did Claude sign out?", "sign off on task 34", "sign off", "why was I signed out", "build a sign out button", "sign out and pause 34", "log out the errors in 34"]
+    assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
+    # Said over an answer that has just used the same words, it is still you.
+    assert node('console.log(JSON.stringify(T.echo("Can you sign out for me?", "I can sign you out for now. Can you tell me if you want to sign out?")))') is False
+
+
+def test_every_switch_in_settings_has_its_words():
+    on = {"turn on the daily briefing": "dailyBrief", "read every reply aloud": "speakAll", "Can you read all your answers out loud?": "speakAll", "switch the talking intro on": "intro",
+          "turn on the intro music": "introMusic", "enable the wake word": "wake", "wake word on": "wake"}
+    off = {"turn off the daily briefing": "dailyBrief", "stop reading every reply aloud": "speakAll", "don't read all the replies": "speakAll", "no intro": "intro", "switch the intro off": "intro",
+           "turn off the wake word, please": "wake", "disable the wakeword": "wake"}
+    for words, state in ((on, True), (off, False)):
+        assert node(f"console.log(JSON.stringify({json.dumps(list(words))}.map(T.basic)))") == [{"do": "switch", "name": n, "on": state} for n in words.values()]
+    others = ["what is the wake word", "read the reply on 34", "brief me", "turn on the agents", "turn off the lights", "why is there no intro"]
+    assert node(f"console.log(JSON.stringify({json.dumps(others)}.map(T.basic)))") == [None] * len(others)
+
+
+def test_the_other_buttons_in_settings_have_their_words_too():
+    cases = {"play the intro again": {"do": "intro"}, "replay the talking intro": {"do": "intro"}, "open the Control Centre": {"do": "away", "to": "/admin"},
+             "take me to the control center": {"do": "away", "to": "/admin"}, "show me the classic tables": {"do": "away", "to": "/tower"}, "replay the tour": {"do": "tour"}}
+    assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
+    got = node('console.log(JSON.stringify(["match my system", "follow the system theme", "switch to my device theme", "use the system", "open the controls"].map((t) => T.place(t, {controls: "Controls"}))))')
+    assert [(p["do"], p["to"]) for p in got] == [("theme", "system")] * 4 + [("place", "controls")]

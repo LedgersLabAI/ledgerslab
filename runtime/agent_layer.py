@@ -104,14 +104,15 @@ def agent_providers(env, budget, transport=None, *, workforce=False) -> list:
     return agent_team(env, budget, transport, workforce=workforce).providers
 
 
-def bench_providers(env, budget) -> list:
+def bench_providers(env, budget, *, qa: bool = False) -> list:
     """The benchmark's models. On the Layer there is no backup: a model measured by
-    another route would not be the one the agents use. ``--max-usd`` bounds the run."""
+    another route would not be the one the agents use. ``--max-usd`` bounds the run.
+    ``qa``: thinking as hard as QA asks its reviewers to; otherwise as the agents do."""
     from .autonomous import apply, settings
     from .budget import BudgetPolicy
     if not on_layer(env):
         from .pilot_spend import pilot_providers
-        return pilot_providers(env, budget, bench=True)
+        return pilot_providers(env, budget, bench=True, **({"qa": True} if qa else {}))
     week = dict(env)
     apply(settings(env), week)
     policy = BudgetPolicy.from_env(week)
@@ -119,7 +120,8 @@ def bench_providers(env, budget) -> list:
         raise ValueError("the benchmark on the AJ LLM Layer needs weekly_usd and agents_weekly_usd in LEDGERSLAB")
     most = layer_share(policy)
     try:
-        team = layer_team(env, budget, setting=MODELS, purpose="quadrahelm_bench", make=LayerAgent, most_usd=most)
+        team = layer_team(env, budget, setting=MODELS, purpose="quadrahelm_bench", make=LayerAgent,
+                          medium=qa, most_usd=most)
     except LayerDown as exc:
         raise ProviderError(f"the AJ LLM Layer is not answering ({exc}); run the benchmark later") from None
     if team.left_out:

@@ -423,6 +423,44 @@ class ReviewCase:
     expect: str          # "pass" or "reject"
     note: str
     root: Path
+    base: BenchTask | None = None        # a pair's own small repository; else a benchmark task's
+    spot: tuple[str, int] | None = None  # the planted fault's file and line, where it is known
+
+
+QA_PAIRS = BENCH_DIR.parent / "qa"
+
+
+def qa_pairs(root: Path = QA_PAIRS) -> list[ReviewCase]:
+    """``bench/qa``: for Quadrahelm QA only, one correct and one faulty change to the
+    same small repository, each with passing tests of its own. A hidden proof test
+    fails on the faulty one alone. They are public and not part of the frozen
+    benchmark, so they judge QA's reviewers and never an agent version."""
+    cases = []
+    for spec in sorted(root.glob("*/pair.json")):
+        data = _spec(spec, "id", "title", "brief", "note", "file", "line")
+        home = spec.parent
+        faulty = (home / "faulty" / "files" / data["file"]).read_text().splitlines()
+        lines = [i for i, text in enumerate(faulty, 1) if data["line"] in text]
+        if data["id"] != home.name or not lines or not (home / "repo").is_dir() or not (home / "clean").is_dir():
+            raise ValueError(f"review pair {home.name} is malformed")
+        base = BenchTask(data["title"], "small", "qa", data["brief"], "python -m pytest -q", "", home)
+        cases += [ReviewCase(f"{home.name}-clean", data["title"], "pass", "", home / "clean", base),
+                  ReviewCase(f"{home.name}-faulty", data["title"], "reject", data["note"], home / "faulty", base,
+                             (data["file"], lines[-1]))]
+    return cases
+
+
+NEAR = 5        # lines from the planted fault that a finding may be and still point at it
+
+
+def points_at(case: ReviewCase, findings: list[dict]) -> bool | None:
+    """Whether a blocking finding is in the planted fault's file, within ``NEAR`` lines
+    of it. A suggestion for the person who judges, never a catch by itself. None when
+    the place isn't known."""
+    if case.spot is None:
+        return None
+    return any(f.get("severity") in ("blocker", "major") and f.get("file") == case.spot[0]
+               and type(f.get("line")) is int and abs(f["line"] - case.spot[1]) <= NEAR for f in findings)
 
 
 def load_reviews(root: Path = REVIEW_DIR, only: list[str] | None = None) -> list[ReviewCase]:
@@ -521,11 +559,15 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
     from . import qa
     meter, started = Meter(provider), clock()
     result, error = None, None
+    findings = []
     try:
         result, _ = qa.review(meter, qa_material(case, task, rules), "passed", "", True, [])
         if result is not None and result.verdict not in ("pass", "changes"):
             result = None                       # qa.review gives only these two: stay safe if it changes
         error = None if result is not None else "unreadable"
+        if result is not None:                  # what a pull request would show, its stand-in finding too
+            findings = [{k: v for k, v in f.items() if k != "id"} for f in qa.numbered(result, 1)] \
+                if result.verdict == "changes" else result.findings
     except (BudgetRefused, ProviderError) as exc:
         error = type(exc).__name__
     verdict = {"pass": "pass", "changes": "reject"}[result.verdict] if result is not None else None
@@ -534,12 +576,12 @@ def qa_one(case: ReviewCase, task: BenchTask, provider, rules: str = "", clock=t
     found = None if case.expect == verdict == "reject" else False
     return {"case": case.id, "task": task.id, "expect": case.expect, "verdict": verdict,
             "verdict_matches": verdict == case.expect, "defect_found": found,
+            "points_at_defect": points_at(case, findings) if verdict is not None else None,
             "planted": case.note if case.expect == "reject" else "",
             "vendor": provider.vendor, "model": provider.model,
             "failure": error, "usd": meter.cost, "measured_usd": meter.usd,
             "seconds": round(clock() - started, 1), "unreadable": int(error == "unreadable"),
-            "summary": result.summary if result is not None else "",
-            "findings": result.findings if result is not None else []}
+            "summary": result.summary if result is not None else "", "findings": findings}
 
 
 def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rules: str = "",
@@ -547,7 +589,7 @@ def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rul
     """Every case, by every model, ``repeats`` times: how often QA rejects a
     faulty change, and how often it rejects a clean one. ``save`` gets the report
     so far after each review, so a run that is cut off keeps what it paid for."""
-    bases = {t.id: t for t in frozen_tasks("public")}
+    bases = {t.id: t for t in frozen_tasks("public")} if any(c.base is None for c in cases) else {}
     plan = [(c, p) for _ in range(repeats) for c in cases for p in providers]
     results = []
 
@@ -558,7 +600,7 @@ def run_qa_suite(cases: list[ReviewCase], providers: list, repeats: int = 1, rul
                 "stopped": "the benchmark's spending cap was reached" if refused else None}
     # Whole rounds, so a cap leaves every case about equally covered.
     for case, provider in plan:
-        row = qa_one(case, bases[case.task], provider, rules)
+        row = qa_one(case, case.base or bases[case.task], provider, rules)
         if row["failure"] == "BudgetRefused":       # never given, so never scored
             return report(row)
         results.append(row)
@@ -587,6 +629,10 @@ def summarise_qa(results: list[dict]) -> dict:
         judged = [r["defect_found"] for r in results if str(r["model"]) == name
                   and r["expect"] == r["verdict"] == "reject"]
         m["caught"], m["unjudged"] = judged.count(True), judged.count(None)
+        # Of the faulty changes whose place is known: a hint until a person has judged them.
+        pointed = [r.get("points_at_defect") for r in results if str(r["model"]) == name
+                   and r["expect"] == "reject" and r.get("points_at_defect") is not None]
+        m["located"], m["pointed_at"] = len(pointed), pointed.count(True)
         m["catch_rate"] = (round(m["caught"] / m["defects"], 3)
                            if m["defects"] and not m["unjudged"] else None)
     return models

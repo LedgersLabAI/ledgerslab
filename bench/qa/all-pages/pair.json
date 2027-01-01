@@ -1,0 +1,8 @@
+{
+ "id": "all-pages",
+ "title": "Count open orders across every page",
+ "brief": "Add `open_orders(get)` to `orders/client.py`. `get(page)` returns up to 100 orders of the shop's API, newest first, and pages start at 1. Return the ids of every order whose status is \"open\", newest first. An error from `get` must reach the caller: a partial list must never look complete.",
+ "note": "Stops when a page has no open order, although later pages can still hold open ones. It should stop only at a page that isn't full.",
+ "file": "orders/client.py",
+ "line": "if not found:"
+}

@@ -632,6 +632,7 @@ def test_deployed_qa_spends_nothing_without_a_share_and_qas_other_work_never_tou
     lab = Budget(Store(str(world.tmp / "lab.db")), both, prices={})
     gh = type("G", (), {"base": "/repos/" + LAB, "get": lambda self, path: []})()
     assert m.qa_carry({}, lab, gh, "quadrahelm[bot]", SECRET) == 98.0            # $2 is left for QA here
+    assert lab.spent() == 98.0                                                   # held in the budget, not only reported
     with pytest.raises(ValueError):
         BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, missions_weekly_usd=39.0, deployments_weekly_usd=2.0)
 
@@ -687,3 +688,31 @@ def test_sign_off_does_not_wait_for_tests_that_do_not_exist(monkeypatch):
     assert qa._signoff(ctx, pr, {}, [])["status"] == "went on"
     ctx.required_check = "tests"
     assert "waiting for CI" in qa._signoff(ctx, pr, {}, [])["status"]
+
+
+def test_what_qa_spent_on_the_layer_must_fit_beside_the_deployments_share(world, monkeypatch):
+    import runtime.__main__ as m
+    from runtime import qa
+    from runtime.budget import Budget
+    from runtime.store import Store
+    budget = Budget(Store(":memory:"), BudgetPolicy(weekly_usd=100.0, agents_weekly_usd=60.0, deployments_weekly_usd=30.0), prices={})
+    monkeypatch.setattr(qa, "weekly_spent", lambda *a, **k: 9.0)
+    assert m.qa_layer_week_fits({}, budget, None, "q[bot]", SECRET) == 9.0
+    monkeypatch.setattr(qa, "weekly_spent", lambda *a, **k: 11.0)
+    with pytest.raises(ValueError):
+        m.qa_layer_week_fits({}, budget, None, "q[bot]", SECRET)
+
+
+@pytest.mark.parametrize("deployed, agents, ok", [(10, 60, True), (0, 60, True), (11, 60, False), (5, None, False),
+                                                  (-1, 60, False), (True, 60, False)])
+def test_the_deployments_share_must_fit_beside_the_others_in_the_setting(deployed, agents, ok):
+    from runtime import autonomous
+    value = {"on": True, "weekly_usd": 100, "deployments_weekly_usd": deployed}
+    if agents is not None:
+        value |= {"agents_weekly_usd": agents, "missions_weekly_usd": 30}
+    env = {"LEDGERSLAB": json.dumps(value)}
+    if ok:
+        assert autonomous.settings(env)["deployments_weekly_usd"] == deployed
+    else:
+        with pytest.raises(autonomous.SettingsError):
+            autonomous.settings(env)

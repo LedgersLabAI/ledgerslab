@@ -182,7 +182,7 @@
       const waiting = items.reduce((a, i) => a + (i.only ? 1 : draft.repos.get(key(i.repository)).about.pulls.filter((p) => p.base === i.base).length), 0);
       const now = Math.min(waiting * draft.perPr, total), untested = items.filter((i) => !i.check).map((i) => i.repository);
       const say = h("p", {class: "qd-bad", role: "alert"}), linked = h("li", {class: "no"}, h("span", {"aria-hidden": "true", text: "…"}), h("span", {text: "Checking that GitHub is connected"}));
-      const names_ = new Set(names.map(key)), kept = s.deployments.filter((d) => d.state === "on" && !names_.has(key(d.repository))), before = kept.reduce((a, d) => a + d.weekly_usd, 0);
+      const names_ = new Set(names.map(key)), kept = s.deployments.filter((d) => !names_.has(key(d.repository))), paused = kept.filter((d) => d.state === "paused").length, before = kept.reduce((a, d) => a + d.weekly_usd, 0);
       const press = button("Deploy QA", async () => {
         press.disabled = true; press.textContent = "Deploying…"; say.textContent = "";
         try {
@@ -205,7 +205,7 @@
           row("Limit", `${money(draft.perPr)} a pull request, ${money(draft.weekly)} a week${items.length > 1 ? " for each repository" : ""}`, change(3)), row("Merging", "Always you")),
         h("div", {class: "qd-stack"}, panel("Before it starts", {}, h("ul", {class: "qd-may"}, linked, check(s.ready, s.ready ? "Quadrahelm can send QA its orders" : "Quadrahelm can’t send QA its orders yet"),
             check(!untested.length, untested.length ? `Nothing tests ${list(untested)}: QA only reads the change` : "It waits for your tests to finish"))),
-          s.ready ? panel(`Deploy QA to ${plural(items.length, "repository", "repositories")}?`, {cls: "qd-gold"}, h("p", {text: (waiting ? `It starts on ${plural(waiting, "open pull request")}, and can spend up to ${money(now)} on ${waiting === 1 ? "it" : "them"}. ` : "It waits for the next pull request. ") + `At most ${money(total)} a week.` + (kept.length ? ` With ${kept.length === 1 ? "the repository" : `the ${kept.length} repositories`} already deployed, at most ${money(total + before)} a week in all.` : "")}),
+          s.ready ? panel(`Deploy QA to ${plural(items.length, "repository", "repositories")}?`, {cls: "qd-gold"}, h("p", {text: (waiting ? `It starts on ${plural(waiting, "open pull request")}, and can spend up to ${money(now)} on ${waiting === 1 ? "it" : "them"}. ` : "It waits for the next pull request. ") + `At most ${money(total)} a week.` + (kept.length ? ` With ${kept.length === 1 ? "the repository" : `the ${kept.length} repositories`} already deployed, at most ${money(total + before)} a week in all` + (paused ? `, counting ${paused} that ${paused === 1 ? "is" : "are"} paused now.` : ".") : "")}),
             h("div", {class: "btn-row"}, press, h("a", {class: "btn", href: at(3), text: "Not yet"})), say) : notReady(s))));
     }
 

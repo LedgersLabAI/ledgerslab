@@ -179,10 +179,10 @@ def test_every_paid_agent_workflow_passes_the_settings(name, times):
 def bench(monkeypatch):
     real = agent_layer.layer_team
 
-    def go(layer, **env):
+    def go(layer, qa=False, **env):
         monkeypatch.setattr(agent_layer, "layer_team", lambda e, b, **kw: real(e, b, layer, sleep=lambda s: None, **kw))
         setting = json.dumps({"on": True, "weekly_usd": 300, "agents_weekly_usd": 50})
-        return agent_layer.bench_providers({**ENV, "LEDGERSLAB": setting, **env}, budget(5.0, None))
+        return agent_layer.bench_providers({**ENV, "LEDGERSLAB": setting, **env}, budget(5.0, None), qa=qa)
     return go
 
 
@@ -192,6 +192,16 @@ def test_the_benchmark_measures_the_models_the_agents_use(bench):
     assert [p.model for p in models] == FOUR.split(",")
     models[0].complete("s", "hi")
     assert layer.paid[0]["purpose"] == "quadrahelm_bench" and models[0].verify_cap() == 215.0
+
+
+def test_a_benchmark_thinks_as_hard_as_the_work_it_measures(bench, monkeypatch):
+    assert {p.effort for p in bench(Week(ON_SALE))} == {None}                     # as the agents do
+    assert {p.effort for p in bench(Week(ON_SALE), qa=True)} <= {"medium", "low"}  # as QA asks its reviewers to
+    seen = []
+    monkeypatch.setattr("runtime.pilot_spend.pilot_providers", lambda env, b, **kw: seen.append(kw) or [])
+    agent_layer.bench_providers({}, budget())
+    agent_layer.bench_providers({}, budget(), qa=True)
+    assert seen == [{"bench": True}, {"bench": True, "qa": True}]
 
 
 def test_a_benchmark_never_measures_by_another_route(bench, openrouter):

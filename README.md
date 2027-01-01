@@ -26,6 +26,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Quadrahelm command centre](docs/jarvis.md)
 - [Quadrahelm QA](docs/quadrahelm-qa.md): independent review, fix and re-review of every pull request
 - [Deploy QA to your repositories](docs/qa-deploy.md): connect GitHub in Quadrahelm, choose repositories, set limits and start QA
+- [How the best reviewers work](docs/pr-review-guide.md): what QA takes from Claude, Bugbot and Codex, and what to build next
 - [CI slots](docs/ci-slots.md): at most two pull requests tested at a time
 - [UI Bible](docs/ui-bible/README.md): the design system for every Ledger's Lab interface
 - [Quadrahelm's UI Bible](docs/quadrahelm-ui/README.md): how Quadrahelm looks, moves and speaks

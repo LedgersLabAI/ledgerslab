@@ -1,0 +1,8 @@
+{
+ "id": "second-approver",
+ "title": "Two people approve a payment",
+ "brief": "Add `approve(payment, user_id)` to `finance/approvals.py`. A payment needs approvals by two different people, neither of them its creator, before its status becomes \"approved\". Refuse the creator, and anyone who has already approved, with PermissionError. Refuse any payment that isn't \"pending\" with ValueError. Change nothing when refusing.",
+ "note": "Never checks that the user has already approved, so one person can give both approvals.",
+ "file": "finance/approvals.py",
+ "line": "payment[\"approvals\"].append(user_id)"
+}
