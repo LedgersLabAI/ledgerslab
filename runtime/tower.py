@@ -1362,9 +1362,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     if mine["learning"] and mine["learned"] and not learner.why_not(via):
                         # What it learnt by itself goes only to approved companies. "Every model" is narrowed to
                         # them; somebody who asked for open source or one company gets that, without the notes.
-                        if models == "all" and not body.get("company"):
+                        if not body.get("company") and models != "open":
                             models = "private"
-                        if models not in ("all", "open"):
                             context["learned"] = noticed(mine["learned"])
                 with choosing_models(models, body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,

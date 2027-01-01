@@ -56,7 +56,7 @@ class Timer:
     made = []
 
     def __init__(self, wait, run, args):
-        self.wait, self.cancelled = wait, False
+        self.wait, self.run, self.args, self.cancelled = wait, run, args, False
         Timer.made.append(self)
 
     def start(self):
@@ -91,8 +91,9 @@ def test_it_waits_for_the_pause_then_reads_the_whole_sentence_once(tmp_path):
     who.heard("a", "google", "I want you to learn improvements I want to do in Quadrahelm, my")
     who.heard("a", "google", "patterns and how I talk")
     assert [t.cancelled for t in Timer.made] == [True, False] and not assistant.provider.calls
-    who.learn("a")
-    who.learn("a")                                                      # nothing is waiting any more
+    assert [t.wait for t in Timer.made] == [90.0, 90.0]
+    for _ in range(2):                                                  # the second time, nothing is waiting any more
+        Timer.made[-1].run(*Timer.made[-1].args)
     (asked, choice, company), = assistant.provider.calls
     assert len(asked["they said"]) == 2 and (choice, company) == ("private", None)
     assert texts(people) == ["Wants a memory that learns"] and assistant.counted == 1
@@ -126,11 +127,16 @@ def test_forgetting_while_the_model_reads_wins(tmp_path):
 
 def test_a_note_they_removed_is_not_learnt_again_but_they_can_still_ask_for_it(tmp_path):
     who, people, _ = learner(tmp_path, found(note("Likes tea")), found(note("likes tea.")))
-    for _ in range(2):
-        who.heard("a", "google", "tea please")
-        who.learn("a")
-        people.change("a", {"forget": "likes tea"})
-        assert texts(people) == []
+    who.heard("a", "google", "tea please")
+    who.learn("a")
+    assert texts(people) == ["Likes tea"]
+    people.change("a", {"forget": "likes tea"})
+    for i in range(310):                            # however many they have removed since
+        people.learnt("a", [note(f"Note {i}")])
+        people.change("a", {"forget": f"Note {i}"})
+    who.heard("a", "google", "tea please")
+    who.learn("a")
+    assert texts(people) == []
     assert "tea" not in json.dumps(people.get("a")["dropped"]).lower()
     assert people.change("a", {"remember": "Likes tea"})["facts"] == ["Likes tea"]
 
@@ -232,7 +238,8 @@ def test_over_http_the_notes_go_only_to_approved_companies_and_only_to_their_own
         notes = {"about": ["Likes tea"]}
         with mock.patch("runtime.jarvis_commands.respond", respond), mock.patch("runtime.learn_you.Learner.heard"):
             assert ask(ann, models="all") == ("private", None, notes)
-            assert ask(ann, models="private", company="openai") == ("private", "openai", notes)
+            assert ask(ann, models="private", company="openai") == ("private", "openai", None)
+            assert ask(ann, company="openai") == ("private", "openai", None) and ask(ann) == ("private", None, notes)
             assert ask(ann, models="open") == ("open", None, None)
             assert ask(ann, models="all", company="deepseek") == ("all", "deepseek", None)
             assert ask(bob, models="all") == ("all", None, None) and ask(shared, models="all") == ("all", None, None)

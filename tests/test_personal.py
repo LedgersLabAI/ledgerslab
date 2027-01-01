@@ -160,11 +160,22 @@ def test_an_ignored_task_is_not_brought_up_but_can_still_be_asked_about():
                {"kind": "x", "text": "No number", "task": None, "project": "One"}]
     state = {"tasks": tasks, "attention": list(tasks), "signals": signals, "summary": {"needs_you": 3, "blocked": 3, "tasks_open": 3}}
     seen = set_aside(state, [{"number": 354, "project": "One"}])
-    assert [(t["number"], t["project"]) for t in seen["attention"]] == [(354, "Two"), (7, "One")] and seen["signals"] == signals[1:]
+    assert [(t["number"], t["project"]) for t in seen["attention"]] == [(354, "Two"), (7, "One")] and seen["signals"] == signals[2:]
     assert [(t["number"], t["project"]) for t in stuck_tasks(seen)] == [(354, "Two"), (7, "One")]
     assert seen["summary"] == {"needs_you": 2, "blocked": 2, "tasks_open": 3}
     assert len(seen["tasks"]) == 3 and state["tasks"][0]["attention"] and set_aside(state, []) is state
-    assert [t["number"] for t in _compact_state(seen)["tasks"]] == [354, 7]
+    assert [(t["number"], t["project"]) for t in _compact_state(seen)["tasks"]] == [(354, "Two"), (7, "One")]
+    asked = json.loads(Brain().tool(None, seen, "task", {"number": 354}))
+    assert [(t["project"], t["title"]) for t in asked] == [("One", "Title 354"), ("Two", "Title 354")]
+
+
+def test_ignoring_too_many_drops_none_of_them(people):
+    for n in range(1, 101):
+        people.change("a", {"ignore": {"number": n}})
+    with pytest.raises(Refused):
+        people.change("a", {"ignore": {"number": 101}})
+    people.change("a", {"ignore": {"number": 1}})                   # one of them again is no problem
+    assert {x["number"] for x in people.get("a")["ignored"]} == set(range(1, 101))
 
 
 def test_the_model_is_told_to_keep_to_them_and_can_set_them(tmp_path):

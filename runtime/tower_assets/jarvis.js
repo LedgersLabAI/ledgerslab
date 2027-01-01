@@ -87,21 +87,21 @@
   const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } keepMine(); };
   // What is remembered about you is kept with your sign-in (runtime/personal.py), so it follows you to any device and
   // nobody else sees it. This browser holds a copy of your name, how it sounds and your colour, for a quick start.
-  let me = null, meFault = "", meSent = "", meRead = 0;
+  let me = null, meFault = "", meSent = "", meRead = 0, meSaves = 0;
   const mineNow = () => ({name: String(prefs.callMe || ""), sound: prefs.sayAs && prefs.sayAs.name === prefs.callMe ? prefs.sayAs.as : "", look: prefs.look || ""});
   // Everything kept about you, in words: what you asked for, and what was learnt by itself.
   const knownOfMe = () => (me ? [...me.facts, ...(me.rules || []), ...(me.learned || []).map((n) => n.text)] : []);
   // Notes are learnt after you stop talking, so the page reads them again when you open it, and while it is open.
   async function rereadMine() {
     if (!me || Date.now() - meRead < 10000) return; meRead = Date.now();
-    const was = JSON.stringify(me);
-    try { const d = await api("/api/jarvis/me", undefined, {soft: true}); me = d; } catch (_) { return; }      // what was read before stays
+    const was = JSON.stringify(me), saves = meSaves;
+    try { const d = await api("/api/jarvis/me", undefined, {soft: true}); if (saves !== meSaves) return; me = d; } catch (_) { return; }      // a save since then is newer      // what was read before stays
     if (route().name === "you" && JSON.stringify(me) !== was && !document.activeElement.matches("#view input")) mount();
   }
   function takeMine(d) { me = d; prefs.callMe = d.name; prefs.sayAs = d.sound ? {name: d.name, as: d.sound} : null; prefs.look = d.look; prefs.meOf = d.tag; meSent = JSON.stringify(mineNow()); savePrefs(); }
   function keepMine() { if (!me) return; const now = JSON.stringify(mineNow()); if (now === meSent) return; meSent = now; tellMine(JSON.parse(now)).catch(() => { meSent = ""; }); }
   async function tellMine(asked) {
-    try { const d = await api("/api/jarvis/me", asked); me = {...d, known: true}; meFault = ""; meRead = Date.now(); return d; }
+    try { const d = await api("/api/jarvis/me", asked); meSaves++; me = {...d, known: true}; meFault = ""; meRead = Date.now(); return d; }
     catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { if (state && (asked.ignore || asked.unignore)) renderChrome(); if (["you", "settings", ...(asked.ignore || asked.unignore ? ["needs-you", "dashboard"] : [])].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
   }
   async function loadMine() {
@@ -716,7 +716,7 @@
       !me.learning && notes.length ? h("p", {class: "muted", text: "Learning is off, so I don't use these. They stay until you remove them."}) : null];
     for (const [kind, title] of Object.entries(LEARNT)) { const some = notes.filter((n) => n.kind === kind); if (!some.length) continue;
       body.push(h("h3", {text: title}), ...some.map((n) => row(n.text, `${n.times > 1 ? `Came up ${n.times} times, last` : "Noticed"} ${stamp(n.last)}`, h("button", {type: "button", class: "btn", text: "Forget", "aria-label": "Forget: " + n.text, on: {click: () => tell({forget: n.text})}})))); }
-    if (!cannot) body.push(h("p", {class: "muted", text: "While this is on, your questions and these notes go only to approved companies that don't train on them, even when you've chosen “Every model”. If you pick open source models or one company by name, I answer without the notes."}));
+    if (!cannot) body.push(h("p", {class: "muted", text: "While this is on, what I learn from, and every answer that uses these notes, goes only to approved companies that don't train on it, even when you've chosen “Every model”. If you pick open source models or one company by name, your question goes there as usual, without the notes."}));
     return panel("What I've learned by myself", {note: cannot ? "off" : me.learning ? "on" : "off"}, ...body.filter(Boolean));
   }
 
@@ -1033,7 +1033,7 @@
           if (!needState(body)) return;
           const ts = tasks();
           const decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
-          const signals = (state.signals || []).filter((x) => (!project || !x.project || x.project === project) && !tasks().some((t) => t.id === x.task && isAside(t))), aside = ts.filter((t) => isAside(t) && isOpen(t));
+          const signals = (state.signals || []).filter((x) => (!project || !x.project || x.project === project) && !tasks().some((t) => isAside(t) && (t.id === x.task || (!x.project || x.project === t.project) && new RegExp(`#${t.number}\\b`).test(x.text || "")))), aside = ts.filter((t) => isAside(t) && isOpen(t));
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
           const tabs = {decisions: ["Decisions", decisions.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};

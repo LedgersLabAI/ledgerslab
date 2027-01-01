@@ -31,7 +31,7 @@ from .jarvis_brain import a_name
 MAX_FACTS, MAX_FACT = 60, 140
 KEEP_SECONDS = 365 * 86400                      # a memory nobody has used for a year is deleted
 KINDS = ("building", "improve", "works", "talks", "about")     # what learnt notes are about (learn_you.SYSTEM)
-MAX_OF_A_KIND, MAX_DROPPED, MAX_RULES, MAX_IGNORED = 12, 300, 20, 100
+MAX_OF_A_KIND, MAX_RULES, MAX_IGNORED = 12, 20, 100
 EMPTY = {"name": "", "sound": "", "look": "", "facts": [], "rules": [], "ignored": [], "learning": False, "learned": [], "dropped": []}
 SECRET = re.compile(r"\b(?:pass(?:word|code|phrase)|pin(?: number| code)?|api key|secret key|private key|seed phrase|"
                     r"cvv|card number|sort code)\b.*\b(?:is|are)\b|\b(?:\d[ -]?){13,19}\b|\b(?=\w*\d)(?=\w*[a-z])(?=\w*[A-Z])\w{24,}\b", re.I)
@@ -81,7 +81,7 @@ def noticed(learned: list[dict], limit: int = 3000) -> dict[str, list[str]]:
 
 def set_aside(state: dict, ignored: list[dict]) -> dict:
     """The live state without what they asked not to hear about: such a task needs nobody's attention and raises no
-    signal. It stays in the list, marked, so a question about it by number is still answered."""
+    signal, nor does a signal that names it beside others. It stays in the list, marked, so a question about it by number is still answered."""
     if not ignored:
         return state
 
@@ -91,9 +91,11 @@ def set_aside(state: dict, ignored: list[dict]) -> dict:
              for t in state.get("tasks", [])]
     gone = {t.get("id") for t in tasks if t.get("set_aside")}
 
-    def only_about_those(signal) -> bool:
-        named = re.findall(r"#(\d+)", str(signal.get("text")))
-        return signal.get("task") in gone or bool(named) and all(match(int(n), signal.get("project")) for n in named)
+    def names_one(signal) -> bool:
+        where = signal.get("project")
+        return signal.get("task") in gone or any(
+            match(int(n), where) if where else any(int(n) == x["number"] for x in ignored)
+            for n in re.findall(r"#(\d+)", str(signal.get("text"))))
     # The counts it speaks from leave them out as well.
     left_out = [t for t in state.get("tasks", []) if t.get("id") in gone and t.get("status") not in ("merged", "closed")]
     counts = dict(state.get("summary") or {})
@@ -104,7 +106,7 @@ def set_aside(state: dict, ignored: list[dict]) -> dict:
             counts[name] = max(0, counts[name] - n)
     return {**state, "tasks": tasks, "summary": counts,
             "attention": [t for t in state.get("attention", []) if not match(t.get("number"), t.get("project"))],
-            "signals": [s for s in state.get("signals", []) if not only_about_those(s)]}
+            "signals": [s for s in state.get("signals", []) if not names_one(s)]}
 
 
 class People:
@@ -172,7 +174,9 @@ class People:
                     ignored = [x for x in ignored if x["number"] != number or field == "unignore" and where and x["project"] not in ("", where)
                                or field == "ignore" and x["project"] not in ("", where)]
                     if field == "ignore":
-                        ignored = [{"number": number, "project": where}, *ignored][:MAX_IGNORED]
+                        ignored = [{"number": number, "project": where}, *ignored]
+                        if len(ignored) > MAX_IGNORED:
+                            raise Refused(f"I can ignore {MAX_IGNORED} things at most. Bring one back first.")
             if "remember" in asked:
                 fact = clean_fact(asked["remember"])
                 facts = [f for f in facts if f.lower() != fact.lower()]
@@ -180,7 +184,7 @@ class People:
                     raise Refused(f"I keep {MAX_FACTS} things about you at most. Ask me to forget one first.")
                 facts.insert(0, fact)
             kept = {n["id"] for n in learned}
-            mine["dropped"] = [*mine["dropped"], *(_mark(n["text"]) for n in mine["learned"] if n["id"] not in kept)][-MAX_DROPPED:]
+            mine["dropped"] = [*mine["dropped"], *(_mark(n["text"]) for n in mine["learned"] if n["id"] not in kept)]
             mine["facts"], mine["learned"], mine["rules"], mine["ignored"] = facts, learned, rules, ignored
             self._write(key, mine)
         return {**mine, "known": True}
