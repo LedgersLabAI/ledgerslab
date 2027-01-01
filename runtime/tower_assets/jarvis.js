@@ -315,8 +315,8 @@
   async function signOut() {
     closeMic();
     try { await api("/logout", {}); }
-    catch (err) {          // no such page in local mode, which has no session to end
-      if (!err.status || err.status === 403 || err.status >= 500) { const text = "I couldn't sign you out just now, so you're still signed in. Try again in a minute."; say("jarvis", text, {err: true}); speak(text, voiceTurn); return; }
+    catch (err) {          // 401: it had already ended. 405: local mode, which has no session to end
+      if (![401, 405].includes(err.status)) { const text = "I couldn't sign you out just now, so you're still signed in. Try again in a minute."; say("jarvis", text, {err: true}); speak(text, voiceTurn); return; }
     }
     window.location.assign("/login");
   }
@@ -324,6 +324,8 @@
   async function afterwards(spoken, act) {
     const turn = askTurn;
     await Promise.race([spoken, new Promise((r) => setTimeout(r, 8000))]);
+    // You are talking, or what you said is still being read: it may be "no, wait".
+    while (turn === askTurn && (holding || (live && (live.gate.speech || live.reading)))) await new Promise((r) => setTimeout(r, 50));
     if (turn === askTurn) act();
   }
   // ------------------------------------------------------------------ chrome
@@ -3590,13 +3592,14 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
     }, 50);
     return true;
   }
+  const BYE = "Bye. The microphone is off. Press Talk when you need me.";      // on screen too: aloud alone, it can look as if nothing was heard
   async function heardClip(me, blob, clip) {
     if (live !== me) return;
     const n = ++me.clip; let text = "";
@@ -3606,7 +3609,7 @@
     if (live !== me) return;
     const what = Talk.order(text);
     if (me.quiet) {
-      if (what === "off") return endLive();
+      if (what === "off") return endLive(BYE);
       const rest = Talk.woken(text);
       if (rest == null) { if (++me.ignored >= QUIET_CLIPS) endLive("I closed the microphone: a lot was said while I was quiet, and none of it was to me. Tap the orb to talk again."); return; }
       me.quiet = false; me.ignored = 0; me.heardAt = Date.now(); listenState(true);
@@ -3619,7 +3622,7 @@
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
       stopSpeaking(); askTurn++; pending = null; say("you", text);
-      if (what === "off") { endLive(); speak("Bye.", true); return; }
+      if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
     stopSpeaking();

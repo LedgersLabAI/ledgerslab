@@ -23,8 +23,9 @@
   // Is this its own voice, picked up by the microphone? Most of the words are ones it has just said.
   function echo(text, spoken) {
     // "Call me AJ" is mostly made of the words in "I'll call you AJ", but it is never Quadrahelm that says it.
-    // Nor "sign out", though an answer may just have used those words.
-    if (["rename", "sound"].includes((about(text) || {}).do) || (basic(text) || {}).do === "leave") return false;
+    if (["rename", "sound"].includes((about(text) || {}).do)) return false;
+    // "Can you sign out for me?" shares its words with an answer about signing out. It is the answer's own voice only if it said just that.
+    if ((basic(text) || {}).do === "leave") return ` ${plain(spoken)} `.includes(` ${plain(text)} `);
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }

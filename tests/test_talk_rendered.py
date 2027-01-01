@@ -471,18 +471,19 @@ def says(page, words, aloud):
     page.click("#mic")
 
 
-@pytest.mark.parametrize("aloud", [True, False])
-def test_asking_to_sign_out_signs_you_out_without_the_model(page, aloud):
+@pytest.mark.parametrize("words, aloud", [("Can you sign out for me?", True), ("Can you sign out?", True), ("Can you sign out?", False)])
+def test_asking_to_sign_out_signs_you_out_without_the_model(page, words, aloud):
     asked = []
     page.route("**/api/jarvis/command", lambda r: asked.append(1) or r.fulfill(json={"reply": "There's no sign-out control on my side.", "ui": []}))
-    says(page, "Can you sign out for me?", aloud)
+    says(page, words, aloud)
     page.wait_for_url("**/login", timeout=15000)
     assert not [c for c in page.context.cookies() if c["name"] == "ll_session" and c["value"]]
     assert asked == []
 
 
-def test_a_sign_out_that_failed_says_you_are_still_signed_in(page):
-    page.route("**/logout", lambda r: r.fulfill(status=503, body="<html>restarting</html>"))
+@pytest.mark.parametrize("status", [404, 429, 503])
+def test_a_sign_out_that_failed_says_you_are_still_signed_in(page, status):
+    page.route("**/logout", lambda r: r.fulfill(status=status, body="<html>not now</html>"))
     type_in(page, "sign out")
     page.wait_for_function("() => document.getElementById('it').textContent.includes('still signed in')")
     assert "/login" not in page.url
@@ -532,3 +533,48 @@ def test_each_settings_button_can_be_asked_for(page):
     type_in(page, "open the control centre")
     page.wait_for_url("**/admin", timeout=15000)
     assert asked == []
+
+
+def test_signing_out_where_there_is_no_session_goes_to_the_sign_in_page(page):
+    page.route("**/logout", lambda r: r.fulfill(status=405, json={"error": "read-only service"}))      # what local mode answers
+    type_in(page, "sign out")
+    page.wait_for_url("**/login", timeout=15000)
+
+
+def test_it_does_not_sign_out_while_you_are_still_talking(page):
+    """You say "sign out", then start again before the limit: nothing happens until those words are known."""
+    out, clips = [], []
+    page.route("**/logout", lambda r: out.append(1) or r.fulfill(json={"ok": True}))
+    page.route("**/api/jarvis/voice/speak", lambda r: None)                # the voice never finishes, so only the limit ends the wait
+    page.route("**/api/jarvis/voice/transcribe", lambda r: clips.append(r) if clips or page.said else (setattr(page, "said", True), r.fulfill(json={"text": "sign out"})))
+    page.said = False
+    page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = (f, ms, ...a) => real(f, ms === 8000 ? 900 : ms, ...a);
+      let n = 0; window.QuadrahelmTalk.Gate.prototype.step = function () { n += 1;
+      if (n === 5 || n === 30) { this.speech = true; return 'start'; } if (n === 15 || n === 65) { this.speech = false; return 'end'; } return ''; }; }""")
+    page.click("#mic")
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Signing you out')")
+    page.wait_for_timeout(3500)                                            # past the limit: first talking, then being read
+    assert out == [] and len(clips) == 1
+    clips[0].fulfill(json={"text": "open settings"})
+    page.wait_for_function("() => location.hash.includes('settings')")
+    page.wait_for_timeout(300)
+    assert out == [] and "/login" not in page.url
+
+
+def test_the_wake_word_waits_until_the_microphone_is_free(page):
+    page.evaluate("() => { window.confirm = () => true; window.hearing = false; window.SpeechRecognition = window.webkitSpeechRecognition = class { start() { window.hearing = true; } stop() { window.hearing = false; } }; }")
+    page.click("#mic")
+    page.wait_for_function("() => document.getElementById('mic').textContent === 'Listening'")
+    type_in(page, "turn on the wake word")
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Listening for my name')")
+    assert page.evaluate("() => window.hearing") is False
+    page.click("#mic")
+    page.wait_for_function("() => window.hearing")
+
+
+def test_bye_said_aloud_is_answered_on_screen_too(page):
+    """On 1 January AJ said "Can you sign out?" on the live site, where that still meant "bye": the microphone closed with no word on screen."""
+    says(page, "Bye", True)
+    page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Bye. The microphone is off')", timeout=15000)
+    page.wait_for_function("() => document.getElementById('mic').textContent === 'Talk'")
+    assert "/login" not in page.url
