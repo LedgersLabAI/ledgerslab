@@ -210,3 +210,13 @@ def test_no_workflow_hands_an_agent_a_model_companys_own_key():
         assert "secrets.OPENAI_API_KEY" not in text and "secrets.ANTHROPIC_API_KEY" not in text, path.name
         if "secrets.LEDGERSLAB_PILOT_OPENROUTER_KEY" in text:
             assert "secrets.AJ_LLM_LAYER_KEY" in text and "vars.LEDGERSLAB_AGENTS_PROVIDER" in text, path.name
+
+
+def test_big_teams_say_plainly_that_the_layer_is_down(monkeypatch, capsys):
+    from runtime import qa_layer
+
+    def down(args):
+        raise qa_layer.LayerDown("HTTP 503")
+    monkeypatch.setitem(elastic_cli.COMMANDS, "fanout", down)
+    assert elastic_cli.cli(SimpleNamespace(elastic_cmd="fanout")) == 2
+    assert "not answering (HTTP 503)" in capsys.readouterr().out

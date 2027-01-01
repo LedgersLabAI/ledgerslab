@@ -611,6 +611,9 @@ def cli(args) -> int:
     except ElasticRefused as exc:
         _out({"refused": str(exc), "model_calls": 0})
         return 2
+    except ProviderError as exc:          # no model could be asked: the Layer or a key can't be used now
+        _out({"error": str(exc)})
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover
