@@ -356,9 +356,10 @@ task's journal on the issue:
   end with them passing, so if they fail or run out of time the task pauses as
   `tests-fail-first`, naming up to three failing files. No model is asked and no
   attempt is used. Label a task `tests:failing` when its work is to repair them.
-  A project with no tests yet goes ahead. A revision of a build, and an
+  A project with no tests yet goes ahead. A [big team](eamaol-elastic.md) is
+  checked once, when its plan is made. A revision of a build, and an
   attempt that resumes saved work, skip this check; a build that starts again
-  from `staging` doesn't, in any round. Agent teams (`elastic.py`) don't have it.
+  from `staging` doesn't, in any round.
 - **Builder failover.** When the builder uses all 3 build attempts without a
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task
