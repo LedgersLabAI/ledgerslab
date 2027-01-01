@@ -387,6 +387,32 @@ def test_removing_a_person_forgets_their_proof_and_tells_whoever_asked(site):
     assert not site.team["workspaces"].reach(person, site.registry).repositories
 
 
+def test_what_github_says_after_a_removal_is_not_kept(site):
+    """Removed while GitHub is still answering, then invited again."""
+    spaces, sam = site.team["workspaces"], _sign_up(site)
+    workspace, person = _view(site, sam)[1]["workspace"], _person(site, sam)
+
+    def ask(path):
+        spaces.forget("github", person["id"])
+        return json.loads(site.world("GET", "https://api.github.com" + path,
+                                     {"Authorization": f"Bearer {USER_TOKEN}sam-ledgerslab"}, None, 5)[1])
+    site.now[0] += REFRESH_SECONDS
+    with pytest.raises(WorkspaceError, match="access changed"):
+        spaces.refresh(person, ask, site.registry, site.world)
+    assert not spaces.view(person, site.registry)["repositories"]
+    assert _yours(_view(site, sam, refresh=True)[1]) == ["acme/app"]     # asked again, it counts
+    assert spaces.reach(person, site.registry).workspace == workspace
+
+
+def test_removing_a_person_frees_their_repositories(site):
+    sam, alex = _sign_up(site), _sign_up(site, "code-alex")
+    site.world.admins["alex-dev"].add("Acme/App")
+    _view(site, sam, refresh=True)
+    assert "acme/app" not in _yours(_view(site, alex, refresh=True)[1])
+    site.team["workspaces"].removed("github", _person(site, sam)["id"])
+    assert "acme/app" in _yours(_view(site, alex, refresh=True)[1])
+
+
 def _admin(site):
     site.team["invites"].invite("alex-dev", "admin", "aj")
     return {**_sign_up(site, "code-alex"), **POST}
@@ -436,6 +462,18 @@ def test_agents_cannot_come_back_on_while_someone_is_removed(site, monkeypatch):
     go.set()
     turning_on.join(10), removing.join(10)
     assert invites.access(101) is None and not spaces.may_run(workspace)
+
+
+def test_connecting_github_never_signs_anyone_in(site):
+    """Signed out while at GitHub: coming back is not a new sign-in."""
+    lee = _sign_up(site, "55~lee@example.com")
+    _, headers, _ = _call(site.base, "/auth/github/link", headers=lee)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
+    site.team["sessions"].end(_person(site, lee)["sid"])
+    status, back, body = _call(site.base, f"/auth/github/callback?code=code-alex&state={state}",
+                               headers={"Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
+    assert status == 200 and b"/?github=failed" in body and "ll_team=" not in str(back)
+    assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]
 
 
 def test_a_late_answer_does_not_replace_a_newer_connection(site):

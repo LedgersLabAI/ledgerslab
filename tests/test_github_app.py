@@ -122,3 +122,17 @@ def test_bad_private_keys_fail_without_leaking(raw, msg):
     with pytest.raises(AppAuthError, match=msg) as exc:
         GitHubApp(APP_ID, raw)
     assert raw not in str(exc.value) or not raw
+
+
+def test_every_repository_is_listed_or_none(monkeypatch):
+    app, total = GitHubApp(APP_ID, PEM, transport=FakeGitHub()), 5_050
+
+    class Client:
+        def get(self, path):
+            page = int(path.rsplit("=", 1)[1])
+            return {"repositories": [{"full_name": f"a/r{n}"} for n in range((page - 1) * 100, min(page * 100, total))]}
+    monkeypatch.setattr(app, "readonly_token", lambda installation: Client())
+    assert len(app.installation_repositories({"id": 1})) == total
+    monkeypatch.setattr("runtime.github_app.MAX_REPOSITORY_PAGES", 50)
+    with pytest.raises(AppAuthError, match="too many"):
+        app.installation_repositories({"id": 1})

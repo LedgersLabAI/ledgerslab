@@ -424,6 +424,9 @@ class TeamSessions:
 
 # ------------------------------------------------------------ OAuth sign-in ---
 
+LINK = "link~"   # starts the state of a "Connect GitHub"; never part of a random state
+
+
 class _SignIn:
     """The OAuth web flow both providers share, with a ``state`` bound to this
     browser and a PKCE verifier.
@@ -450,9 +453,9 @@ class _SignIn:
     def _sign(self, body: str, purpose: bytes = b"oauth-state:") -> str:
         return hmac.new(self._secret, purpose + body.encode(), hashlib.sha256).hexdigest()
 
-    def _begin(self) -> tuple[str, dict, str]:
+    def _begin(self, prefix: str = "") -> tuple[str, dict, str]:
         """(state, the query every provider needs, the browser-binding cookie)."""
-        state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+        state, verifier = prefix + secrets.token_urlsafe(24), secrets.token_urlsafe(48)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
         body = f"{state}.{verifier}.{int(self.clock()) + STATE_TTL}"
         return state, {"client_id": self.client_id, "state": state, "code_challenge": challenge,
@@ -502,9 +505,10 @@ class GitHubSignIn(_SignIn):
 
     name = "GitHub"
 
-    def start(self, redirect_uri: str) -> tuple[str, str]:
-        """(GitHub's authorise URL, value for the browser-binding cookie)."""
-        _, query, binding = self._begin()
+    def start(self, redirect_uri: str, link: bool = False) -> tuple[str, str]:
+        """(GitHub's authorise URL, value for the browser-binding cookie).
+        With ``link``, the state itself says it is for "Connect GitHub"."""
+        _, query, binding = self._begin(LINK if link else "")
         query.update(redirect_uri=redirect_uri, allow_signup="false")
         return f"{AUTHORIZE_URL}?{urllib.parse.urlencode(query)}", binding
 

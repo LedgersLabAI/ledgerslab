@@ -95,6 +95,9 @@ def normalise_private_key(raw: str) -> tuple[str, str]:
     raise AppAuthError("App private key could not be parsed as an RSA key")
 
 
+MAX_REPOSITORY_PAGES = 1000   # 100,000 repositories
+
+
 class GitHubApp:
     def __init__(self, app_id: str, private_key_pem: str,
                  transport: Transport = urllib_transport, clock=time.time):
@@ -170,14 +173,14 @@ class GitHubApp:
         """Repositories the customer authorised for one installation, read
         with a short-lived read-only token that is discarded afterwards."""
         client = self.readonly_token(installation)
-        out, page = [], 1
-        while True:
+        out = []
+        for page in range(1, MAX_REPOSITORY_PAGES + 1):
             batch = client.get(f"/installation/repositories?per_page=100&page={page}") or {}
             repos = batch.get("repositories", [])
             out.extend(repos)
-            if len(repos) < 100 or page >= 50:
+            if len(repos) < 100:
                 return out
-            page += 1
+        raise AppAuthError("too many repositories to list")   # never a part as if it were all
 
 
 WRITE_REQUIRED = ("contents", "pull_requests", "issues")

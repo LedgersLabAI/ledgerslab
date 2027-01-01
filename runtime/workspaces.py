@@ -155,9 +155,21 @@ class Workspaces:
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             for workspace in found:
+                self._release(db, workspace)
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
         return found
+
+    @staticmethod
+    def _release(db, workspace: str) -> None:
+        """What nobody here administers any more is free for whoever does."""
+        db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
+                   " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
+
+    @staticmethod
+    def _endings(db, workspace: str) -> int:
+        return db.execute("SELECT count(*) FROM workspace_history WHERE workspace=? AND action='access_ended'",
+                          (workspace,)).fetchone()[0]
 
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
@@ -237,6 +249,8 @@ class Workspaces:
                 raise WorkspaceError("GitHub was asked a moment ago. Try again in a few seconds.", 429)
             self._asked[who] = now
         workspace, found = self.of(person), {}
+        with self._db() as db:
+            endings = self._endings(db, workspace)
         installations = _pages(ask, "/user/installations", "installations")
         if len(installations) > MAX_INSTALLATIONS:
             raise WorkspaceError(TOO_MANY)
@@ -247,12 +261,13 @@ class Workspaces:
             if theirs and _register(registry, app, iid):
                 found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
         with self._write() as db:
+            if self._endings(db, workspace) != endings:
+                # Removed while GitHub was answering: nothing it said is kept.
+                raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",
                            [(*who, iid, repo, private, now) for (iid, repo), private in found.items()])
-            # What nobody here administers any more is free for whoever does.
-            db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
-                       " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
+            self._release(db, workspace)
             for repo in {repo for _, repo in found}:
                 db.execute("INSERT INTO claims VALUES (?,?,?) ON CONFLICT(repository) DO UPDATE SET"
                            " workspace=excluded.workspace, proven_at=excluded.proven_at"
