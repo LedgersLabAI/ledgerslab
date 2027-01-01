@@ -18,6 +18,7 @@ from .records import NATIVE, Approval, Call, Change, Move
 CHAIN_IDS = {"ethereum": 1, "optimism": 10, "bsc": 56, "polygon": 137, "base": 8453,
              "arbitrum": 42161, "avalanche": 43114}
 PAGE = 1000
+EMPTY = ("No transactions found", "No internal transactions found", "No token transfers found")
 APPROVAL = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"
 EVENTS = {  # the hash that each contract event is filed under
     "0xbc7cd75a20ee27fd9adebab32041f755214dbc6bffa90cc0225b39da2e5c2d3b": "upgraded",
@@ -49,6 +50,12 @@ def _whole(value) -> int:
     return number
 
 
+def _worked(row: dict) -> bool:
+    if row.get("isError") not in ("0", "1"):
+        raise Unavailable("a transaction that doesn't say whether it worked")
+    return row["isError"] == "0"
+
+
 def _field(row: dict, name: str) -> str:
     value = row.get(name)
     if not isinstance(value, str) or not value:
@@ -61,11 +68,11 @@ def moves(chain: str, normal: list[dict], internal: list[dict], tokens: list[dic
     along the way, and tokens. A fee counts even when the transaction failed."""
     raw = []
     for row in normal:
-        raw.append((row, NATIVE, 18, _whole(row.get("value")) if row.get("isError") == "0" else 0,
+        raw.append((row, NATIVE, 18, _whole(row.get("value")) if _worked(row) else 0,
                     row.get("to") or row.get("contractAddress")))
         raw.append((row, NATIVE, 18, _whole(row.get("gasUsed")) * _whole(row.get("gasPrice")), None))
     for row in internal:
-        raw.append((row, NATIVE, 18, _whole(row.get("value")) if row.get("isError") == "0" else 0,
+        raw.append((row, NATIVE, 18, _whole(row.get("value")) if _worked(row) else 0,
                     row.get("to") or row.get("contractAddress")))
     for row in tokens:
         raw.append((row, _field(row, "contractAddress"), _whole(row.get("tokenDecimal")),
@@ -107,7 +114,7 @@ def from_logs(chain: str, logs: list[dict]) -> list[Approval | Change]:
 
 
 def calls(chain: str, contract: str, normal: list[dict]) -> list[Call]:
-    return [Call(_field(r, "hash"), chain, contract, (r.get("input") or "0x")[:10], r.get("isError") == "0",
+    return [Call(_field(r, "hash"), chain, contract, (r.get("input") or "0x")[:10], _worked(r),
                  float(_whole(r.get("timeStamp")))) for r in normal
             if r.get("to") and wallet_key(r["to"]) == wallet_key(contract)]
 
@@ -128,7 +135,8 @@ class Etherscan(Client):
             "page": 1, "offset": PAGE, "sort": "asc", "apikey": self._key}))
         if not isinstance(data, dict):
             raise Unavailable("unreadable reply")
-        if data.get("status") != "1" and not (data.get("result") == [] and "No" in str(data.get("message"))):
+        if data.get("status") != "1" and not (
+                data.get("result") == [] and data.get("message") in EMPTY):
             raise Unavailable("the request was refused")
         found = rows(data, "result")
         return found, len(found) < PAGE

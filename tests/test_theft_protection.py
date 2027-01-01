@@ -13,13 +13,18 @@ from specialists.core.exam import sit
 from specialists.theft_protection import trace as tracing
 from specialists.theft_protection.advice import QUESTIONS, HotWallet, advise
 from specialists.theft_protection.chaindata import APPROVAL, EVENTS, Etherscan, calls, from_logs, live_source, moves
-from specialists.theft_protection.demo import (ASSETS, DAI, NOW, USDT, Casino, address, exam_questions, main, pay,
+from specialists.theft_protection.demo import (ASSETS, DAI, NOW, PRICES, USDT, Casino, address, exam_questions, main, pay,
                                                spoke, theft, tx)
 from specialists.theft_protection.evidence import Event, ask_to_send, build, draft, internal_notes, theft_wallets, unchanged
 from specialists.theft_protection.guard import HOLD_TEXT
 from specialists.theft_protection.records import APPROVED, NATIVE, PAID, Change, Limits, Move
-from specialists.theft_protection.trace import Owner, trace
+from specialists.theft_protection.trace import Owner
 from specialists.wallet_screening.providers import Unavailable
+
+def trace(stolen, history, *rest, **options):
+    """The real one, with the made-up prices unless a test gives its own."""
+    return tracing.trace(stolen, history, *(rest or (PRICES,)), **options)
+
 
 HOT, THIEF = address("hot"), address("thief")
 
@@ -82,6 +87,29 @@ def test_records_that_cannot_be_read_never_cover_a_payment():
     assert c.rules() == {"TP-1"}
 
 
+def test_a_withdrawal_covers_one_payment_even_after_a_restart(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    first.pay_out()
+    again = Casino(path, mark)
+    again.book = again.guard.book = first.book
+    again.guard.move(pay("w1", HOT, address("home of c1"), 500))  # the last hour, replayed
+    assert not again.alerts
+    again.guard.move(pay("second", HOT, address("home of c1"), 500))
+    assert again.rules() == {"TP-1"}
+
+
+def test_late_payments_cannot_hide_a_drain():
+    c = Casino()
+    c.now = NOW + 7200
+    c.pay_out("later", "c9", 100)
+    for i in range(3):
+        w = c.request(f"w{i}", f"c{i}", 20_000, status=APPROVED)
+        c.book.all.append(w)
+        c.guard.move(pay(f"w{i}", HOT, w.address, 20_000, at=NOW + i))
+    assert c.rules() == {"TP-2"}
+
+
 def test_a_drain_is_measured_against_the_balance_and_a_missing_price_is_reported():
     c = Casino()
     c.guard.balance("ethereum", HOT, D(2_000), NOW + 3601)
@@ -139,10 +167,63 @@ def test_an_incident_asks_to_hold_everything_waiting_with_a_neutral_reason():
 
 def test_an_alert_still_goes_out_when_the_case_file_is_broken():
     c = Casino()
-    c.cases.note = lambda *a: 1 / 0
-    with pytest.raises(ZeroDivisionError):
-        forged(c)
-    assert c.rules() == {"TP-1"} and c.guard.desk.open
+    note, c.cases.note = c.cases.note, lambda *a: 1 / 0
+    forged(c)
+    desk = c.guard.desk
+    assert c.rules() == {"TP-1", "TP-14"} and desk.open and desk.unsaved
+    c.cases.note = note
+    c.guard.tick()
+    assert not desk.unsaved
+    assert type(desk)(c.cases, c._send).open  # the same file, read by a new process
+
+
+def test_a_withdrawal_is_held_while_the_case_file_is_broken():
+    c = Casino()
+    c.guard.desk.unsaved.append(("incident", {"accepted": "x"}))
+    assert "TW-14" in rules(c.guard.check(c.request()))
+
+
+def test_an_alert_nobody_accepted_and_the_repeats_outlive_a_restart(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    first.accept = False
+    for i in range(5):
+        forged(first, f"f{i}", 10)
+    again = Casino(path, mark)
+    assert [a.id for a in again.guard.desk.unsent] == [first.alerts[0].id]
+    asked = again.guard.desk.ask_to_close("Too early")
+    with pytest.raises(NotAllowed, match="accepted"):
+        again.guard.desk.close(asked, "badge", "approve", "fine")
+    again.now += 601
+    again.beat()
+    again.guard.tick()
+    assert again.alerts[0].id == first.alerts[0].id and again.alerts[-1].text.startswith("4 more")
+    third = Casino(path, mark)
+    third.guard.tick()
+    assert not third.guard.desk.unsent and not third.alerts and third.guard.desk.open
+
+
+def test_a_late_count_of_old_alerts_does_not_open_a_closed_incident(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    c = Casino(path, mark)
+    forged(c, "one")
+    forged(c, "two")
+    c.guard.desk.close(c.guard.desk.ask_to_close("Done"), "badge", "approve", "checked")
+    c.now += 601
+    c.beat()
+    c.guard.tick()
+    assert c.alerts[-1].text.startswith("1 more")
+    assert not c.guard.desk.open and not Casino(path, mark).guard.desk.open
+
+
+def test_the_role_that_closes_an_incident_is_fixed_by_the_host():
+    c = Casino()
+    forged(c)
+    c.guard.desk.ask_to_close("Ready")
+    asked = c.cases.propose("incident", "x", "close_incident",
+                            c.cases.history("incident")[-1][2]["details"], "support")
+    with pytest.raises(NotAllowed, match="newest"):
+        c.guard.desk.close(asked, "other", "approve", "fine")
 
 
 def test_text_from_a_contract_cannot_add_markup_to_an_alert():
@@ -170,19 +251,19 @@ def test_only_the_right_person_closes_an_incident_and_not_after_a_new_alert():
     c = Casino()
     forged(c)
     desk = c.guard.desk
-    first = desk.ask_to_close("incident_lead", "Keys replaced")
+    first = desk.ask_to_close("Keys replaced")
     for proof in ("other", "nobody", None):
         with pytest.raises(NotAllowed):
             desk.close(first, proof, "approve", "fine")
     c.guard.change(Change(tx("up"), "ethereum", address("vault"), "upgraded", "x", NOW))
     with pytest.raises(NotAllowed, match="critical alert since"):
         desk.close(first, "badge", "approve", "fine")
-    second = desk.ask_to_close("incident_lead", "Contract restored")
+    second = desk.ask_to_close("Contract restored")
     with pytest.raises(NotAllowed, match="newest"):
         desk.close(first, "badge", "approve", "fine")
     desk.close(second, "badge", "refuse", "not yet")
     assert desk.open
-    third = desk.ask_to_close("incident_lead", "Contract restored")
+    third = desk.ask_to_close("Contract restored")
     desk.close(third, "badge", "approve", "checked")
     assert not desk.open and c.guard.check(c.request())["outcome"] == "clear"
     forged(c, "second theft")  # within ten minutes of the first, and still told at once
@@ -223,6 +304,26 @@ def test_an_address_that_received_stolen_money_is_escalated():
     c.guard.known_theft |= theft_wallets(trace(stolen, *source))
     result = c.guard.check(c.request(address=THIEF.upper().replace("0X", "0x")))
     assert result["outcome"] == "escalate" and "TW-3" in rules(result)
+
+
+def test_impossible_times_and_amounts_hold():
+    c = Casino()
+    assert rules(c.guard.check(c.request(security_changed_at=float("nan")))) == {"TW-7"}
+    assert rules(c.guard.check(c.request(supported_usd=D("NaN")))) == {"TW-6"}
+    c.guard.alive("ethereum", NOW + 10**9)
+    c.guard.alive("ethereum", float("inf"))
+    c.now += 1000
+    assert "TW-2" in rules(c.guard.check(c.request()))
+    for bad in ({"tx": "0x1\n# Fake heading"}, {"tx": ""}, {"at": float("nan")}):
+        with pytest.raises(ValueError):
+            replace(pay("p", HOT, THIEF, 1), **bad)
+
+
+def test_a_withdrawal_id_cannot_add_markup_to_an_alert():
+    c = Casino()
+    c.confirm = False
+    c.guard.check(c.request("w\n# [x](http://evil)", supported_usd=None))
+    assert not re.search(r"[\n#\[]", c.alerts[0].text)
 
 
 def test_limits_refuse_nonsense():
@@ -303,12 +404,52 @@ def test_what_cannot_be_followed_is_reported_with_the_reason(history, options, r
     assert [(e.reason, e.stolen) for e in trail.endings] == [(reason, 500)]
 
 
-def test_a_swap_into_several_things_is_not_guessed_at():
+def swapped(*legs):
+    return [Move(tx("s"), "ethereum", a, x, y, D(n), NOW + 5) for a, x, y, n in legs]
+
+
+def test_a_swap_into_several_things_is_split_by_value():
+    stolen = pay("t", HOT, A, 5_000)
+    trail = trace([stolen], world(stolen, *swapped((USDT, A, B, 5_000), (DAI, B, A, 2_500), (NATIVE, B, A, 1))))
+    assert ends(trail) == {(tracing.STILL, A, DAI): 2_500, (tracing.STILL, A, NATIVE): 2_500}
+
+
+def test_a_payment_beside_a_swap_is_followed_on_its_own():
+    stolen, far = pay("t", HOT, A, 1_000), address("far")
+    history = world(stolen, *swapped((USDT, A, C, 500), (USDT, A, B, 500), (DAI, C, A, 500)),
+                    pay("on", B, far, 500, at=NOW + 9))
+    assert ends(trace([stolen], history)) == {(tracing.STILL, A, DAI): 500, (tracing.STILL, far, USDT): 500}
+
+
+@pytest.mark.parametrize("returned", [(address("fake"), 1_000), (DAI, 1)])
+def test_a_token_sent_back_does_not_stop_the_trail(returned):
+    stolen, far = pay("t", HOT, A, 1_000), address("far")
+    history = world(stolen, *swapped((USDT, A, B, 1_000), (returned[0], B, A, returned[1])), pay("on", B, far, 1_000, at=NOW + 9))
+    trail = trace([stolen], history)
+    assert ends(trail) == {(tracing.STILL, far, USDT): 1_000}
+    assert ("ethereum", B) not in trail.certain  # it may have been a swap, and the trail says so
+
+
+@pytest.mark.parametrize("legs, prices", [
+    ([(USDT, A, B, 1_000), (DAI, B, A, 500)], PRICES),                       # half the value came back
+    ([(USDT, A, B, 500), (USDT, A, C, 500), (DAI, address("pool"), A, 500)], PRICES),  # either could be it
+    ([(USDT, A, B, 1_000), (DAI, B, A, 1_000)], {("ethereum", DAI): D(1)})])  # no price for what left
+def test_a_swap_that_is_not_clear_is_said_to_be_unclear(legs, prices):
+    stolen = pay("t", HOT, A, 1_000)
+    trail = trace([stolen], world(stolen, *swapped(*legs)), prices)
+    assert {e.reason for e in trail.endings} == {tracing.UNCLEAR} and sum(e.stolen for e in trail.endings) == 1_000
+
+
+def test_money_the_history_cannot_explain_is_not_called_stolen():
     stolen = pay("t", HOT, A, 500)
-    swap = [Move(tx("s"), "ethereum", a, x, y, D(n), NOW + 5) for a, x, y, n in
-            ((USDT, A, B, 500), (DAI, B, A, 300), (NATIVE, B, A, 1))]
-    trail = trace([stolen], world(stolen, *swap))
-    assert [(e.reason, e.stolen) for e in trail.endings] == [(tracing.UNCLEAR, 500)]
+    trail = trace([stolen], world(stolen, pay("more", A, B, 900, at=NOW + 5)))
+    assert [(e.address, e.amount, e.stolen) for e in trail.endings] == [(B, 500, 500)]
+
+
+def test_a_trail_that_does_not_add_up_is_refused(monkeypatch):
+    monkeypatch.setattr(tracing._Run, "end", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="unaccounted"):
+        trace([pay("t", HOT, A, 500)], lambda c, a: ([], False))
 
 
 def test_a_coin_destroyed_to_cross_a_bridge_is_reported_and_its_record_is_followed():
@@ -333,8 +474,8 @@ def test_a_trace_needs_valued_payments_each_once():
 # The evidence pack
 
 def pack(label=None):
-    stolen, history, known, bridge = theft()
-    trail = trace(stolen, history, label or known, bridge)
+    stolen, history, prices, known, bridge = theft()
+    trail = trace(stolen, history, prices, label or known, bridge)
     return build("i-1", stolen, trail, ASSETS, [Event(NOW - 60, "Odd sign-in\n# Fake heading", "server log")],
                  NOW), internal_notes(trail)
 
@@ -342,6 +483,13 @@ def pack(label=None):
 def test_a_private_person_is_never_named():
     everyone = frozenset({"police"})
     p, notes = pack(lambda c, a: Owner("Jo Example", "individual", "T", everyone) if a == THIEF else None)
+    assert notes and "Jo Example" not in json.dumps([p, notes]) + draft(p, "police", notes=notes)
+
+
+@pytest.mark.parametrize("kind", ["individual, exchange user", "personal gambling account", "index", "sanctioned entity"])
+def test_only_exact_kinds_of_organisation_are_named(kind):
+    exchange = address("exchange")
+    p, notes = pack(lambda c, a: Owner("Jo Example", kind, "T", frozenset({"police"})) if a == exchange else None)
     assert notes and "Jo Example" not in json.dumps([p, notes]) + draft(p, "police", notes=notes)
 
 
@@ -407,6 +555,13 @@ def test_histories_are_read_with_fees_failures_and_repeats():
     assert sum(m.amount == 1 for m in found) == 2 and any(m.receiver == C for m in found)
 
 
+@pytest.mark.parametrize("said", [None, "", "2", 0])
+def test_a_transaction_that_does_not_say_whether_it_worked_is_a_fault(said):
+    for lists in ([row("n", A, B, 1, isError=said)], []), ([], [row("n", A, B, 1, isError=said)]):
+        with pytest.raises(Unavailable):
+            moves("ethereum", *lists, [])
+
+
 def test_logs_become_changes_and_permissions():
     def log(topic, *topics, data="0x"):
         return {"transactionHash": tx("l"), "address": USDT, "timeStamp": "0x6ab13b80", "data": data,
@@ -436,6 +591,14 @@ def test_live_data_is_off_until_switched_on_and_a_refusal_is_not_an_empty_histor
     assert "k3y" not in str(caught.value)
     replies[0] = {"status": "0", "message": "No transactions found", "result": []}
     assert source.history("ethereum", A) == ([], True)
+    for refused in ({"status": "0", "message": "NOTOK", "result": []}, {"status": "0", "message": "No access", "result": []},
+                    {"status": "0", "message": "NOTOK", "result": [row("n", A, B, 1)]}):
+        replies[0] = refused
+        with pytest.raises(Unavailable):
+            source.history("ethereum", A)
+    replies[0] = {"status": "1", "message": "OK", "result": [
+        row(f"n{i}", A, B, 1, contractAddress=USDT, tokenDecimal="6") for i in range(1000)]}
+    assert source.history("ethereum", A)[1] is False  # a full page may have more behind it
     assert all(u.startswith("https://api.etherscan.io/v2/api?chainid=1&") for u in urls)
 
 

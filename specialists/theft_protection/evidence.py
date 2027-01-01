@@ -16,7 +16,6 @@ from fractions import Fraction
 
 from specialists.core.cases import Cases
 from specialists.wallet_screening.engine import plain
-from specialists.wallet_screening.records import is_sanctions, is_service
 
 from .alerts import AGENT
 from .records import NATIVE, Move
@@ -32,6 +31,11 @@ AUDIENCES = {
 }
 
 
+# The only kinds of owner that are ever named. Sanctioned owners aren't here, because they can be people.
+ORGANISATIONS = {"exchange", "centralized exchange", "centralised exchange", "cex", "decentralized exchange",
+                 "decentralised exchange", "dex", "bridge", "custodian", "custody", "payment processor",
+                 "payment service", "merchant services", "hosted wallet", "defi", "lending", "mining pool",
+                 "gambling", "casino", "stablecoin issuer", "mixer", "mixing", "tumbler"}
 NOT_FOLLOWED = "not followed further"
 
 
@@ -56,7 +60,8 @@ def _amount(value) -> str:
 
 
 def _private(owner: Owner) -> bool:
-    return not (is_service(owner.kind) or is_sanctions(owner.name, owner.kind) or "mix" in owner.kind.lower())
+    """Anything but an exact match may be a person: "individual, exchange user" is one."""
+    return " ".join(owner.kind.lower().split()) not in ORGANISATIONS
 
 
 def _row(e: Ending) -> str:
@@ -69,7 +74,7 @@ def internal_notes(trail: Trail) -> list[dict]:
     return [{"row": _row(e), "address": e.address, "chain": e.chain, "source": plain(e.owner.source),
              "owner": "left out, because it may be a private person" if _private(e.owner)
              else f"{plain(e.owner.name)} ({plain(e.owner.kind)})",
-             "contact": plain(e.owner.name) if e.reason == SERVICE and is_service(e.owner.kind) else None,
+             "contact": plain(e.owner.name) if e.reason == SERVICE and not _private(e.owner) else None,
              "share": [] if _private(e.owner) else sorted(e.owner.share)} for e in trail.endings if e.owner]
 
 
