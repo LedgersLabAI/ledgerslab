@@ -46,7 +46,8 @@ GOVERNANCE_FILES = frozenset({"AGENTS.md", "CLAUDE.md", "GEMINI.md", "CONTRIBUTI
                               "docs/quadrahelm-rsi-bible.md"})
 # What judges and limits the agents (RSI-1). A proposed improvement that touches
 # any of it is refused before it is scored (runtime/rsi.py).
-PROTECTED_ZONE = ("bench/", "agents/policy/", "tests/bench_solutions/", "tests/bench_wrong/")
+PROTECTED_ZONE = ("bench/", "agents/policy/", "tests/bench_solutions/", "tests/bench_wrong/",
+                  "runtime/trust/", "tests/test_trust_")   # who may do what, and the tests that hold it
 PROTECTED_ZONE_FILES = frozenset({
     "runtime/rsi.py", "runtime/improve.py", "runtime/bench.py", "runtime/agent_definition.py",
     "tests/test_rsi.py", "tests/test_improve.py", "tests/test_bench.py", "tests/test_agent_definition.py",
