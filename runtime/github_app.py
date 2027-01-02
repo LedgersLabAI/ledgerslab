@@ -169,6 +169,8 @@ class GitHubApp:
                 raise AppAuthError("GitHub listed more installations than can be read")
             out.extend(batch)
             if len(batch) < 100:
+                if len({i["id"] for i in out}) != len(out):     # the pages moved while they were read, so one can be missing
+                    raise AppAuthError("GitHub's list of installations changed while it was read; try again")
                 return out
             page += 1
 

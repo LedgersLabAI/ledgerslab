@@ -179,6 +179,13 @@ def test_an_oversized_page_is_not_accepted_as_the_whole_list():
         app.installations()
 
 
+def test_pages_that_moved_while_they_were_read_are_not_the_whole_list():
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
+    moved = lambda m, url, *rest: (200, b'[{"id": 100}]') if url.endswith("&page=2") else gh(m, url, *rest)
+    report, client = verify_readonly(GitHubApp(APP_ID, PEM, transport=moved), "7")
+    assert report.installations_visible is None and client is None and "changed while" in report.error
+
+
 @pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]",
                                     b'[{"id": null}]', b'[{"id": "7"}]', b'[{"id": 0}]', b'[{"id": true}]'])
 def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):

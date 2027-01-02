@@ -540,8 +540,11 @@ def they_said(name: str, said: str) -> bool:
         plain = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", str(x or "")).casefold())
         plain = "".join(c for c in plain if not "\u0300" <= c <= "\u036f")
         return "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in plain).split()
-    want, have = "".join(words(name)), words(said)
-    return bool(want) and any("".join(have[i:k]) == want for i in range(len(have)) for k in range(i + 1, min(len(have), i + 30) + 1))
+    want, have = words(name), words(said)
+    if all(len(w) == 1 for w in want):
+        want = ["".join(want)]
+    runs = [have[i:k] for i in range(len(have)) for k in range(i + 1, min(len(have), i + 30) + 1)]
+    return bool(want[0]) and (want in runs or any(["".join(r)] == want for r in runs if all(len(w) == 1 for w in r)))
 
 
 def changes(asked) -> list[dict]:
