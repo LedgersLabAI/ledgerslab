@@ -167,7 +167,9 @@ class Workspaces:
 
     @staticmethod
     def _release(db, workspace: str) -> None:
-        """What nobody here administers any more is free for whoever does."""
+        """What nobody here administers any more is free for whoever does.
+        A colleague's proof counts also when GitHub is due to be asked again:
+        not having looked today doesn't lose a claim, CLAIM_SECONDS does."""
         db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
                    " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
 

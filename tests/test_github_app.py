@@ -153,6 +153,11 @@ def test_every_repository_is_listed_or_none(monkeypatch):
     broken[2] = {"repositories": [], "total_count": 250}
     with pytest.raises(AppAuthError, match="couldn't be read"):
         app.installation_repositories({"id": 1})
+    for entry in ({"full_name": None}, {}, {"full_name": "nameless"}, None):   # the right number, one without a name
+        broken[1] = {"total_count": 1, "repositories": [entry]}
+        with pytest.raises(AppAuthError, match="couldn't be read"):
+            app.installation_repositories({"id": 1})
+    del broken[1]
     # The right number of entries, but the first page twice.
     total[0] = 200
     broken[2], broken[3] = {"total_count": 200, "repositories": page_one}, {"total_count": 200, "repositories": []}

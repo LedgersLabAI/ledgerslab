@@ -188,8 +188,12 @@ class GitHubApp:
             total = reported
             if page > MAX_REPOSITORY_PAGES and repos:
                 break
+            for repo in repos:
+                name = repo.get("full_name") if isinstance(repo, dict) else None
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
+                    raise AppAuthError(unread)
+                names.add(name.lower())
             out.extend(repos)
-            names.update(str(r["full_name"]).lower() for r in repos)
             if len(repos) < 100:
                 if not len(names) == len(out) == total:
                     raise AppAuthError(unread)

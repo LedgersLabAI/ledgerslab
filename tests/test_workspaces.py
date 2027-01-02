@@ -598,3 +598,19 @@ def test_an_older_read_is_never_saved_over_a_newer_one(site, monkeypatch):
     status, answer = _view(site, sam, refresh=True)
     assert status == 200 and _yours(answer) == ["acme/app"]
     assert set(site.registry.tenant(7).repositories) == {"acme/app", "acme/new"}
+
+
+def test_a_colleagues_older_proof_keeps_the_claim_when_someone_is_removed(site):
+    """Not having looked today doesn't lose a repository to another workspace; CLAIM_SECONDS does."""
+    spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
+    site.world.admins["alex-dev"].add("Acme/App")
+    workspace, kim_id = spaces.of(_person(site, sam)), _person(site, kim)["id"]
+    spaces.of(_person(site, kim))
+    with sqlite3.connect(spaces.path) as db:   # kim works in sam's company
+        db.execute("UPDATE members SET workspace=? WHERE account_id=?", (workspace, str(kim_id)))
+    _view(site, kim, refresh=True)
+    site.now[0] += PROOF_SECONDS + 1
+    _view(site, sam, refresh=True)
+    spaces.removed("github", _person(site, sam)["id"])
+    with sqlite3.connect(spaces.path) as db:
+        assert db.execute("SELECT workspace FROM claims WHERE repository='acme/app'").fetchall() == [(workspace,)]

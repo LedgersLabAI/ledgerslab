@@ -261,6 +261,17 @@ def test_uninvited_person_is_refused_and_gets_no_session(hosted):
     assert not [c for c in cookies if c.startswith("ll_team=") and "Max-Age=0" not in c]
 
 
+def test_a_sign_in_begun_before_a_restart_is_refused():
+    """The secret that signs the browser's cookie ends with the process, so no
+    older version's "Connect GitHub" can come back as a sign-in."""
+    world = FakeGitHub()
+    before, after = (GitHubSignIn("Iv1.client", "client-secret", world) for _ in range(2))
+    url, binding = before.start("https://x.example/auth/github/callback")
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    with pytest.raises(TeamError, match="please start again"):
+        after.finish("code-aj", state, binding, "https://x.example/auth/github/callback")
+
+
 def test_forged_or_replayed_callback_is_refused(hosted):
     base = hosted["base"]
     hosted["team"]["invites"].invite("sam-ledgerslab", "member", "aj")
