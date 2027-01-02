@@ -27,14 +27,18 @@ ANN, BOB = "ws_" + "a" * 32, "ws_" + "b" * 32
 OWNS = {(7, REPO)}
 
 
+def who():
+    return [(101, "sam")]
+
+
 @pytest.fixture
 def ann(world):  # noqa: F811
-    return CustomerQA(world.host, ANN, OWNS, True)
+    return CustomerQA(world.host, ANN, OWNS, True, people=who)
 
 
 @pytest.fixture
 def bob(world):  # noqa: F811
-    return CustomerQA(world.host, BOB, {(8, "bob/site")}, True)
+    return CustomerQA(world.host, BOB, {(8, "bob/site")}, True, people=who)
 
 
 def put(world, qa, **kw):  # noqa: F811
@@ -80,7 +84,7 @@ def test_another_customer_sees_nothing_and_changes_nothing(world, ann, bob):  # 
 
 def test_proof_that_ran_out_still_lets_them_stop_but_not_start(world, ann):  # noqa: F811
     put(world, ann)
-    later = CustomerQA(world.host, ANN, set(), True)
+    later = CustomerQA(world.host, ANN, set(), True, people=who)
     [mine] = later.status()["deployments"]
     assert mine["proved"] is False and later.board()["projects"] == []
     world.at += 1
@@ -92,7 +96,7 @@ def test_proof_that_ran_out_still_lets_them_stop_but_not_start(world, ann):  # n
 
 
 def test_paid_work_needs_the_operators_switch_and_switching_it_off_stops_it(world, ann):  # noqa: F811
-    off = CustomerQA(world.host, ANN, OWNS, False)
+    off = CustomerQA(world.host, ANN, OWNS, False, people=who)
     assert off.inspect(7, REPO) and off.status()["may_spend"] is False                    # everything up to Deploy works
     for act in (lambda: put(world, off), lambda: off.run_now()):
         with pytest.raises(qd.DeployError, match="isn't switched on"):
@@ -104,7 +108,7 @@ def test_paid_work_needs_the_operators_switch_and_switching_it_off_stops_it(worl
     with pytest.raises(qd.DeployError, match="isn't switched on"):
         off.set_state(REPO, "on")
     with pytest.raises(ValueError):
-        CustomerQA(world.host, "", OWNS, True)                                            # never the operator by accident
+        CustomerQA(world.host, "", OWNS, True, people=who)                                            # never the operator by accident
 
 
 def test_no_command_of_a_customers_ever_reaches_a_runner(world, ann):  # noqa: F811
@@ -116,7 +120,7 @@ def test_no_command_of_a_customers_ever_reaches_a_runner(world, ann):  # noqa: F
 
 def test_a_host_that_isnt_ready_keeps_its_settings_to_itself(world, ann):  # noqa: F811
     world.host.channel, world.host.missing = None, list(qd.SETTINGS)
-    ann = CustomerQA(world.host, ANN, OWNS, True)
+    ann = CustomerQA(world.host, ANN, OWNS, True, people=who)
     assert ann.status()["missing"] == [] and ann.status()["ready"] is False
     with pytest.raises(qd.DeployError) as no:
         put(world, ann)
@@ -149,7 +153,7 @@ def site(tmp_path, world):  # noqa: F811
     j.missions, j.qa_deploy = world.missions, world.host
     reach = {"ann": Reach(ANN, frozenset(OWNS)), "bob": Reach(BOB, frozenset())}
     team = {"invites": SimpleNamespace(held=nullcontext),
-            "workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[])}
+            "workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[], github_accounts=lambda workspace: who())}
 
     class Asked(make_handler(j.tower, {"127.0.0.1"}, None, {"session": None, "auth": None, "secure": False, "importer": None,
                                                          "ingest_secret": b"", "team": team}, j, None)):
@@ -221,7 +225,7 @@ def test_a_customer_cannot_confirm_the_operators_order(world, tmp_path, ann):  #
     res = customer_asks(j, ann, "run QA on app", None, "same")
     with pytest.raises(PermissionError):
         j.execute(res["proposal"]["token"], owner="same")
-    off = CustomerQA(world.host, ANN, OWNS, False)
+    off = CustomerQA(world.host, ANN, OWNS, False, people=who)
     assert "isn't switched on" in customer_asks(j, off, "run QA on app", None, "s")["reply"]
     assert "can only review" in customer_asks(j, ann, "run QA on app and fix it", None, "s")["reply"]
 
@@ -247,13 +251,13 @@ def test_switching_a_customer_off_or_removing_them_stops_their_qa(world, tmp_pat
     follow(spaces, lambda: world.host)
     for stop in (lambda: spaces.set_agents(workspace, False, "op"), lambda: spaces.removed("google", "55")):
         spaces.set_agents(workspace, True, "op")
-        put(world, CustomerQA(world.host, workspace, OWNS, spaces.may_run(workspace)))
+        put(world, CustomerQA(world.host, workspace, OWNS, spaces.may_run(workspace), people=who))
         world.at += 1
         stop()
         assert world.host.records(fresh=True)[REPO]["state"] == "paused"
     spaces.set_agents(workspace, True, "op")
     assert world.host.records(fresh=True)[REPO]["state"] == "paused"            # on again is theirs to press
-    put(world, CustomerQA(world.host, workspace, OWNS, True))
+    put(world, CustomerQA(world.host, workspace, OWNS, True, people=who))
     world.gh.down = True
     with pytest.raises(WorkspaceError, match="may still be running"):
         spaces.set_agents(workspace, False, "op")
@@ -268,7 +272,7 @@ def test_switching_off_while_their_order_is_being_sent_still_stops_it(world, tmp
     workspace = spaces.of({"via": "google", "id": "55"})
     follow(spaces, lambda: world.host)
     spaces.set_agents(workspace, True, "op")
-    mine = CustomerQA(world.host, workspace, OWNS, lambda: spaces.may_run(workspace))
+    mine = CustomerQA(world.host, workspace, OWNS, lambda: spaces.may_run(workspace), people=who)
     if order == "resume":
         put(world, mine)
         world.at += 1
@@ -314,7 +318,7 @@ def test_switching_off_after_the_last_look_waits_for_the_order_and_stops_it(worl
             admin.join(0.3)
         publish(rec)
     world.host.channel.publish = slow
-    put(world, CustomerQA(world.host, workspace, OWNS, True))
+    put(world, CustomerQA(world.host, workspace, OWNS, True, people=who))
     admin.join(10)
     assert not admin.is_alive() and world.host.records(fresh=True)[REPO]["state"] == "paused"
 
@@ -373,7 +377,7 @@ def owned(world, tmp_path):  # noqa: F811
     workspace = spaces.of(person)
     spaces.set_agents(workspace, True, "op")
     follow(spaces, lambda: world.host)
-    gh = SimpleNamespace(people={101: "sam"}, level={"sam": "admin"}, asked=[], ids={"sam": 101})
+    gh = SimpleNamespace(people={101: "sam"}, level={"sam": "admin"}, asked=[], ids={"sam": 101}, unread=None)
     answer = world.gh.answer
 
     def also(method, path, query, data):
@@ -386,11 +390,14 @@ def owned(world, tmp_path):  # noqa: F811
         if path.startswith("/user/"):
             login = gh.people.get(int(path.split("/")[2]))
             return {"id": int(path.split("/")[2]), "login": login} if login else None
+        if path == f"/repos/{REPO}" and gh.unread:
+            return gh.unread
         return answer(method, path, query, data)
     world.gh.answer, spaces.app = also, lambda: world.app
     spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
     gh.qa = lambda: CustomerQA(world.host, *[getattr(spaces.reach(person, world.missions.registry), k) for k in ("workspace", "repositories")],
-                               lambda: spaces.may_run(workspace), lambda: spaces.reach(person, world.missions.registry).repositories)
+                               lambda: spaces.may_run(workspace), lambda: spaces.reach(person, world.missions.registry).repositories,
+                               lambda: spaces.github_accounts(workspace))
     put(world, gh.qa())
     world.at += 1
     return gh
@@ -477,6 +484,64 @@ def test_a_pause_that_cannot_be_sent_never_wakes_qa_and_is_sent_later(world, own
     world.at += 3601
     world.host.tick()
     assert state(world) == "paused" and len(woken) == 1
+
+
+def test_a_repository_answer_that_says_nothing_is_not_a_no(world, owned):  # noqa: F811
+    owned.ids, owned.unread = {}, {"default_branch": "main"}              # the account is there, its access can't be told
+    world.host.tick()
+    assert state(world) == "on" and owned.qa().repositories == frozenset(OWNS)
+    owned.unread = None
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+def test_every_run_asks_too_so_a_pause_that_was_never_sent_costs_nothing(world, owned):  # noqa: F811
+    """Whatever started the run: another deployment, the hourly run or somebody pressing a button."""
+    owned.level["sam"] = "write"
+    assert state(world) == "on"
+    assert "administers it" in world.work()[REPO][0]["detail"] and world.models == []
+    owned.level["sam"] = "odd"                                            # unclear: nothing is paid for either
+    assert "didn’t say" in world.work()[REPO][0]["detail"] and world.models == []
+    owned.level["sam"] = "admin"
+    world.at += 1
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
+
+
+def test_an_order_changed_while_github_was_asked_is_paused_too(world, owned, monkeypatch):  # noqa: F811
+    owned.level["sam"] = "none"
+    asks, woken = world.host.administers, []
+
+    def slow(*a):
+        found = asks(*a)
+        put(world, owned.qa(), per_pr_usd=2)                              # the customer changes it meanwhile
+        return found
+    monkeypatch.setattr(world.host, "administers", slow)
+    world.host.channel.wake = woken.append
+    world.host.tick()
+    assert world.host.records(fresh=True)[REPO]["per_pr_usd"] == 2 and state(world) == "paused" and woken == []
+
+
+def test_a_host_set_up_after_the_sign_in_is_watched_too(world, tmp_path):  # noqa: F811
+    spaces, hosts = Workspaces(str(tmp_path / "w.db")), []
+    workspace = spaces.of({"via": "google", "id": "55"})
+    follow(spaces, lambda: hosts[0] if hosts else None)
+    assert world.host.before_look == []
+    hosts.append(world.host)
+    for _ in range(2):
+        spaces.set_agents(workspace, True, "op")
+    assert len(world.host.before_look) == 1
+    put(world, CustomerQA(world.host, workspace, OWNS, True, people=who))
+    world.host.tick()                                                     # this workspace never connected GitHub
+    assert state(world) == "paused"
+
+
+def test_a_customers_order_says_who_to_ask_about(world):  # noqa: F811
+    for people in (lambda: [], lambda: [(0, "sam")], lambda: [(101, "sam/../x")]):
+        with pytest.raises(qd.DeployError, match="connect GitHub again"):
+            put(world, CustomerQA(world.host, ANN, OWNS, True, people=people))
+    assert world.gh.orders == []
+    world.deploy()
+    assert "people" not in world.host.records(fresh=True)[REPO]
 
 
 def test_the_administrators_own_qa_is_never_stopped_by_it(world, owned):  # noqa: F811

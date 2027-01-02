@@ -35,7 +35,12 @@ Somebody who signs in with their own account uses the same page and the same wor
 
 Who is asking, and which repositories GitHub proved are theirs, comes from the customer's workspace (`runtime/workspaces.py`) and is worked out again on every request. A customer can look from the start, but can only start QA once an administrator has switched on agents for their workspace. Switching that off, or removing the customer, pauses their QA. Taking a repository out of the GitHub app, or uninstalling it, ends access within a minute, and each QA run asks GitHub again whether the app still has the repository before it starts.
 
-**Somebody who stops administering a repository** loses their QA there, also while the app stays installed on it. The host asks GitHub, as the app, whether anybody in the workspace still administers each repository their QA runs on: before its first look for work, and then once an hour. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. While GitHub can't be read, nothing is stopped, and the host asks again at its next look. So QA can go on for about an hour after the access ended, within its limits.
+**Somebody who stops administering a repository** loses their QA there, also while the app stays installed on it. Two places ask GitHub, as the app, whether anybody who deployed it still administers it:
+
+- **Each QA run**, before it pays for anything on that repository. If nobody does, or GitHub's answer isn't clear, that run skips it and the page says why.
+- **The host**, before its first look for work and then once an hour. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. While GitHub's answer isn't clear it pauses nothing, and asks again at its next look.
+
+GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. The signed, encrypted order carries that number and the user name of whoever is in the workspace.
 
 ## How it works
 

@@ -14,6 +14,7 @@ commands that the customer writes, beside keys that aren't theirs.
 from __future__ import annotations
 
 import re
+from functools import partial
 
 from .qa_deploy import WORKSPACE, DeployError
 
@@ -30,9 +31,11 @@ SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_
 
 
 class CustomerQA:
-    def __init__(self, qa, workspace: str, repositories, may_spend, again=None):
+    def __init__(self, qa, workspace: str, repositories, may_spend, again=None, people=None):
         """``may_spend``: whether their agents are switched on. A callable is asked again each time.
-        ``again`` gives ``repositories`` as they are now, for the last look before an order is sent."""
+        ``again`` gives ``repositories`` as they are now, for the last look before an order is sent.
+        ``people`` gives (GitHub id, login) of who is in this workspace, for each run to ask about."""
+        self._people = people or (lambda: [])
         if not WORKSPACE.fullmatch(workspace or ""):
             raise ValueError("a customer's QA needs their workspace")
         self._qa, self.workspace = qa, workspace
@@ -176,7 +179,7 @@ class CustomerQA:
                 rec = now.get(str(it["repository"]).lower())
                 if rec is not None and rec["state"] != "removed" and not self.set_up(rec):
                     raise DeployError(f"{rec['repository']}: {OTHERS}", 409)
-            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
+            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace, people=self._people())
         return self._start(send)
 
     def set_state(self, repository, state: str, actor: str = "", seen: float | None = None) -> dict:
@@ -196,7 +199,7 @@ class CustomerQA:
                 raise DeployError(OTHERS, 409)
             if rec["mode"] != "review":
                 raise DeployError(REVIEW_ONLY, 403)
-            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen, self._people())
         return self._start(send)
 
     def run_now(self) -> dict:
@@ -240,10 +243,13 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             continue
         try:
             if not any(qa.administers(rec, *who) for who in workspaces.github_accounts(rec["workspace"])):
-                qa.barred.add((name, rec["issued_at"]))             # never woken for again, even if the pause can't be sent
-                with qa.changing():                                 # no order of theirs comes between the two
+                with qa.changing():                                 # no order of theirs comes in between
                     workspaces.lapsed(rec["workspace"], name)       # first, so that it can't be resumed
-                    if qa.set_state(name, "paused", "administrator", rec["issued_at"])["failed"]:
+                    last = qa.records(fresh=True).get(name) or rec  # they may have changed it while GitHub was asked
+                    if last.get("workspace") != rec["workspace"] or last["state"] != "on":
+                        continue
+                    qa.barred.add((name, last["issued_at"]))        # never woken for again, even if the pause can't be sent
+                    if qa.set_state(name, "paused", "administrator")["failed"]:
                         continue
                 stopped.append(name)
             else:
@@ -256,12 +262,24 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
     return stopped
 
 
+def look(workspaces, qa, asked: dict) -> None:
+    stop_lapsed(workspaces, qa(), asked)
+
+
 def follow(workspaces, qa) -> None:
     """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
     for the host's deployments each time. Also, before each look for work, stop what they may no longer start."""
     from .workspaces import WorkspaceError
 
+    asked: dict = {}
+
+    def watch() -> None:
+        """Nobody's QA can start before their agents are switched on, so a host set up after this is found by then."""
+        if qa() is not None and not any(getattr(f, "args", None) == (workspaces, qa, asked) for f in qa().before_look):
+            qa().before_look.append(partial(look, workspaces, qa, asked))
+
     def changed(workspace: str, what: str) -> None:
+        watch()
         if qa() is None or what not in ("removed", "agents") or (what == "agents" and workspaces.may_run(workspace)):
             return
         try:
@@ -271,6 +289,4 @@ def follow(workspaces, qa) -> None:
         if failed:
             raise WorkspaceError("Saved, but this customer's QA may still be running: " + failed[0]["error"])
     workspaces.changed.append(changed)
-    if qa() is not None:
-        asked: dict = {}
-        qa().before_look.append(lambda: stop_lapsed(workspaces, qa(), asked))
+    watch()

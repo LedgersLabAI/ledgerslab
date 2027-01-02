@@ -205,7 +205,7 @@ def test_a_customer_goes_the_whole_way_and_reads_nothing_of_the_operators(page, 
     import json
 
     from runtime.qa_customers import CustomerQA
-    asked, view = [], {"qa": CustomerQA(world.host, "ws_" + "a" * 32, {(7, REPO)}, False)}
+    asked, view = [], {"qa": CustomerQA(world.host, "ws_" + "a" * 32, {(7, REPO)}, False, people=lambda: [(101, "sam")])}
 
     def answer(route, request):
         from urllib.parse import parse_qs, urlsplit
@@ -239,7 +239,7 @@ def test_a_customer_goes_the_whole_way_and_reads_nothing_of_the_operators(page, 
     press(page, "Next")
     page.wait_for_selector("text=isn’t switched on for your account yet")
     assert page.get_by_role("button", name="Deploy QA", exact=True).is_disabled() and world.gh.orders == []
-    view["qa"] = CustomerQA(world.host, "ws_" + "a" * 32, {(7, REPO)}, True)
+    view["qa"] = CustomerQA(world.host, "ws_" + "a" * 32, {(7, REPO)}, True, people=lambda: [(101, "sam")])
     words += page.inner_text("main")
     page.goto(site.base + "/#/agents")
     page.reload()

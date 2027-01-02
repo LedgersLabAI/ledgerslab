@@ -1349,7 +1349,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             from .qa_customers import CustomerQA
             return CustomerQA(jarvis.qa_deploy, mine.workspace, mine.repositories,
                               lambda: team["workspaces"].may_run(mine.workspace),
-                              lambda: getattr(self._reach(), "repositories", frozenset()))
+                              lambda: getattr(self._reach(), "repositories", frozenset()),
+                              lambda: team["workspaces"].github_accounts(mine.workspace))
 
         def _qa_deploy(self, act):
             """What it reads names repositories, and what it sends spends money: see ``_my_qa``."""

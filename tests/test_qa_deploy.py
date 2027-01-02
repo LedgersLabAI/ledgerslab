@@ -80,7 +80,9 @@ class GitHub:
             return None
         rest = path.removeprefix(f"/repos/{REPO}")
         if rest == "":
-            return {"default_branch": "main", "private": True, "language": "Python"}
+            return {"full_name": REPO, "default_branch": "main", "private": True, "language": "Python"}
+        if rest.startswith("/collaborators/"):
+            return {"permission": "admin", "user": {"id": 101, "login": rest.split("/")[2]}}
         if rest == "/pulls":
             return list(self.pulls.values()) if page == 1 else []
         if m := re.fullmatch(r"/pulls/(\d+)", rest):

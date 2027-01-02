@@ -24,7 +24,7 @@ from . import qa, qa_progress, qa_repos
 from .github_app import AppAuthError, select_installation
 from .mission_records import RecordError
 from .mission_run import MissionConfig
-from .qa_deploy import comments_on, lacks, read, reviewable
+from .qa_deploy import administers, comments_on, lacks, read, reviewable
 
 WORKFLOW = "qa-deployments.yml"
 EVENTS = frozenset({"workflow_dispatch", "schedule", "issue_comment"})
@@ -36,6 +36,7 @@ PASS_USD = 6.0
 CANT = "Can’t start"
 NO_SHARE = "deployed QA has no weekly amount yet (deployments_weekly_usd in LEDGERSLAB)"
 SHARE_FULL = "the week’s amount for all deployed QA is used up"
+NOT_THEIRS = "nobody in this account administers it on GitHub any more"
 LAYER_FULL = "the AJ LLM Layer’s own limit for this week is used up"
 
 
@@ -127,6 +128,17 @@ def refuse(repo: str, why: str) -> list[dict]:
     return [{"status": "error", "detail": why}]
 
 
+def not_theirs(gh, rec: dict) -> str | None:
+    """A customer's QA reviews only while somebody who deployed it administers the repository. The
+    host pauses it too, but this holds also when that pause couldn't be sent."""
+    if not rec.get("workspace"):
+        return None
+    try:
+        return None if any(administers(gh, rec["repository"], *who) for who in rec["people"]) else NOT_THEIRS
+    except Exception:  # noqa: BLE001  unclear: nothing is paid for, and the next run asks again
+        return "GitHub didn’t say who administers it. QA asks again on its next run"
+
+
 def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halted, redact=None, transport=None,
             max_steps: int = 40, ends: float | None = None, now: float | None = None, qa_run=None) -> dict:
     """One pass over every deployment that is on. One repository's trouble never stops the rest."""
@@ -167,6 +179,9 @@ def run_all(env, orders: Orders, app, *, policy, secret: bytes, state: str, halt
         room = min(rec["weekly_usd"], spent[repo] + week_share(policy) - sum(spent.values()))
         if room <= spent[repo]:
             out[repo] = refuse(repo, "its weekly limit is reached" if spent[repo] >= rec["weekly_usd"] else SHARE_FULL)
+            continue
+        if why := not_theirs(clients[repo][1], rec):
+            out[repo] = refuse(repo, why)
             continue
         try:
             installation, gh = clients[repo]
