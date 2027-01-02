@@ -1044,6 +1044,8 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token, env=os.en
     if jarvis.qa_deploy is not None:
         if jarvis.missions is not None:
             jarvis.missions.on_disabled = jarvis.qa_deploy.project_off
+        from .qa_customers import watch
+        watch(jarvis.qa_deploy, lambda: jarvis.workspaces)
         jarvis.qa_deploy.start()
     jarvis.start()
     return jarvis, Voice(urllib_transport)

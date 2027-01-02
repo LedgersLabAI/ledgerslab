@@ -19,12 +19,13 @@ import dataclasses
 import logging
 import os
 import time
+from functools import partial
 
 from . import qa, qa_progress, qa_repos
 from .github_app import AppAuthError, select_installation
 from .mission_records import RecordError
 from .mission_run import MissionConfig
-from .qa_deploy import administers, comments_on, lacks, read, reviewable
+from .qa_deploy import administers, anybody, comments_on, lacks, read, reviewable
 
 WORKFLOW = "qa-deployments.yml"
 EVENTS = frozenset({"workflow_dispatch", "schedule", "issue_comment"})
@@ -134,7 +135,7 @@ def not_theirs(gh, rec: dict) -> str | None:
     if not rec.get("workspace"):
         return None
     try:
-        return None if any(administers(gh, rec["repository"], *who) for who in rec["people"]) else NOT_THEIRS
+        return None if anybody(partial(administers, gh, rec["repository"]), rec["people"]) else NOT_THEIRS
     except Exception:  # noqa: BLE001  unclear: nothing is paid for, and the next run asks again
         return "GitHub didn’t say who administers it. QA asks again on its next run"
 

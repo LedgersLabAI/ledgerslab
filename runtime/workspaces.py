@@ -282,14 +282,20 @@ class Workspaces:
                 "SELECT github_id, login FROM github_accounts JOIN members USING (provider, account_id)"
                 " WHERE workspace=? ORDER BY joined", (workspace,))]
 
-    def lapsed(self, workspace: str, repository: str) -> None:
+    def lapsed(self, workspace: str, repository: str, since: float) -> bool:
         """GitHub, asked as the App, says nobody here administers this repository any
-        more: the earlier answer ends now, not when ``PROOF_SECONDS`` have passed."""
+        more: the earlier answer ends now, not when ``PROOF_SECONDS`` have passed. False, and nothing
+        ends, when somebody here proved it again after ``since``, when the App began to ask."""
         with self._write() as db:
+            if db.execute("SELECT 1 FROM proofs JOIN members USING (provider, account_id)"
+                          " WHERE repository=? AND members.workspace=? AND checked_at>=?",
+                          (repository.lower(), workspace, since)).fetchone():
+                return False
             db.execute("DELETE FROM proofs WHERE repository=? AND EXISTS (SELECT 1 FROM members m WHERE m.workspace=?"
                        " AND m.provider=proofs.provider AND m.account_id=proofs.account_id)", (repository.lower(), workspace))
             self._free(db, workspace)
             self._note(db, workspace, "administration_ended", "github", repository=repository.lower())
+        return True
 
 
 def _pages(ask, path: str, key: str) -> list[dict]:

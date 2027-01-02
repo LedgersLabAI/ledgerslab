@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from functools import partial
 
-from .qa_deploy import WORKSPACE, DeployError
+from .qa_deploy import WORKSPACE, DeployError, anybody
 
 NOT_YOURS = "That repository isn't connected to your account. Connect it on GitHub, then try again."
 NOT_ON = "QA isn't switched on for your account yet, so you can't start it just now."
@@ -242,9 +242,11 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
         if 0 <= now - asked.get(key, -ADMIN_S) < ADMIN_S:
             continue
         try:
-            if not any(qa.administers(rec, *who) for who in workspaces.github_accounts(rec["workspace"])):
+            since = workspaces.clock()
+            if not anybody(partial(qa.administers, rec), workspaces.github_accounts(rec["workspace"])):
                 with qa.changing():                                 # no order of theirs comes in between
-                    workspaces.lapsed(rec["workspace"], name)       # first, so that it can't be resumed
+                    if not workspaces.lapsed(rec["workspace"], name, since):     # first, so that it can't be resumed
+                        continue                                    # proved again meanwhile: asked again at the next look
                     last = qa.records(fresh=True).get(name) or rec  # they may have changed it while GitHub was asked
                     if last.get("workspace") != rec["workspace"] or last["state"] != "on":
                         continue
@@ -262,24 +264,23 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
     return stopped
 
 
-def look(workspaces, qa, asked: dict) -> None:
-    stop_lapsed(workspaces, qa(), asked)
+def watch(qa, workspaces) -> None:
+    """Called once for each host, when it is made: before every look for work it stops what customers may
+    no longer start. ``workspaces`` is called each time, because the sign-in is set up after the host."""
+    asked: dict = {}
+
+    def look() -> None:
+        if workspaces() is not None:
+            stop_lapsed(workspaces(), qa, asked)
+    qa.before_look.append(look)
 
 
 def follow(workspaces, qa) -> None:
     """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
-    for the host's deployments each time. Also, before each look for work, stop what they may no longer start."""
+    for the host's deployments each time."""
     from .workspaces import WorkspaceError
 
-    asked: dict = {}
-
-    def watch() -> None:
-        """Nobody's QA can start before their agents are switched on, so a host set up after this is found by then."""
-        if qa() is not None and not any(getattr(f, "args", None) == (workspaces, qa, asked) for f in qa().before_look):
-            qa().before_look.append(partial(look, workspaces, qa, asked))
-
     def changed(workspace: str, what: str) -> None:
-        watch()
         if qa() is None or what not in ("removed", "agents") or (what == "agents" and workspaces.may_run(workspace)):
             return
         try:
@@ -289,4 +290,3 @@ def follow(workspaces, qa) -> None:
         if failed:
             raise WorkspaceError("Saved, but this customer's QA may still be running: " + failed[0]["error"])
     workspaces.changed.append(changed)
-    watch()

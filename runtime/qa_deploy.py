@@ -309,6 +309,21 @@ def administers(gh, repository: str, github_id: int, login: str) -> bool:
     return may == "admin"
 
 
+def anybody(ask, people) -> bool:
+    """Whether ``ask(id, login)`` is true for anybody. An unclear answer about one of them only
+    counts, and is raised, when it is true for nobody else."""
+    unclear = None
+    for who in people:
+        try:
+            if ask(*who):
+                return True
+        except Exception as exc:  # noqa: BLE001
+            unclear = exc
+    if unclear is not None:
+        raise unclear
+    return False
+
+
 # ------------------------------------------------------------------ the host ---
 
 class QADeployments:

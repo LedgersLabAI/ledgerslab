@@ -18,7 +18,7 @@ import pytest
 
 from runtime import qa_deploy as qd
 from runtime.jarvis_qa import customer_asks
-from runtime.qa_customers import CustomerQA, follow, pause_workspace
+from runtime.qa_customers import CustomerQA, follow, pause_workspace, watch
 from runtime.workspaces import Reach, WorkspaceError, Workspaces
 from tests.test_jarvis import make_jarvis
 from tests.test_qa_deploy import REPO, pem, world  # noqa: F401  fixtures
@@ -377,6 +377,7 @@ def owned(world, tmp_path):  # noqa: F811
     workspace = spaces.of(person)
     spaces.set_agents(workspace, True, "op")
     follow(spaces, lambda: world.host)
+    watch(world.host, lambda: spaces)
     gh = SimpleNamespace(people={101: "sam"}, level={"sam": "admin"}, asked=[], ids={"sam": 101}, unread=None)
     answer = world.gh.answer
 
@@ -395,6 +396,8 @@ def owned(world, tmp_path):  # noqa: F811
         return answer(method, path, query, data)
     world.gh.answer, spaces.app = also, lambda: world.app
     spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
+    gh.connect = lambda: spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
+    gh.spaces, gh.workspace = spaces, workspace
     gh.qa = lambda: CustomerQA(world.host, *[getattr(spaces.reach(person, world.missions.registry), k) for k in ("workspace", "repositories")],
                                lambda: spaces.may_run(workspace), lambda: spaces.reach(person, world.missions.registry).repositories,
                                lambda: spaces.github_accounts(workspace))
@@ -521,18 +524,48 @@ def test_an_order_changed_while_github_was_asked_is_paused_too(world, owned, mon
     assert world.host.records(fresh=True)[REPO]["per_pr_usd"] == 2 and state(world) == "paused" and woken == []
 
 
-def test_a_host_set_up_after_the_sign_in_is_watched_too(world, tmp_path):  # noqa: F811
-    spaces, hosts = Workspaces(str(tmp_path / "w.db")), []
-    workspace = spaces.of({"via": "google", "id": "55"})
-    follow(spaces, lambda: hosts[0] if hosts else None)
-    assert world.host.before_look == []
-    hosts.append(world.host)
+def test_access_given_back_while_github_was_asked_is_kept(world, owned, monkeypatch):  # noqa: F811
+    """The answer that they don't administer it is older than GitHub's answer to them that they do."""
+    asks, again = world.host.administers, []
+
+    def slow(*a):
+        found = asks(*a)
+        if not again:
+            again.append(world.at)
+            world.at += 6
+            owned.connect()
+            owned.level["sam"] = "admin"
+            put(world, owned.qa(), per_pr_usd=2)
+        return found
+    owned.level["sam"] = "none"
+    monkeypatch.setattr(world.host, "administers", slow)
     for _ in range(2):
-        spaces.set_agents(workspace, True, "op")
-    assert len(world.host.before_look) == 1
-    put(world, CustomerQA(world.host, workspace, OWNS, True, people=who))
-    world.host.tick()                                                     # this workspace never connected GitHub
+        world.host.tick()
+        assert state(world) == "on" and owned.qa().repositories == frozenset(OWNS) and not world.host.barred
+
+
+def test_a_host_made_before_the_sign_in_checks_what_is_already_deployed(world, owned):  # noqa: F811
+    """A restart: the customer is already switched on and nothing about them changes."""
+    made, later = qd.QADeployments(world.missions, world.channel, [], world.host.key, world.events, clock=lambda: world.at), []
+    made.sleep = lambda s: None
+    watch(made, lambda: later[0] if later else None)
+    owned.level["sam"] = "none"
+    made.tick()
+    assert state(world) == "on"                                           # no sign-in yet, so nobody to ask about
+    later.append(owned.spaces)
+    made.tick()
     assert state(world) == "paused"
+
+
+def test_one_unclear_answer_does_not_hide_a_member_who_administers_it():
+    def ask(who, login):
+        if login == "odd":
+            raise OSError
+        return login == "sam"
+    assert qd.anybody(ask, [(1, "odd"), (2, "sam")]) is True
+    assert qd.anybody(ask, [(3, "ann")]) is False and qd.anybody(ask, []) is False
+    with pytest.raises(OSError):
+        qd.anybody(ask, [(1, "odd"), (3, "ann")])
 
 
 def test_a_customers_order_says_who_to_ask_about(world):  # noqa: F811
