@@ -144,7 +144,7 @@
   function Threads(box) {
     const canvas = document.createElement("canvas"), g = canvas.getContext("2d"), still = matchMedia("(prefers-reduced-motion: reduce)"), now = () => performance.now() / 1000;
     canvas.className = "lv-flow"; canvas.setAttribute("aria-hidden", "true"); box.prepend(canvas);
-    let list = new Map(), W = 0, H = 0, frame = 0, last = 0;
+    let list = new Map(), W = 0, H = 0, frame = 0, last = 0, cost = 0, lean = false;
     const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
     // ``want``: [{key, x, y, lane, over, out, colours: [[r, g, b]]}]. A new one grows, one that is gone flashes and fades, the rest carry on.
     function set(want, where) {
@@ -156,9 +156,10 @@
       for (const [key, s] of list) if (!next.has(key) && !still.matches && (!s.gone || t - s.gone < END)) next.set(key, {...s, gone: s.gone || t});
       list = next; cancelAnimationFrame(frame); if (still.matches) paint(1e6); else run();
     }
-    function run() { const t = now(); frame = requestAnimationFrame(run); if (document.hidden || t - last < 1 / 40) return; last = t; paint(t); }
+    function run() { const t = now(); frame = requestAnimationFrame(run); if (document.hidden || t - last < Math.max(1 / 40, cost * 3)) return; last = t; paint(t);
+      cost += (now() - t - cost) * .1; if (cost > .012) lean = true; }       // a slow computer gets finer threads, and fewer frames, before anything else slows down
     function paint(t) {
-      const dpr = canvas.dpr, many = list.size > 12; g.setTransform(dpr, 0, 0, dpr, EDGE * dpr, 0); g.clearRect(-EDGE, 0, W + EDGE, H); g.globalCompositeOperation = "lighter"; g.lineCap = "round";
+      const dpr = canvas.dpr, many = lean || list.size > 12; g.setTransform(dpr, 0, 0, dpr, EDGE * dpr, 0); g.clearRect(-EDGE, 0, W + EDGE, H); g.globalCompositeOperation = "lighter"; g.lineCap = "round";
       const blue = [70, 170, 255], glow = (x, y, r, stops) => { const G = g.createRadialGradient(x, y, 0, x, y, r); for (const [at, c, a] of stops) G.addColorStop(at, `rgba(${c},${Math.max(0, a)})`); g.fillStyle = G; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); };
       for (const [key, s] of list) {
         if (s.gone && t - s.gone > END) { list.delete(key); continue; }
