@@ -1,4 +1,5 @@
 """QA works on several pull requests at once, inside one set of limits, and its fixes get further."""
+import re
 import threading
 from types import SimpleNamespace
 
@@ -220,6 +221,24 @@ def test_a_waiting_pass_is_never_replaced_by_a_newer_one():
     block = text.split("group: ledgerslab-qa\n", 1)[1].split("    steps:", 1)[0]
     assert "\n      queue: max\n" in block
     assert "cancel-in-progress: false" in block      # GitHub refuses queue: max with true
+
+
+def test_a_pass_that_waited_uses_the_code_main_has_when_its_turn_comes():
+    """A run queued before a release kept the old code when its turn came an hour later (#453)."""
+    from pathlib import Path
+    text = (Path(__file__).parents[1] / ".github/workflows/ledgerslab.yml").read_text()
+    job = text.split("\n  qa:\n", 1)[1]
+    gate, rest = job.split("    steps:\n", 1)
+    steps = re.split(r"\n  [a-z-]+:\n", rest)[0]                 # this job's only
+    rule = gate.split("if: >-\n", 1)[1].split("    runs-on:", 1)[0].strip()
+    assert rule.startswith("github.ref == 'refs/heads/main' && ")      # never another branch's code
+    alone = re.sub(r"\([^()]*\)", "", re.sub(r"\([^()]*\)", "", rule))
+    assert "||" not in alone                                     # and nothing goes round it
+    first, *others = [s for s in re.split(r"\n(?=      - )", "\n" + steps) if "actions/checkout@" in s]
+    assert not others and "repository:" not in first
+    assert re.search(r"\n          ref: (refs/heads/)?main\n", first)
+    assert "\n          persist-credentials: false\n" in first
+    assert steps.index("git rev-parse HEAD") > steps.index("actions/checkout@")      # the log names what runs
 
 
 def test_a_model_that_would_think_its_reply_away_is_asked_for_less(monkeypatch):

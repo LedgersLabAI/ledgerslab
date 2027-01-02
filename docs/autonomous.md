@@ -326,6 +326,12 @@ task's journal on the issue:
   each one uses a step. Every call is still charged to the task budget.
   Autonomous code tasks get 40 steps per agent run; spend stays capped by the
   task budget and the weekly ceiling.
+- **Only one action in a reply counts.** It is the first one in a code fence, or
+  else the first one. Any other action, and whatever a model writes after the one
+  that counts (such as made-up results), is not carried out and not kept in the
+  conversation, where every later call would pay for it again. If another action
+  was left out, the model is told. It is also told when the text left out only
+  mentions the `"action"` key: a needless reminder does less harm than a missing one.
 - **Reasons are signed and shown in Quadrahelm.** Each `passed`, `rejected` and
   `failed` record carries the counts of unreadable replies (`unreadable`), of
   actions the runtime refused (`refused`: `safeguard`, `protected`,
@@ -356,9 +362,10 @@ task's journal on the issue:
   end with them passing, so if they fail or run out of time the task pauses as
   `tests-fail-first`, naming up to three failing files. No model is asked and no
   attempt is used. Label a task `tests:failing` when its work is to repair them.
-  A project with no tests yet goes ahead. A revision of a build, and an
+  A project with no tests yet goes ahead. A [big team](eamaol-elastic.md) is
+  checked once, when its plan is made. A revision of a build, and an
   attempt that resumes saved work, skip this check; a build that starts again
-  from `staging` doesn't, in any round. Agent teams (`elastic.py`) don't have it.
+  from `staging` doesn't, in any round.
 - **Builder failover.** When the builder uses all 3 build attempts without a
   result, or gives up once (`BUILD_GAVE_UP_ATTEMPTS`), the build goes to a
   vendor that has not failed this task, at most twice per task

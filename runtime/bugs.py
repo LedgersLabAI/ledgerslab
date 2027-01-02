@@ -40,6 +40,7 @@ PAGE_KINDS = ("TypeError", "ReferenceError", "RangeError", "SyntaxError", "EvalE
 CODE_FAULTS = (ArithmeticError, AssertionError, AttributeError, LookupError, NameError, RecursionError,
                TypeError, sqlite3.Error)
 VIEWS = frozenset({
+    "admin",
     "dashboard", "deploy", "needs-you", "agents", "tasks", "prs", "qa", "runs", "learning", "journal",
     "ledger", "controls", "guide", "missions", "connect-github", "projects", "map", "replay", "performance",
     "memory", "settings", "command",

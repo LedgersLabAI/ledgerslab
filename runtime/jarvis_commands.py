@@ -17,6 +17,7 @@ import time
 import unicodedata
 from datetime import datetime, timezone
 from .budget import BudgetRefused
+from .jarvis_brain import wants_home
 from .providers import ANOTHER_COMPANY, ProviderError, company_choice, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.commands")
@@ -55,6 +56,8 @@ ABOUT_SWITCH = re.compile(
     r"|(?:what(?:'s|’s| is)|tell me|show me) (?:the )?(?:state|status) of " + _SWITCH +
     r"|what(?:'s|’s| is) " + _SWITCH + r"(?:'s|’s)?(?: (?:state|status|set to|doing))?|what does " + _SWITCH + r" do|how is " + _SWITCH + ")"
     r"(?: (?:right now|now|at the moment|today|yet|please))?\s*[.?!]*", re.I)
+# An order for a task, said together with "go home": the task's order is the one to answer.
+WITH_HOME = re.compile(r"#?\d|\b(?:pause|resume|unpause|stop working|continue|(?:de)?prioriti[sz]e|priority|mark|label|(?:release|remove|clear|lift) the hold|put .* on hold)\b")
 # Words that ask for the emergency stop. One list, for a message of its own and for a clause beside a task.
 ASKS_STOP = re.compile(r"\b(emergency stop|(?:stop|halt) all (?:of (?:it|them)|(?:the )?(?:development|work|agents))|(?:stop|halt) the agents"
                        r"|stop everything|kill switch|halt everything)\b", re.I)
@@ -779,7 +782,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     # it is free, and it works when no model answers. A new task's words and the emergency stop are never read as this.
     if not CARRIES_WORDS.match(text) and not ASKS_STOP.search(low):
         from . import jarvis_qa
-        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out)) is not None:
+        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out, owner=owner)) is not None:
             return asked
 
     # -- the brain: with a language model configured, it reads first and may
@@ -791,7 +794,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
             result = brain.think(jarvis, text, state, context or {},
                                  lambda command: respond(jarvis, command, context, can_write, name,
                                                          owner, _brain=False))
-            for key in ("ui", "proposal", "subject", "understood_as"):
+            for key in ("ui", "proposal", "subject", "understood_as", "question"):
                 if key in result:
                     out[key] = result[key]
             out["reply"] = result.get("reply", "")
@@ -831,9 +834,10 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         ui("fullscreen")
         out["reply"] = "Going full screen."
         return out
-    if not carries and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
-        ui("navigate", href="/admin")
-        out["reply"] = "Opening the Control Centre."
+    home = not carries and wants_home(low)
+    if not carries and not home and re.search(r"\b(control cent(re|er)|kill switch panel|admin)\b", low) and re.search(r"\b(open|show|go)\b", low):
+        ui("section", section="admin")
+        out["reply"] = "Here's Admin."
         return out
     if not carries and re.search(r"\b(replay|time machine|history)\b", low) and re.search(r"\b(show|open|start|play)\b", low):
         ui("section", section="replay")
@@ -1041,6 +1045,12 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
                        f"#{task['number']} by adding the `{label}` label" + (f" in place of `{', '.join(replace)}`" if replace else "") + ". The runtime gives it the next "
                        f"{'review' if role == 'reviewer' else 'build (the first build only)'} stage, unless {AGENT_NAME[vendor]} already "
                        "worked on this change: no model reviews its own work, and budgets still apply.")
+
+    # -- home: only once nothing else was asked for, the emergency stop above all ----
+    if home and not WITH_HOME.search(low):
+        ui("home")
+        out["reply"] = "Here's everything."
+        return out
 
     # -- task controls -----------------------------------------------------------
     control = None
@@ -1314,6 +1324,8 @@ class Assistant:
 
     def answer(self, question, state, context, attachment=None):
         from .budget import CALL_ATTRIBUTION
+        from .jarvis_brain import for_model, known_id
+        state = for_model(state)
         compact = {
             "summary": state["summary"],
             "projects": [{k: p.get(k) for k in ("name", "status", "counts")} for p in state["projects"]],
@@ -1322,7 +1334,7 @@ class Assistant:
                       for t in state["tasks"][:40]],
             "agents": [{k: a.get(k) for k in ("name", "peer", "vendor", "models", "availability",
                                                 "completed", "rejected")} for a in state["agents"]],
-            "selected": context.get("selected"),
+            "selected": known_id(context.get("selected"), state),
         }
         system = ("You are Quadrahelm, the British-voiced command centre for Ledger's Lab's AI engineering workforce. "
                   "Answer in at most three short spoken sentences, using only the JSON state provided. "

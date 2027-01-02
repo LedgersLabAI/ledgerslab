@@ -66,7 +66,11 @@ ID_COLUMN = {"github": "github_id", "google": "google_sub"}
 
 # The only routes a member may reach. Everything else needs an administrator.
 MEMBER_PATHS = frozenset({"/", "/team.js", "/team.css", "/api/team/me", "/api/workspace", "/api/workspace/refresh",
-                          "/auth/github/link", "/logout"})
+                          "/auth/github/link", "/logout",
+                          # QA on their own repositories: each answers from CustomerQA (qa_customers.py), never the operator's.
+                          "/team-qa.js", "/team-qa.css", "/qa-deploy.js", "/qa-deploy.css", "/api/jarvis/github/repositories",
+                          "/api/jarvis/qa/deployments", "/api/jarvis/qa/deployments/results",
+                          "/api/jarvis/qa/deployments/repository", "/api/jarvis/qa/deployments/live"})
 SIGNUPS_A_DAY = 200  # with open sign-up: a flood of new accounts stops here
 
 

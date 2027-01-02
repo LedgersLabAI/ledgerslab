@@ -184,6 +184,11 @@ def test_http_only_serves_safe_read_routes(tmp_path):
             assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
             assert response.headers["Cache-Control"] == "no-store"
             assert b"Control Tower" in response.read()
+            # Admin sits inside Quadrahelm's own page, and inside nobody else's.
+            client.request("GET", "/admin")
+            response = client.getresponse()
+            assert "frame-ancestors 'self'" in response.headers["Content-Security-Policy"] and response.headers["X-Frame-Options"] == "SAMEORIGIN"
+            response.read()
             for method, route, headers, code in (
                 ("POST", "/api/task", {}, 405),
                 ("GET", "/api/task?project=Observatory&number=%2Fsecrets", {}, 400),

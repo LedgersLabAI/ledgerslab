@@ -1,16 +1,25 @@
 """Before a builder is paid, the project's own tests must pass on the unchanged checkout (#354)."""
+import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from runtime import elastic_cli
 from runtime.__main__ import pause_advice, pause_class
+from runtime.bench import BENCH_DIR, is_held_out
 from runtime.budget import Budget
+from runtime.elastic import BUILD, VERIFY, ElasticQueue
+from runtime.elastic_run import ElasticRefused
 from runtime.github_app import AppAuthError
 from runtime.handover import Handover, Journal, task_digest
 from runtime.live_pilot import RED_LABEL, STAGING, PilotRunner, advance_pilot, failing_files
+from runtime.projects import OWN_TESTS, dispatch_project
+from runtime.qa import PLAIN_PYTEST
 from runtime.store import Store
-from runtime.workspace import NeedsPerson
+from runtime.workspace import NeedsPerson, Workspace, WorkspaceError, is_safeguard
 from tests.test_caliber_agent import REPO, remote  # noqa: F401
 from tests.test_live_pilot import AUTHOR, LOGIN, PROJECT, SECRET
 from tests.test_recovery import Scripted, _staging, team
@@ -171,3 +180,113 @@ def test_a_builder_that_did_not_give_up_is_not_called_impossible(remote, monkeyp
         task.advance()
     out = task.advance()
     assert out["failovers"] == [{"from": "google", "to": "openai"}] and out["stage_failed"] == "ready"
+
+
+# -- big teams (runtime/elastic_cli.py): once, when the plan is made ---------
+class Plan:
+    """``elastic fanout`` or ``enqueue`` on a real checkout, with the money and GitHub stood in for."""
+
+    def __init__(self, remote, monkeypatch, tmp_path, command, labels=(), during=lambda: None):  # noqa: F811
+        self.store, self.out, self.checkouts = Store(), tmp_path / "plan.json", []
+        self.issue = {"id": 70, "number": 7, "user": {"id": AUTHOR}, "title": "Two parts", "body": "- a `a.py`\n- b `b.py`\n\nBudget: $8",
+                      "labels": [{"name": x} for x in labels]}
+        gh = SimpleNamespace(repo=REPO, git_auth_header=lambda: None, secret_values=lambda: [])
+        self.ctx = SimpleNamespace(gh=gh, secret=SECRET, policy=SimpleNamespace(weekly_cap=100.0),
+                                   project=replace(PROJECT, test_command=f'{sys.executable} -B -c "{command}"'))
+        clone = Workspace.clone.__func__
+
+        def checkout(cls, url, branch, *a, **kw):
+            assert (url, branch) == (f"https://github.com/{PROJECT.repository}.git", PROJECT.base_branch)
+            ws = clone(cls, str(remote), "main", *a, allow_local=True, **kw)
+            self.checkouts.append(ws.root)
+            during()
+            return ws
+        monkeypatch.setattr(Workspace, "clone", classmethod(checkout))
+        monkeypatch.setattr(elastic_cli, "setup", lambda env: self.ctx)
+        monkeypatch.setattr(elastic_cli, "_providers", lambda *a, **kw: (None, [], 100.0, None, None))
+        monkeypatch.setattr(elastic_cli, "open_queue", lambda *a, **kw: ElasticQueue(self.store))
+        monkeypatch.setattr(elastic_cli, "_issue", self.read)
+        for name, value in {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "LEDGERSLAB_WORKER_POOL": "render",
+                            "LEDGERSLAB_WORKER_POOL_MAX": "4"}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setenv("LEDGERSLAB_TEST_IMAGE", "image")
+        monkeypatch.setattr(Workspace, "_run_isolated",          # no Docker here: run it directly
+                            lambda ws, command, env, timeout: Workspace(ws.root).run(command, timeout))
+
+    def read(self, ctx, number, digest=None):
+        if digest is not None and digest != task_digest(REPO, self.issue):
+            raise ElasticRefused("the task changed after it was planned: plan it again")
+        return dict(self.issue)
+
+    def run(self, command):
+        return elastic_cli.cli(SimpleNamespace(elastic_cmd=command, issue=7, out=str(self.out), state=":memory:"))
+
+    def planned(self):
+        queued = self.store.db.execute("SELECT COUNT(*) FROM elastic_subtasks").fetchone()[0] \
+            if self.store.db.execute("SELECT 1 FROM sqlite_master WHERE name='elastic_subtasks'").fetchone() else 0
+        return self.out.exists() or queued > 0
+
+
+@pytest.mark.parametrize("command", ["fanout", "enqueue"])
+def test_a_big_team_is_not_planned_while_the_tests_already_fail(remote, monkeypatch, tmp_path, capsys, command):  # noqa: F811
+    plan = Plan(remote, monkeypatch, tmp_path, "print('FAILED tests/test_x.py::t - secret'); raise SystemExit(1)")
+    assert plan.run(command) == 2 and not plan.planned()
+    said = capsys.readouterr().err                       # the workflow hides stdout
+    assert "tests fail here before any change (exit code 1: tests/test_x.py)" in said and "secret" not in said
+    assert len(plan.checkouts) == 1 and not plan.checkouts[0].exists()
+
+
+@pytest.mark.parametrize("command", ["fanout", "enqueue"])
+@pytest.mark.parametrize("code, labels, checkouts", [("pass", (), 1), ("raise SystemExit(1)", (RED_LABEL,), 0)])
+def test_a_big_team_is_planned_when_they_pass_or_it_is_to_repair_them(
+        remote, monkeypatch, tmp_path, command, code, labels, checkouts):  # noqa: F811
+    plan = Plan(remote, monkeypatch, tmp_path, code, labels)
+    assert plan.run(command) == 0 and plan.planned() and len(plan.checkouts) == checkouts
+
+
+@pytest.mark.parametrize("command", ["fanout", "enqueue"])
+def test_a_task_edited_while_its_tests_ran_is_not_planned(remote, monkeypatch, tmp_path, command):  # noqa: F811
+    plan = Plan(remote, monkeypatch, tmp_path, "pass", during=lambda: plan.issue.update(body="- c `c.py`"))
+    assert plan.run(command) == 2 and not plan.planned()
+
+
+def test_a_big_team_runs_tests_only_in_the_container(remote, monkeypatch, tmp_path, capsys):  # noqa: F811
+    plan = Plan(remote, monkeypatch, tmp_path, "pass")
+    monkeypatch.delenv("LEDGERSLAB_TEST_IMAGE")
+    plan.ctx.project = replace(plan.ctx.project, test_image=None)
+    assert plan.run("fanout") == 2 and not plan.planned()
+    assert "only in the isolated container" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("role", [BUILD, VERIFY])
+def test_no_agent_of_a_big_team_can_read_a_held_out_task(remote, monkeypatch, tmp_path, role):  # noqa: F811
+    plan, given = Plan(remote, monkeypatch, tmp_path, "pass"), {}
+    monkeypatch.setattr(elastic_cli, "make_agent_fn", lambda *a, **kw: given.update(kw))
+    plan.ctx.login = LOGIN
+    elastic_cli._agent_fn(plan.ctx, SimpleNamespace(rebuild_base=lambda claim: None, subtasks=lambda task: []),
+                          plan.issue, None, live=None)
+    head = subprocess.run(["git", "rev-parse", "main"], cwd=remote, capture_output=True, text=True).stdout.strip()
+    ws = given["workspace"](SimpleNamespace(role=role), {"task": "t", "depends_on": "[]", "branch": PROJECT.base_branch,
+                                                         "head_sha": head})
+    try:
+        secret = next(p.name for p in BENCH_DIR.iterdir() if is_held_out(p.name))
+        path = ws.root / "bench" / "tasks" / secret / "task.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("the exam")
+        with pytest.raises(WorkspaceError):
+            ws.read(f"bench/tasks/{secret}/task.md")
+        assert secret not in ws.list("bench/tasks") and ws.governance is is_safeguard and ws.test_image == "image"
+    finally:
+        ws.remove()
+
+
+def test_this_repositorys_tests_run_four_files_at_a_time_in_an_image_that_can():
+    """One file at a time they took most of the time a test run may have."""
+    env = {"LEDGERSLAB_REPOSITORY": REPO, "LEDGERSLAB_TEST_IMAGE": "sha256:" + "a" * 64,
+           "CALIBER_REPOSITORY": "someone/else", "CALIBER_TEST_IMAGE": "sha256:" + "b" * 64}
+    command = dispatch_project("ledgerslab", env).test_command
+    assert command == OWN_TESTS and "--numprocesses=4 --dist=loadfile" in command
+    assert PLAIN_PYTEST.search(command)                 # QA may still add a pull request's own test files
+    pinned = (Path(__file__).resolve().parents[1] / ".github/pilot-requirements.txt").read_text()
+    assert "\npytest-xdist==" in pinned and "\nexecnet==" in pinned
+    assert dispatch_project("caliber", env).test_command is None      # its tests may not be safe side by side
