@@ -133,7 +133,7 @@ Everything the server takes a POST on. Signing in through Google or GitHub is a 
 | `/api/jarvis/bugs/mark` | Marks a bug | `PERSON` |
 | `/api/jarvis/bugs/report` | Notes an error the page had | `PERSON` |
 | `/api/jarvis/command` | Answers a question with a paid model. An action is only proposed, never done | `PERSON`, `PAID` |
-| `/api/jarvis/confirm` | Carries out one proposed action | `PERSON`, `ISSUES` |
+| `/api/jarvis/confirm` | Carries out one proposed action | `PERSON`, `ISSUES`, `SIGNED` |
 | `/api/jarvis/me` | What Quadrahelm remembers about the administrator | `PERSON` |
 | `/api/jarvis/missions/plan` | Plans a mission | `PERSON` |
 | `/api/jarvis/missions/start` | Starts a mission's tasks | `PERSON`, `SIGNED` |
