@@ -16,6 +16,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Founding Bible](docs/AGENTIC_PLATFORM_VISION.md): the canonical strategic reference
 - [Introduction for collaborators](docs/collaborators.md): for people and AI models joining the work
 - [Shared agent protocol](docs/agent-protocol.md): how several agent sessions build, review and merge at once
+- [How agents start, and what they can change](docs/agent-entry-points.md): every entry point, its effects and its gate
 - [Engineering rules](AGENTS.md)
 - [Autonomous execution](docs/autonomous.md)
 - [Watchdog and alerts](docs/watchdog.md)
