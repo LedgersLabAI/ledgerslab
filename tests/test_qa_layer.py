@@ -158,6 +158,8 @@ def test_a_fixer_thinks_less_on_each_turn_and_reviewers_as_before():
     qa.run(ctx)
     assert seen and [r["effort"] for r in layer.paid][:2] == ["medium", "low"]
     assert all(p.effort == "medium" for p in providers)          # a copy: the next review is unchanged
+    low = qa_layer.for_turns(providers[0])
+    assert all(getattr(low, k) is getattr(providers[0], k) for k in ("budget", "watch", "_last"))
     same = providers[0]
     same.effort = None
     assert qa_layer.for_turns(same) is same                      # the maker's own default is left alone
