@@ -969,7 +969,15 @@ def cmd_tower(args) -> int:
                       refresh_seconds=45 if token else 90)
         env = dict(os.environ)
         if args.hosted:
-            from .hosting import not_on_ledger_disk, tenant_root
+            from .hosting import in_temporary_folder, left_behind, not_on_ledger_disk, tenant_root
+            old = left_behind(args.state, env)
+            if old:
+                _emit({"warning": "connections and missions are now kept beside the ledger, and earlier ones "
+                                  "are still in the old folder: copy its files across, or set "
+                                  "LEDGERSLAB_TENANT_ROOT to it", "from": old, "to": tenant_root(args.state, env)})
+            if in_temporary_folder(args.state):
+                _emit({"warning": "the ledger is in a temporary folder, so it and the connections kept beside "
+                                  "it may be lost at the next release: put it on a permanent disk"})
             env["LEDGERSLAB_TENANT_ROOT"] = tenant_root(args.state, env)
         jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token), env)
         if args.hosted:

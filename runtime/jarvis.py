@@ -698,8 +698,10 @@ class Jarvis:
 
         def read(query, done):
             rows = []
-            for page in range(1, self.PULLS_PAGES + 1):
+            for page in range(1, self.PULLS_PAGES + 2):  # one more, which must be empty
                 batch = self._repo_get(project, f"/pulls?{query}&per_page=100&page={page}")
+                if page > self.PULLS_PAGES and batch:
+                    break
                 rows += batch
                 if len(batch) < 100 or done(batch[-1]):
                     return rows

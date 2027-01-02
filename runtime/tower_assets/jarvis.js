@@ -617,10 +617,10 @@
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
   // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
   const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
-  // Every pull request on GitHub, linked to a task or not. Null when any project's couldn't be counted.
+  // Every pull request on GitHub, linked to a task or not. Null when any project's couldn't be counted, or has never been read.
   const pullTotals = () => {
     const read = state.projects.filter((p) => (!project || p.name === project) && p.fetched_at);
-    return read.length && read.every((p) => p.pulls) ? {open: read.reduce((n, p) => n + p.pulls.open, 0), merged: read.flatMap((p) => p.pulls.merged)} : null;
+    return read.length && !unreadProjects().length && read.every((p) => p.pulls) ? {open: read.reduce((n, p) => n + p.pulls.open, 0), merged: read.flatMap((p) => p.pulls.merged)} : null;
   };
   // What part of a spend figure is a worst case for calls that never reported a cost.
   const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");

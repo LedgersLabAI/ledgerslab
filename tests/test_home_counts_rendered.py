@@ -9,8 +9,10 @@ from tests.test_jarvis_rendered import CHROME, dashboard  # noqa: E402,F401  (fi
 
 
 @pytest.mark.skipif(not CHROME, reason="Chrome is not installed")
-@pytest.mark.parametrize("pulls,open_now,merged", [({"open": 15, "merged": None}, "15", "3"), (None, "Unknown", "Unknown")])
-def test_home_shows_the_whole_count_or_says_unknown(dashboard, pulls, open_now, merged):  # noqa: F811
+@pytest.mark.parametrize("pulls,unread,open_now,merged", [
+    ({"open": 15}, False, "15", "3"), (None, False, "Unknown", "Unknown"),
+    ({"open": 15}, True, "Unknown", "Unknown")])  # another project has never been read
+def test_home_shows_the_whole_count_or_says_unknown(dashboard, pulls, unread, open_now, merged):  # noqa: F811
     base, cookie = dashboard
     with playwright.sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
@@ -26,6 +28,9 @@ def test_home_shows_the_whole_count_or_says_unknown(dashboard, pulls, open_now, 
             for row in body["projects"]:
                 if row.get("fetched_at"):
                     row["pulls"] = pulls and {**pulls, "merged": [recent] * 3}
+            if unread:
+                body["projects"].append({**body["projects"][0], "name": "Never read", "status": "unavailable",
+                                         "fetched_at": None, "pulls": None})
             route.fulfill(response=answer, body=json.dumps(body))
         page.route("**/api/jarvis/state*", state)
         page.goto(base + "/#dashboard")

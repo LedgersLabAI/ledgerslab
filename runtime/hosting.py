@@ -18,6 +18,7 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -44,6 +45,21 @@ def not_on_ledger_disk(state_path, places: dict) -> list[str]:
     the ledger. On a host with one permanent disk, a release deletes those files."""
     home = _disk(Path(state_path).resolve().parent)
     return [name for name, path in places.items() if path and _disk(path) != home]
+
+
+def in_temporary_folder(state_path) -> bool:
+    """Whether the ledger, and everything kept beside it, is in the system's temporary folder."""
+    home, temporary = Path(state_path).resolve().parent, Path(tempfile.gettempdir()).resolve()
+    return temporary == home or temporary in home.parents
+
+
+def left_behind(state_path, env=os.environ, old=".ledgerslab") -> str | None:
+    """The folder that kept connections and missions before they moved beside the ledger,
+    when it still holds some and the new folder doesn't exist. Nothing is moved by itself."""
+    if env.get("LEDGERSLAB_TENANT_ROOT") or Path(tenant_root(state_path, env)).exists():
+        return None
+    old = Path(old).resolve()
+    return str(old) if (old / "tenants.db").is_file() else None
 
 
 SESSION_COOKIE = "ll_session"
