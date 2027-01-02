@@ -330,7 +330,8 @@ task's journal on the issue:
   else the first one. Any other action, and whatever a model writes after the one
   that counts (such as made-up results), is not carried out and not kept in the
   conversation, where every later call would pay for it again. If another action
-  was left out, the model is told.
+  was left out, the model is told. It is also told when the text left out only
+  mentions the `"action"` key: a needless reminder does less harm than a missing one.
 - **Reasons are signed and shown in Quadrahelm.** Each `passed`, `rejected` and
   `failed` record carries the counts of unreadable replies (`unreadable`), of
   actions the runtime refused (`refused`: `safeguard`, `protected`,
