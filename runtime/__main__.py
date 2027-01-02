@@ -960,6 +960,12 @@ def cmd_tower(args) -> int:
                        "ingest_secret": secret,
                        # Invite-only GitHub sign-in (#166): off unless switched on.
                        "team": team_from_env(args.state, _transport)}
+            if hosting["team"]:
+                from .google_read import from_env as google_read_from_env
+                try:
+                    hosting["team"]["reads"] = google_read_from_env(args.state, _transport)
+                except ValueError as exc:       # optional: the rest still runs
+                    _emit({"warning": "email and calendar are off", "reason": str(exc)})
             host, port = "0.0.0.0", int(os.environ.get("PORT", args.port))
             public_host = _public_hosts()
             if not public_host:
