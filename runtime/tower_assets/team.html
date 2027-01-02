@@ -9,6 +9,10 @@
   <link rel="stylesheet" href="/login.css">
   <link rel="stylesheet" href="/brand.css">
   <link rel="stylesheet" href="/team.css">
+  <link rel="stylesheet" href="/qa-deploy.css">
+  <link rel="stylesheet" href="/team-qa.css">
+  <script src="/qa-deploy.js" defer></script>
+  <script src="/team-qa.js" defer></script>
   <script src="/team.js" defer></script>
   <script src="/ball.js" defer></script>
 </head>
@@ -41,5 +45,15 @@
     </section>
     <p class="note after">You’re signed in as <strong id="who">…</strong>. <button type="button" id="sign-out" class="link">Sign out</button></p>
   </main>
+  <section id="agents" aria-labelledby="agents-title" hidden>
+    <h2 id="agents-title">Your agents</h2>
+    <form id="ask" class="ask">
+      <label for="ask-text">Tell Quadrahelm what to do</label>
+      <div class="field"><input id="ask-text" maxlength="1000" autocomplete="off" placeholder="Run QA on my repository"><button class="reveal" type="submit">Send</button></div>
+      <p id="ask-reply" class="note" role="status"></p>
+      <button type="button" id="ask-yes" class="primary" hidden>Yes, go ahead</button>
+    </form>
+    <div id="view"></div>
+  </section>
 </body>
 </html>

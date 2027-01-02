@@ -30,9 +30,13 @@
     const heard = plain(text).split(" ").filter(Boolean), own = new Set(plain(spoken).split(" "));
     return heard.length > 0 && heard.filter((w) => own.has(w)).length / heard.length > .6;
   }
-  const within = (text, spoken) => ` ${plain(spoken)} `.includes(` ${plain(text)} `);
+  const apart = (t) => ` ${plain(t).replace(/\b(log|sign)(out|off)\b/g, "$1 $2")} `, within = (text, spoken) => apart(spoken).includes(apart(text));      // "signout" is "sign out"
   // "Sign out", just as the answer said those very words ("You don't need to sign out."): you or its own voice? Only you can say, so it asks.
   const unsure = (text, spoken) => { const b = basic(text) || {}; return b.do === "leave" && !b.how && within(text, spoken); };
+  // Stopped part-way: "… improvements I want to do in Quadrahelm, my". Some words never end a sentence; others, such as "for", may end
+  // a question, so they count only when the transcriber heard no end there either.
+  const NEVER_LAST = /(?:^|\s)(?:and|or|but|because|if|the|a|an|my|your|our|their|um|uh|erm|i'm|we're|i want to|i need to)$/, SELDOM_LAST = /(?:^|\s)(?:so|to|of|for|with|from|into|about|than|which|when|while|where|i|is|are|was|were|like|as|at|by|in)$/;
+  const unfinished = (text) => { const raw = String(text || "").trim(), t = plain(raw); return !!t && (/(?:[,:;\u2013\u2014-]|\.\.\.|\u2026)$/.test(raw) || !/[?!]$/.test(raw) && NEVER_LAST.test(t) || !/[.?!]$/.test(raw) && SELDOM_LAST.test(t)); };
   const agrees = (text) => /^(?:yes|yeah|yep|confirm|proceed|do it|go ahead|affirmative)\b/.test(plain(text));
   // The briefing's last question ("Shall we start with that?") takes only a plain yes or no, the whole of what
   // you said. Anything more, such as "please stop everything", is a request of its own: "".
@@ -101,7 +105,7 @@
   // talking, some of its voice leaks back into the microphone: that leak is measured, and only
   // something clearly louder, and lasting, counts as you.
   class Gate {
-    constructor() { this.floor = 2; this.leak = 0; this.over = 0; this.reset(); }
+    constructor() { this.cut = false; this.floor = 2; this.leak = 0; this.over = 0; this.reset(); }
     reset() { this.loud = 0; this.still = 0; this.speech = false; this.length = 0; this.peak = 0; }
     limit(talking) { return talking ? Math.max(7, this.floor * 3, this.leak * 1.8) : Math.max(4, this.floor * 2.6); }
     // Call every `ms`. Returns "start" when you begin, "end" when you have finished, else "".
@@ -119,6 +123,7 @@
       }
       this.length += ms; this.still = rms > this.limit(false) ? 0 : this.still + ms;
       if (this.still < 900 && this.length < 20000) return "";
+      this.cut = this.still < 900;      // still talking: twenty seconds is only as long as one recording gets
       this.reset(); return "end";
     }
     // That was its own voice after all: take the leak as at least that loud from now on.
@@ -142,11 +147,11 @@
   // "Show me why 34 is blocked" and anything longer goes to the conversation.
   const ALSO = {ledger: "ledger|spending|spend|costs?|money", tasks: "work|tasks?|all work", qa: "qa|q a|qa reviews?|reviews?|quality", prs: "prs?|p rs?|pull requests?", replay: "history|replay", agents: "agents?|team|workforce", controls: "safety|controls?|stop switches", projects: "projects?|repositories|repos",
     "needs-you": "needs me|what needs me|what needs you|decisions?", learning: "learning|lessons", deploy: "deploy|live map", map: "agent map|map", log: "log|what you did|what did you do|your changes", more: "all screens|all the screens|every screen|menu|more", performance: "performance", memory: "memory|collective memory", settings: "settings?|preferences", guide: "guide|help|help page",
-    merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
+    merge: "ready to merge|merge list", behind: "behind the scenes|background jobs?", admin: "admin|administration|control cent(?:re|er)|kill switch(?: panel)?", newtask: "new task|new task page", command: "conversation|our conversation|chat"};
   // "Close …", when it can only mean what is open: "the screen", "that task panel", "everything", or a screen by name.
   // "Close the task", "close 34" and "close the pull request" are about the work itself, and "shut everything down"
   // is about stopping it: neither is taken here.
-  const OPEN = /^(?:(?:the|this|that|my|our|your|these|those|all|any|an?|every|whole|other|current|open) )*(?:(.+) )?(?:screens?|pages?|panels?|windows?|tabs?|pop ?ups?)$/, BARE = ["ledger", "settings", "guide", "log", "replay", "journal", "performance", "map", "you", "more", "tour"];
+  const OPEN = /^(?:(?:the|this|that|my|our|your|these|those|all|any|an?|every|whole|other|current|open) )*(?:(.+) )?(?:screens?|pages?|panels?|windows?|tabs?|pop ?ups?)$/, BARE = ["ledger", "settings", "guide", "log", "replay", "journal", "performance", "map", "you", "more", "tour", "admin"];
   function shuts(t, screens) {
     const m = t.match(/^(close|hide|dismiss|shut|minimi[sz]e|exit|leave|get (?:rid|out) of)(?: out of)? (.+)$/); if (!m) return false;
     const plainly = /^(?:close|hide|dismiss)$/.test(m[1]), open = m[2].match(OPEN), name = open ? open[1] || "" : m[2].replace(/^(?:the|this|that|my|our) /, "");
@@ -154,13 +159,17 @@
     if (open ? !name || /^(?:task|issue|pr|p r|pull request|agent|project)(?: (?:number )?\d{1,6})?$/.test(name) : /^(?:everything|all|it all|all of (?:it|them)|them all)$/.test(name)) return true;
     return Object.keys(screens).some((k) => (open || BARE.includes(k)) && (plain(screens[k]) === name || k === name || !!ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(name)));
   }
+  // Home, however it is put: "take me home", "go to home screen", "open the main page", "close this and go home".
+  const HOME = /^(?:(?:close|hide|leave) (?:it|this|that|everything|(?:the|this) (?:screen|page|window)) and )?(?:(?:go|navigate|take me|bring me|get me|send me|head|return|come|jump|switch|move)(?: back| over)?(?: to)?|back(?: to)?|open(?: up)?|show(?: me)?|see|view)? ?(?:the |my |your )?(?:home ?(?:screen|page|view)?|(?:main|start|front) ?(?:screen|page|view))$/;
+  // "Don't go to admin, go to home screen", "home screen, not the admin page": only the home half is the order.
+  const ADMIN = "(?:the )?(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?", NOT_ADMIN = new RegExp(`^(?:not|don't|do not|never)(?: (?:go|open|show|take me))?(?: me)?(?: to)? ${ADMIN} |^(?:close|leave|exit|quit) ${ADMIN} (?:and )?|(?: and)? (?:not|instead of|rather than|from|out of)(?: to)? ${ADMIN}$`, "g");
   function place(text, screens) {
-    const t = plain(text).replace(/^(?:(?:quadrahelm|jarvis|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i'd like to|just|can we|could we) )+/, "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
+    const t = plain(text).replace(new RegExp("^(?:(?:hey|no|" + NAME + "|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i want you to|i need to|i'd like to|i said|just|can we|could we) )+"), "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
-    if (shuts(t, screens)) return {do: "home", say: "Here's everything."};
+    if (HOME.test(t.replace(NOT_ADMIN, "")) || shuts(t, screens)) return {do: "home", say: "Here's everything."};
     if (/^(?:close(?: (?:it|(?:this|that)(?: one)?))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
-    if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
+    if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$|^(?:light|dark) (?:mode|theme)$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
     if (/^(?:(?:match|follow|use|(?:switch|change|go)(?: it)?(?: back)? to) (?:my |the )?(?:system|device)(?:'s)?(?: (?:theme|mode|appearance|settings?))?)$/.test(t)) return {do: "theme", to: "system", say: "Done. Light or dark now follows your device."};
     const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
     const named = m[2].replace(/^(?:the|my|our) /, ""), to = Object.keys(screens).find((k) => plain(screens[k]) === named || k === named || (ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(named)));
@@ -192,14 +201,13 @@
     if (off) return {do: "music", intro: off.slice(1).some((x) => x === "intro " || x === "entrance ")};
     const set = flip(t); if (set) return set;
     if (/^(?:play|replay|run|start|show(?: me)?) (?:the |that )?(?:talking )?intro$/.test(t)) return {do: "intro"};
-    const away = t.match(/^(?:open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(?:(control cent(?:re|er))|classic (?:tables?|view|page))(?: (?:screen|page))?$/);
-    if (away) return away[1] ? {do: "away", to: "/admin"} : {do: "away", to: "/tower"};
+    if (/^(?:open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?classic (?:tables?|view|page)(?: (?:screen|page))?$/.test(t)) return {do: "away", to: "/tower"};
     if (/^(?:(?:wake up|are you there|come back|hello|hi|hey)(?: (?:quadrahelm|jarvis))?)$/.test(t)) return {do: "here"};
     if (/^(?:(?:take|start|show|give|replay|play|do|open|begin)(?: me)? (?:the |a )?(?:first visit )?tour|show me (?:a)?round|tour)$/.test(t)) return {do: "tour"};
     if (/^(?:(?:which|what) (?:ai |language )?model (?:are you (?:using|on|running)|is (?:this|that|answering|it)|do you use)|(?:who|what) is answering(?: me)?)$/.test(t)) return {do: "who"};
     const m = t.match(/^(?:open|show(?: me)?|go to|take me to|bring up|pull up|see|view) (?:the )?(task|issue|pr|pull request|p r)(?: number)? (\d{1,6})$/);
     return m ? {do: "record", kind: /^(?:task|issue)$/.test(m[1]) ? "task" : "pr", number: Number(m[2])} : null;
   }
-  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, unsure, agrees, refuses, reply, about, nameIn, sounded, Gate};
+  const api = {basic, place, maker, makers: MAKERS.map(([id, name]) => ({id, name})), order, woken, echo, unsure, unfinished, agrees, refuses, reply, about, nameIn, sounded, Gate};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmTalk = api;
 })();

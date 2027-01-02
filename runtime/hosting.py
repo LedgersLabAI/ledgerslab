@@ -20,8 +20,31 @@ import secrets
 import sqlite3
 import threading
 import time
+from pathlib import Path
 
 from .store import Store
+
+
+def tenant_root(state_path, env=os.environ) -> str:
+    """Where a hosted Tower keeps GitHub connections and missions: the setting, else
+    beside the ledger, so they last as long as the ledger does."""
+    return env.get("LEDGERSLAB_TENANT_ROOT") or str(Path(state_path).resolve().parent / "tenants")
+
+
+def _disk(path):
+    """The disk a path is on, or would be: a folder not made yet is on its parent's."""
+    path = Path(path).resolve()
+    while not path.exists():
+        path = path.parent
+    return path.stat().st_dev
+
+
+def not_on_ledger_disk(state_path, places: dict) -> list[str]:
+    """The settings in ``places`` (name: path) whose files are on a different disk from
+    the ledger. On a host with one permanent disk, a release deletes those files."""
+    home = _disk(Path(state_path).resolve().parent)
+    return [name for name, path in places.items() if path and _disk(path) != home]
+
 
 SESSION_COOKIE = "ll_session"
 SESSION_TTL = 12 * 3600

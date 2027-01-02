@@ -129,7 +129,8 @@ def standing(history: list[dict], head: str, now: float) -> dict:
             "vendor": _name((last or {}).get("qa_vendor")), "model": _name((last or {}).get("qa_model")),
             "reviewed_at": _at(last) if last else None,
             "findings": {"blocking": blocking, "other": len(items) - blocking} if last else None,
-            "person_decides": bool(stops), "cost_usd": None if waiting else _spent(history)}
+            "person_decides": bool(stops),
+            "limit_usd": _money(stops[-1].get("limit_usd")) if stops and stops[-1].get("reason") == "limit" else None, "cost_usd": None if waiting else _spent(history)}
 
 
 class QABoard:
@@ -210,7 +211,7 @@ class QABoard:
             named = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
             found = read_records(comments, (repo, named), pr["number"], self.key)
             # Only what ``standing`` counts is kept in memory: never the findings' text.
-            return [{**{k: r.get(k) for k in ("kind", "head", "verdict", "qa_vendor", "qa_model", "at", "cost_usd")},
+            return [{**{k: r.get(k) for k in ("kind", "head", "verdict", "qa_vendor", "qa_model", "at", "cost_usd", "reason", "limit_usd")},
                      "items": [{"severity": i.get("severity")} for i in r.get("items") or [] if isinstance(i, dict)]
                      if isinstance(r.get("items"), list) else []} for r in found]
         except Exception:  # noqa: BLE001  one pull request's failure never hides the others

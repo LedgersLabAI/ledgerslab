@@ -18,7 +18,7 @@ The model works in short steps. Each step it returns one JSON object:
   colour, theme, who answers, the name it uses, a few switches (``changes``).
   Nothing outside that page changes, so these happen at once and can be undone.
   It can also press that page's other buttons: the intro, the tour, the wake
-  word, the two pages outside Quadrahelm, and signing out of this browser.
+  word, going home, the classic tables, and signing out of this browser.
 - ``{"answer": "...", "open": "ledger"}`` to reply, and optionally to bring one
   of the dashboard's own pages to the front (``PAGES``, or a task it names).
 
@@ -54,11 +54,11 @@ MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
 PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "calls", "behind", "you", "map", "replay",
-         "performance", "learning", "memory", "missions", "projects", "controls", "settings")
+         "performance", "learning", "memory", "missions", "projects", "controls", "settings", "admin")
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
 SWITCHES = ("speakAll", "dailyBrief", "intro", "introMusic")
-AWAY = {"control-centre": "/admin", "classic-tables": "/tower"}     # the pages outside Quadrahelm's own
+AWAY = {"classic-tables": "/tower"}     # the page outside Quadrahelm's own
 MAX_CHANGES = 5
 NOT_UNDERSTOOD = "I didn't recognise an instruction I can carry out."
 
@@ -125,7 +125,9 @@ dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "intro"}                    play the talking intro now
     {"act": "tour"}                     show the tour of the screens
     {"act": "wake", "on": true|false}   listen for your name while the microphone is closed. Their browser asks them first
-    {"act": "away", "to": "control-centre"|"classic-tables"}   leave this page for the Control Centre, or for the plain tables
+    {"act": "away", "to": "classic-tables"}   leave this page for the plain tables. Only when they name them. The Control Centre \
+is the "admin" page: open it only when they name it, or ask for its budgets, people or switches
+    {"act": "home"}                     close what is open and go back to the home screen
     {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
     {"act": "undo"}                     take back the last change to the page
 
@@ -449,7 +451,7 @@ class Brain:
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
-                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                ui = homeward(text, changes(move.get("do")) + opened(move.get("open"), state))
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -470,6 +472,11 @@ class Brain:
                 result = run_command(command)
                 if not str(result.get("reply", "")).startswith(NOT_UNDERSTOOD):
                     result["understood_as"] = command
+                    if wants_home(text):        # whatever command it chose, the page goes home
+                        moved = [c for c in result.get("ui") or [] if c["do"] in ("section", "away", "navigate", "view", "select")]
+                        result["ui"] = homeward(text, result.get("ui") or [])
+                        if moved and not result.get("proposal"):
+                            result["reply"] = "Here's everything."
                     token = (result.get("proposal") or {}).get("token")
                     if token and grade:
                         # Right only once the administrator confirms this proposal and it is done.
@@ -569,9 +576,37 @@ def changes(asked) -> list[dict]:
             out.append({"do": "away", "to": AWAY[low]})
         elif act == "wake" and isinstance(c.get("on"), bool):
             out.append({"do": "wake", "on": c["on"]})
-        elif act in ("brief", "undo", "intro", "tour", "signout"):
+        elif act in ("home", "brief", "undo", "intro", "tour", "signout"):
             out.append({"do": act})
     return out
+
+
+_ADMIN = r"(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?"
+_NOT_ADMIN = re.compile(r"\b(?:not|don't|do not|never|instead of|rather than|close|leave|exit|quit|from|out of)(?: (?:go|going|open|opening|show|take me))?(?: me)?(?: to)?(?: the)? " + _ADMIN + r"\b")
+_GO_HOME = re.compile(r"\b(?:go|navigate|head|take me|bring me|get me|send me|back|return|switch|jump|open|show(?: me)?)(?: (?:back|over|up|to|the|my|your))* "
+                      r"(?:home(?: ?(?:screen|page|view))?|(?:main|start) screen)\b(?! ?(?:insur\w*|loans?|offices?|screen|page|view|settings?|options?|buttons?|layout|design|colou?rs?)\b)")
+_JUST_HOME = re.compile(r"\bhome ?screen\W*$")
+
+
+def wants_home(text) -> bool:
+    """An order to go home. A refusal ("don't go home"), a question about it, or an order for another page too is not one."""
+    low = _NOT_ADMIN.sub(" ", text.lower().replace("\u2019", "'"))
+    low = re.sub(r"\s+", " ", re.sub(r"\bnever mind\b|\bnot (?:it|that|this|right|what i (?:asked|said|meant|wanted)(?: for)?)\b", " ", low))
+    m, bare = _GO_HOME.search(low), False
+    if not m:
+        m, bare = _JUST_HOME.search(low), True
+    if not m or re.search(r"\b(?:admin|control cent(?:re|er)|classic|tables?|tower)\b|\b(?:and|then)\b.*\b(?:open|show)\b", low):
+        return False
+    before = low[:m.start()]
+    return not (re.search(r"\b(?:no need|no reason|not|never|without|stop|\w+n't)(?: [\w']+){0,6} ?$", before) or re.search(r"\b(?:how|why|what|when|where|who|which|whether|did|does|remember|remind|note|forget|that i|if i)\b", before)
+                or bare and re.search(r"\b(?:is|are|was|do|put|add|change|make|on|about)\b", before))
+
+
+def homeward(text, ui) -> list[dict]:
+    """Asked for the home screen, it goes there and nowhere else: on 1 January 2027 "go to home screen" opened the Control Centre."""
+    if not wants_home(text):
+        return ui
+    return [c for c in ui if c["do"] not in ("home", "away", "section", "select", "navigate", "view", "fullscreen")] + [{"do": "home"}]
 
 
 def known(jarvis) -> list[str]:

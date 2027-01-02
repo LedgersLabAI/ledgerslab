@@ -1,0 +1,235 @@
+"""Deployed QA as one customer may use it (docs/qa-deploy.md, "Customers").
+
+``CustomerQA`` stands in front of ``QADeployments`` and offers the same calls, so the page
+and the conversation work with either. Every read and every change by somebody who isn't the
+operator goes through it, and it lets through only:
+
+- the repositories GitHub has proved they administer (``reach``, asked again on each request);
+- what their own workspace deployed, which they can always pause or remove, even once that
+  proof has run out: stopping is never harder than starting.
+
+Anything else answers as if it weren't there. A customer's QA only reviews: fixing would run
+commands that the customer writes, beside keys that aren't theirs.
+"""
+from __future__ import annotations
+
+import re
+
+from .qa_deploy import WORKSPACE, DeployError
+
+NOT_YOURS = "That repository isn't connected to your account. Connect it on GitHub, then try again."
+NOT_ON = "QA isn't switched on for your account yet, so you can't start it just now."
+REVIEW_ONLY = "QA can only review for now. It can't push fixes to your repositories yet."
+OTHERS = ("Somebody else set up QA on that repository, so only they can change or resume it. You can pause or remove it. "
+          "Once it is removed, you can deploy your own.")
+AGAIN_S = 60
+_REPO_FIRST = re.compile(r"([\w.-]+/[\w.-]+): ")
+SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_app", "only", "per_pr_usd", "weekly_usd",
+         "test_command", "setup_command", "issued_at", "problem")
+
+
+class CustomerQA:
+    def __init__(self, qa, workspace: str, repositories, may_spend):
+        """``may_spend``: whether their agents are switched on. A callable is asked again each time."""
+        if not WORKSPACE.fullmatch(workspace or ""):
+            raise ValueError("a customer's QA needs their workspace")
+        self._qa, self.workspace = qa, workspace
+        self._may = may_spend if callable(may_spend) else lambda: may_spend
+        self.repositories = frozenset((int(i), str(r).lower()) for i, r in repositories)
+        self._names = {r for _, r in self.repositories}
+        self.channel, self.missing, self.missions = qa.channel, [], qa.missions
+
+    @property
+    def may_spend(self) -> bool:
+        return self._may() is True
+
+    # -- what is theirs ----------------------------------------------------------
+    def _proved(self, rec: dict) -> bool:
+        return (rec["installation"], rec["repository"]) in self.repositories
+
+    def _theirs(self, rec: dict) -> bool:
+        return self._proved(rec) or self.set_up(rec)
+
+    def set_up(self, rec: dict) -> bool:
+        """Whether their own workspace deployed it, rather than somebody else who has the repository."""
+        return rec.get("workspace") == self.workspace
+
+    def _prove(self, installation, repository) -> None:
+        try:
+            if (int(installation), str(repository or "").lower()) in self.repositories:
+                return
+        except (TypeError, ValueError):
+            pass
+        raise DeployError(NOT_YOURS, 404)
+
+    def _ready(self) -> None:
+        if self.channel is None:                 # which settings are missing is the operator's business
+            raise DeployError("QA isn't available just now. Nothing was changed. Please try again later.", 503)
+
+    def _paid(self) -> None:
+        self._ready()
+        if not self.may_spend:
+            raise DeployError(NOT_ON, 403)
+
+    def records(self, fresh: bool = False) -> dict[str, dict]:
+        return {n: r for n, r in self._qa.records(fresh).items() if self._theirs(r)}
+
+    def shared(self) -> list[dict]:
+        """Their repositories that GitHub still shares with the app."""
+        from .tenancy import TenantError
+        out = []
+        for iid, repo in sorted(self.repositories, key=lambda x: x[1]):
+            try:
+                self.missions.registry.authorise(iid, repo)
+            except TenantError:
+                continue
+            out.append({"repository": repo, "installation": iid, "private": None})
+        return out
+
+    # -- reading -----------------------------------------------------------------
+    def status(self) -> dict:
+        out = self._qa.status(self.records() if self.channel is not None else {})
+        # Which settings a host is missing is its operator's business.
+        out.update(missing=[], may_spend=self.may_spend, customer=True)
+        # Who else deployed it, and as whom, isn't shown: only what it does, and whether it's theirs to change.
+        out["deployments"] = [{**{k: d.get(k) for k in SHOWN}, "proved": self._proved(d), "yours": self.set_up(d)} for d in out["deployments"]]
+        return out
+
+    def installations(self) -> dict:
+        """The list the page chooses from: as the operator's, with only their repositories in it."""
+        found = self.missions.repositories()
+        rows = []
+        for i in found.get("installations") or []:
+            mine = [r for r in i["repositories"] if (i["installation"], r["repository"].lower()) in self.repositories]
+            if mine:
+                rows.append({**i, "repositories": mine})
+        return {**found, "installations": rows}
+
+    def inspect(self, installation, repository: str) -> dict:
+        self._prove(installation, repository)
+        return self._qa.inspect(installation, repository)
+
+    def board(self) -> dict:
+        """Results name pull requests, so they need the proof itself, not only an old deployment."""
+        return self._qa.board({n for n, r in self.records().items() if self._proved(r)})
+
+    def live(self, progress: dict, steps: dict) -> dict:
+        """What is running, as the page reads it: their lanes, and the refusals that are theirs or everybody's."""
+        on = {n for n, r in self.records().items() if self._proved(r)} if self.channel is not None else set()
+
+        def runs(r):
+            return {k: r.get(k) for k in ("run_id", "status", "received", "started")} | {
+                "lanes": [x for x in r.get("lanes") or [] if str(x.get("repo")).lower() in on]}
+
+        def visible(s):
+            named = _REPO_FIRST.match(s.get("reason") or "")
+            if s.get("repo") or named:
+                return str(s.get("repo") or named[1]).lower() in on and (not named or named[1].lower() in on)
+            return s.get("stage") == "Can’t start"
+        out = {"qa_progress": {**progress}, "qa_events": {**steps}}
+        if "runs" in progress:
+            out["qa_progress"]["runs"] = [runs(r) for r in progress["runs"] if str(r.get("run_id")).endswith("-qa-deployed")]
+        if "steps" in steps:
+            out["qa_events"]["steps"] = [{k: s.get(k) for k in ("run_id", "stage", "reason", "at")} for s in steps["steps"]
+                                         if str(s.get("run_id")).endswith("-qa-deployed") and visible(s)]
+        return out
+
+    # -- changing ----------------------------------------------------------------
+    def _start(self, send) -> dict:
+        """Send an order that spends. Nothing else changes a deployment between the look at their switch
+        and the order being in force: a switch-off that comes meanwhile waits for it (``pause_workspace``)
+        and then finds it. It is also looked at again afterwards, so nobody is told QA started when it didn't."""
+        with self._qa.changing():
+            self._paid()
+            done = send()
+            if self.may_spend:
+                return done
+            try:
+                left = pause_workspace(self._qa, self.workspace, "administrator")["failed"]
+            except DeployError as exc:
+                left = [{"error": str(exc)}]
+        if left:
+            raise DeployError("QA was switched off for your account just now, and pausing it wasn't confirmed: "
+                              + left[0]["error"] + ". Press Pause to stop it.", 502)
+        raise DeployError(NOT_ON, 403)
+
+    def deploy(self, items, confirm, actor: str = "") -> dict:
+        self._paid()
+        for it in items if isinstance(items, list) else []:
+            if not isinstance(it, dict):
+                raise DeployError("Choose a repository.", 400)
+            self._prove(it.get("installation"), it.get("repository"))
+            if it.get("mode") != "review":
+                raise DeployError(REVIEW_ONLY, 403)
+
+        def send():
+            now = self._qa.records(fresh=True)
+            for it in items if isinstance(items, list) else []:
+                rec = now.get(str(it["repository"]).lower())
+                if rec is not None and rec["state"] != "removed" and not self.set_up(rec):
+                    raise DeployError(f"{rec['repository']}: {OTHERS}", 409)
+            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
+        return self._start(send)
+
+    def set_state(self, repository, state: str, actor: str = "", seen: float | None = None) -> dict:
+        self._ready()
+        rec = self.records(fresh=True).get(str(repository or "").lower())
+        if rec is None or rec["state"] == "removed":
+            raise DeployError("QA isn't deployed on that repository.", 404)
+        if state in ("paused", "removed"):
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+
+        def send():
+            rec = self.records(fresh=True).get(str(repository).lower()) or {"state": "removed"}
+            if rec["state"] == "removed":
+                raise DeployError("QA isn't deployed on that repository.", 404)
+            self._prove(rec["installation"], rec["repository"])
+            if not self.set_up(rec):
+                raise DeployError(OTHERS, 409)
+            if rec["mode"] != "review":
+                raise DeployError(REVIEW_ONLY, 403)
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+        return self._start(send)
+
+    def run_now(self) -> dict:
+        self._paid()
+        if not any(r["state"] == "on" and self._proved(r) for r in self.records(fresh=True).values()):
+            raise DeployError("QA isn't running on any of your repositories.")
+        # It wakes one run for everybody, so one customer can't keep it busy.
+        if not self._qa.once_in(AGAIN_S, self.workspace):
+            raise DeployError("QA was told to look less than a minute ago. Give it a moment.", 429)
+        return self._qa.run_now()
+
+
+def pause_workspace(qa, workspace: str, actor: str) -> dict:
+    """Paid work was switched off for a customer, or they left: everything they deployed stops.
+    Raises when a pause can't be sent, so nobody is told it stopped when it didn't."""
+    done = {"sent": [], "failed": []}
+    if not WORKSPACE.fullmatch(workspace or "") or qa.channel is None:
+        if why := qa.cut_off():
+            raise DeployError(why, 503)
+        return done
+    with qa.changing():                          # an order that is being sent now is in force, or refused, first
+        for name, rec in qa.records(fresh=True).items():
+            if rec.get("workspace") == workspace and rec["state"] == "on":
+                one = qa.set_state(name, "paused", actor)
+                done["sent"] += one["sent"]
+                done["failed"] += one["failed"]
+    return done
+
+
+def follow(workspaces, qa) -> None:
+    """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
+    for the host's deployments each time, because they are set up after the sign-in is."""
+    from .workspaces import WorkspaceError
+
+    def changed(workspace: str, what: str) -> None:
+        if qa() is None or what not in ("removed", "agents") or (what == "agents" and workspaces.may_run(workspace)):
+            return
+        try:
+            failed = pause_workspace(qa(), workspace, "administrator")["failed"]
+        except DeployError as exc:
+            failed = [{"error": str(exc)}]
+        if failed:
+            raise WorkspaceError("Saved, but this customer's QA may still be running: " + failed[0]["error"])
+    workspaces.changed.append(changed)

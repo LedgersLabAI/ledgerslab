@@ -268,6 +268,21 @@ def test_stop_everything_proposes_the_emergency_stop_but_one_task_does_not(tmp_p
         assert "master kill switch" not in json.dumps(respond(j, said, can_write=True)), said
 
 
+def test_going_home_never_hides_an_emergency_stop_or_a_task_order(tmp_path):
+    """Without a model: "go home and stop everything" must offer the stop, as "stop everything" does."""
+    centre = ControlCentre(LocalControlStore(str(tmp_path / "control.db")), None,
+                           AdminAuth(hashlib.sha256(PASSWORD.encode()).hexdigest()), {})
+    j, _ = make_jarvis(tmp_path, centre=centre)
+    j.poll()
+    for said in ("go home and stop everything", "go home and emergency stop", "stop everything, go home", "take me home, emergency stop"):
+        assert "master kill switch" in respond(j, said, can_write=True)["proposal"]["summary"], said
+    for said in ("navigate home", "right then, go to home screen", "close admin and go home", "go back home from admin", "hold on, go home"):
+        out = respond(j, said)
+        assert out["ui"] == [{"do": "home"}] and not out.get("proposal"), said
+    assert {"do": "home"} not in respond(j, "go home and pause task 34")["ui"]
+    assert respond(j, "open the control centre")["ui"] == [{"do": "section", "section": "admin"}]
+
+
 def test_without_a_model_a_plain_question_opens_the_screen_that_answers_it(tmp_path):
     j, _ = make_jarvis(tmp_path)
     j.poll()
