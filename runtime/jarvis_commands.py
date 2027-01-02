@@ -784,6 +784,9 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
         from . import jarvis_qa
         if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out, owner=owner)) is not None:
             return asked
+        from . import jarvis_jobs       # long jobs in Quadrahelm's own browser, in the same way
+        if (asked := jarvis_jobs.answer(jarvis, text, can_write, propose, out, model=not _brain)) is not None:
+            return asked
 
     # -- the brain: with a language model configured, it reads first and may
     # only act through the commands below (``_brain=False`` stops recursion).

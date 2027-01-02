@@ -68,6 +68,7 @@ ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the perm
 | Host | `LEDGERSLAB_CONTROL_ISSUE`, `LEDGERSLAB_CONTROL_TRUSTED_IDS` | setting | control issue and administrator ids |
 | Host | `LEDGERSLAB_CONTROL_KEY` | secret | control signing key; same value as on GitHub |
 | Host | `LEDGERSLAB_CONTROL_PUBLISH_TOKEN` | secret | fine-grained token, Issues read and write on this repository only |
+| Host | `LEDGERSLAB_JOBS_SECRET` | secret | switches on [long jobs](long-jobs.md); 32+ random characters, the same on the jobs server |
 | GitHub | `LEDGERSLAB_TOWER_INGEST_URL` | variable | `https://<host>/api/ingest` |
 | GitHub | `LEDGERSLAB_TOWER_INGEST_SECRET` | secret | same value as on the host |
 | Host | `LEDGERSLAB_TEAM_SIGNIN` | setting | `on` switches on invite-only sign-in with GitHub (#166), Google (#336) or both; off by default. It needs at least one provider's client ID and secret below |

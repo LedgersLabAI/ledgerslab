@@ -41,6 +41,7 @@ import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
+from .jarvis_jobs import COMMANDS as JOBS
 from .jarvis_qa import WHICH
 from .providers import model_choice
 
@@ -365,7 +366,7 @@ class Brain:
         repos = self.repos(jarvis)
         system = (SYSTEM.replace("REPOS", ", ".join(repos) or "none").replace("PAGELIST", ", ".join(PAGES))
                   .replace("COMPANYLIST", ", ".join(COMPANIES)).replace("ABILITIES", ", ".join(known(jarvis)) or "(none yet)")
-                  .replace("COMMANDS", "\n".join("  " + c for c in COMMANDS)))
+                  .replace("COMMANDS", "\n".join("  " + c for c in COMMANDS + (JOBS if getattr(jarvis, "jobs", None) else ()))))
         transcript = [f"Now: {_now_text(self.clock)}"]
         selected, last = (known_id(context.get(k), state) for k in ("selected", "last_subject"))
         if selected or last:
