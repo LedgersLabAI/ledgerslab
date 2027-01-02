@@ -9,18 +9,21 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
 
 WORKFLOW = "ledgerslab.yml"
-# A manual run is left out: it can be for one pull request only.
-COVERS_ALL = ("workflow_run", "schedule")
+# Left out: a manual run can be for one pull request only, and a scheduled one keeps part of
+# its time for other repositories.
+COVERS_ALL = ("workflow_run",)
 LOOK_AT = 10        # the newest waiting runs to ask about; one that will do QA is enough
+ASK_S = 30          # for all the questions together: this pass holds the line while it asks
 
 
-def read(path: str, token: str, opener=urllib.request.urlopen) -> dict:
+def read(path: str, token: str, timeout: float, opener=urllib.request.urlopen) -> dict:
     request = urllib.request.Request("https://api.github.com" + path, headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-    with opener(request, timeout=20) as reply:
+    with opener(request, timeout=timeout) as reply:
         return json.load(reply)
 
 
@@ -37,11 +40,23 @@ def newer(repo: str, number: int, get) -> int | None:
     return None
 
 
+def in_time(get, clock=time.monotonic):
+    """``get``, with ASK_S shared by all its calls. Out of time is a doubt like any other."""
+    ends = clock() + ASK_S
+
+    def ask(path: str) -> dict:
+        left = ends - clock()
+        if left <= 0:
+            raise TimeoutError
+        return get(path, left)
+    return ask
+
+
 def main(env=os.environ, get=None) -> int:
     found = None
     if env.get("GITHUB_EVENT_NAME") == "workflow_run":       # a scheduled or manual pass covers more
         try:
-            get = get or (lambda path: read(path, env["GITHUB_TOKEN"]))
+            get = get or in_time(lambda path, left: read(path, env["GITHUB_TOKEN"], left))
             found = newer(env["GITHUB_REPOSITORY"], int(env["GITHUB_RUN_NUMBER"]), get)
         except Exception as e:  # noqa: BLE001  never a reason to skip
             print(f"Could not read the waiting passes ({type(e).__name__}), so this one runs.")

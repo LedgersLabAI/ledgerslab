@@ -184,6 +184,60 @@ def test_a_fixer_whose_company_is_out_of_credit_hands_over_to_another(call_first
     assert qa.run(c)[0]["status"] == "fix error"
 
 
+@pytest.mark.parametrize("call_first", [True, False])
+def test_a_fixer_refused_payment_may_still_sign_off(call_first):
+    """Nothing it wrote was pushed, so it stays independent (Grok on #472, N1)."""
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES, RESOLVED]), Model("x-ai", [PASS]), Model("z-ai")],
+            fixer_kw={"boom": empty_account(), "call_first": call_first})
+    c.ranking = ["openai", "x-ai", "z-ai", "anthropic"]
+    qa.run(c)
+    assert qa.run(c)[0]["status"] == "fix error"
+    refused_one = last(gh)["fixer_vendor"]
+    assert refused_one not in qa.fixed_by(qa.records(gh, 7, LOGIN, SECRET))
+    for how in ({"ok": False, "pushed": None}, {"ok": False, "pushed": "a" * 40}, {"ok": True, "pushed": "a" * 40}):
+        assert (qa.fixed_by([{"fixer_vendor": "x-ai", "reason": "payment", **how}]) == set()) is (not how["pushed"])
+
+
+def test_a_free_refusal_gives_back_the_place_in_the_pass():
+    gh, seen = GH([pr()]), []
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES])], fixer_kw={"boom": empty_account()})
+    c.max_prs = 1
+    qa.run(c)
+    say = c.say
+    c.say = lambda *a, **k: (seen.append(set(c.taken)) if "refused payment" in a[1] else None, say(*a, **k))[1]
+    c.taken.clear()
+    assert qa.step(c, gh.prs[7])["status"] == "fix error"
+    assert seen == [set()]
+
+
+@pytest.mark.parametrize("signoff", [False, True])
+def test_a_reviewer_out_of_credit_is_not_blamed_when_it_may_have_been_billed(signoff):
+    gh, memory, error = GH([pr()]), Memory(), empty_account()
+    error.possibly_billed = True
+    c = ctx(gh, [Model("openai", error=error)], memory=memory)
+    spend = qa.Spend(1.0)
+    qa._call_failed(c, 7, pr()["head"]["sha"], c.providers[0], error, 0.5, spend, signoff)
+    assert last(gh)["reason"] == "payment" and last(gh)["counted_usd"] == 0.5
+    assert not c.missed.get("openai") and qa.misses([qa.records(gh, 7, LOGIN, SECRET)] * 2, 1000.0) == {}
+
+
+def test_a_fixer_that_cannot_start_lets_the_next_company_try():
+    def down():
+        error = ProviderError("ajllm HTTP 503 (not_configured)")
+        error.status, error.possibly_billed = 503, False
+        return error
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai")], fixer_kw={"boom": down()})
+    qa.run(c)
+    fixers = []
+    for _ in range(2):
+        assert qa.run(c)[0]["status"].startswith("deferred: the fixer could not start")
+        fixers.append(c.made["fixer_vendor"])
+    assert set(fixers) == {"anthropic", "x-ai"}
+    assert qa.run(c)[0]["status"] == "waiting for the budget" and qa.fixer_left(c, gh.prs[7])
+
+
 def test_the_layers_own_limits_still_stop_every_vendor():
     error = empty_account()
     error.limit = "layer_app_week"

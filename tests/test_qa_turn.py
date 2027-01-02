@@ -39,6 +39,7 @@ def test_an_older_pass_steps_aside_and_the_newest_works(tmp_path):
     ([(4, "workflow_run")], None),                                            # older
     ([(6, "workflow_dispatch")], None),                                       # may be for one pull request
     ([(6, "push")], None),
+    ([(6, "schedule")], None),                                                # keeps time for other repositories
     ([(6, "workflow_run")], {6: [{"name": "qa", "status": "completed"}]}),    # its QA was skipped
     ([(6, "workflow_run")], {6: [{"name": "work", "status": "pending"}]}),    # it waits for something else
 ])
@@ -52,8 +53,19 @@ def test_a_scheduled_or_manual_pass_never_steps_aside(tmp_path, event):
     assert not aside(tmp_path, api([(6, "workflow_run")], asked=asked), event=event) and not asked
 
 
-def test_a_waiting_scheduled_pass_covers_this_one(tmp_path):
-    assert aside(tmp_path, api([(6, "schedule")]))
+def test_all_the_questions_share_one_time_limit():
+    now, given = [100.0], []
+
+    def slow(path, left):
+        given.append(left)
+        now[0] += 20
+        return {}
+    ask = qa_turn.in_time(slow, lambda: now[0])
+    ask("/a")
+    ask("/b")
+    with pytest.raises(TimeoutError):
+        ask("/c")
+    assert given == [30, 10]
 
 
 def test_a_failed_or_odd_answer_means_the_pass_runs(tmp_path, capsys):
