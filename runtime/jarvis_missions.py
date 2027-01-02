@@ -89,10 +89,16 @@ def report(progress: list[dict]) -> dict:
             "needs_you": counts.get("needs_you", 0)}
 
 
+def task_cap(task: dict) -> float:
+    """The most one task may spend: its kind's cap, or the lower limit the operator gave it."""
+    usual = KIND_CAP.get(task.get("kind"), TASK_BUDGETS["medium"])
+    return min(usual, float(task.get("max_usd") or usual))
+
+
 def estimate(plan: dict) -> dict:
     """The most a plan may spend: each task's budget cap, by kind. A cap, not a
     forecast; Ledger's Lab does not guess a duration it hasn't measured."""
-    caps = [KIND_CAP.get(t.get("kind"), TASK_BUDGETS["medium"]) for t in plan.get("tasks", [])]
+    caps = [task_cap(t) for t in plan.get("tasks", [])]
     return {"tasks": len(caps), "max_usd": round(sum(caps), 2),
             "per_task": [{"id": t.get("id"), "max_usd": c}
                          for t, c in zip(plan.get("tasks", []), caps)]}
@@ -111,6 +117,16 @@ class MissionsError(Exception):
         self.status = status
 
 
+class NotReady(MissionsError):
+    """The project's own settings stop it: the Projects page is where that changes."""
+
+
+# What the operator was shown before saying yes to a job. Any difference at the yes refuses it.
+AGREED = ("tasks", "base_branch", "checks", "weekly_usd", "test_command")
+JOB_CHANGED = ("Something changed since I asked you: the issue, the branch, its checks or a limit. "
+               "Nothing was started. Ask me again to see it as it is now.")
+
+
 class Missions:
     def __init__(self, registry, state_root: str, app=None, events=None, app_slug=None,
                  clock=time.time, submit=None, executor=None, preview=None):
@@ -125,6 +141,7 @@ class Missions:
                             if SLUG.fullmatch(slug) else None)
         self._broker = CredentialBroker(app, registry) if app is not None else None
         self._lock = threading.Lock()
+        self._starting = threading.Lock()   # one job is checked and sent at a time
         if submit is None:
             from .onboarding import submit_mission as submit
         self._submit = submit
@@ -445,12 +462,7 @@ class Missions:
         try:
             return self.start(result["installation"], result["mission"], ids, actor)
         except MissionsError:
-            # Refused before anything was sent (open questions, a repository
-            # not ready for writes): don't leave a stray planned mission behind.
-            m = self._store(result["installation"]).get(result["mission"]) or {}
-            if m.get("state") == PLANNED and not any(
-                    e.get("kind") in ("approved", "send_failed") for e in m.get("events", [])):
-                self._store(result["installation"]).set_state(result["mission"], "stopped", actor)
+            self._drop_unsent(result["installation"], result["mission"], actor)
             raise
 
     # -- projects ------------------------------------------------------------
@@ -503,12 +515,116 @@ class Missions:
         if self.on_disabled is not None:
             self.on_disabled(repository, actor)
 
-    def start(self, installation, mission_id: str, task_ids, actor: str) -> dict:
+    # -- one job, started in words (runtime/jarvis_jobs.py) --------------------
+    def running(self, installation, repository: str) -> dict[int, str]:
+        """The issues of missions that are running on a repository, or may be, each with its mission."""
+        store, out = self._store(installation), {}
+        for m in store.list():
+            if m["repository"] != repository.lower() or m["state"] not in (PLANNED, ACTIVE):
+                continue
+            full = store.get(m["id"]) or {}
+            kinds = {e["kind"] for e in full.get("events", [])}
+            if m["state"] == ACTIVE or "send_failed" in kinds:
+                issues = self._approved_issues(installation, m["id"]) or [
+                    t["ref"] for t in full["plan"].get("tasks", []) if isinstance(t.get("ref"), int)]
+                out.update({int(n): m["id"] for n in issues})
+        return out
+
+    def _job_plan(self, iid, repository, number, cap_usd):
+        from .onboarding import plan_job
+        plan = plan_job(self._broker.reader(iid, repository), self.registry, iid, repository, self.root, number)
+        if plan.get("refused"):
+            raise MissionsError(f"Issue {number} can't be started: {plan['refused']}.", 409)
+        if cap_usd:
+            plan["tasks"] = [dict(t, max_usd=cap_usd) for t in plan["tasks"]]
+        return plan
+
+    def _offer(self, iid, repository, plan, tasks, mission=None) -> dict:
+        """What a yes would send, after every check ``start`` makes. Nothing is stored or sent."""
+        self._gates(iid, repository, plan)
+        if self.executor is None:
+            raise MissionsError(NO_RUNNER.split(" The mission stays")[0], 503)
+        busy = self.running(iid, repository)
+        free = [t for t in tasks if t.get("ref") not in busy]
+        if tasks and not free:
+            raise MissionsError(f"A job on issue {tasks[0]['ref']} is already running. Stop it first if you "
+                                "want to start it afresh.", 409)
+        if not free:
+            raise MissionsError("No open issue there is marked ready for the agents. Name one, such as "
+                                "“work on issue 12”.", 409)
+        record = self._approval(iid, repository.lower(), mission or "0" * 16, plan, free,
+                                settings_for(self.root, iid).get(repository), "offer")
+        return {"installation": iid, "repository": repository.lower(), "mission": mission,
+                "titles": record["_titles"], "skipped": record["_skipped"],
+                "ids": [t["id"] for t in free], "agreed": {k: record[k] for k in AGREED}}
+
+    def offer_job(self, installation, repository: str, number: int | None = None,
+                  cap_usd: float | None = None) -> dict:
+        """One job to propose: the issue named, or the next one that is ready."""
+        self._need_app()
+        iid = installation or self.registry.installation_for(repository)
+        self.registry.authorise(iid, repository)
+        self._switched_on(iid, repository)            # before anything is read from GitHub
+        plan = self._job_plan(iid, repository, number, cap_usd)
+        offer = self._offer(iid, repository, plan, plan["tasks"])
+        offer["agreed"]["tasks"] = offer["agreed"]["tasks"][:1]
+        return offer
+
+    def offer_mission(self, installation, mission_id: str) -> dict:
+        """A planned mission's start, to propose."""
+        m = self._store(installation).get(mission_id)
+        if m is None or m["state"] != PLANNED:
+            raise MissionsError("There is no planned mission to start.", 404)
+        self.registry.authorise(installation, m["repository"])
+        return self._offer(int(installation), m["repository"], m["plan"], m["plan"]["tasks"], mission_id)
+
+    def start_offered(self, offer: dict, actor: str) -> dict:
+        """The operator said yes to ``offer``: start exactly that, or nothing."""
+        iid, repo, agreed = offer["installation"], offer["repository"], offer["agreed"]
+        with self._starting:
+            if set(self.running(iid, repo)) & {t["issue"] for t in agreed["tasks"]}:
+                raise MissionsError("A job on that issue is already running. Nothing more was started.", 409)
+            if offer["mission"]:
+                return self.start(iid, offer["mission"], offer["ids"], actor, agreed)
+            [task] = agreed["tasks"]
+            self.registry.authorise(iid, repo)
+            plan = self._job_plan(iid, repo, task["issue"], task["cap_usd"])
+            mission = self._store(iid).submit(repo, f"Build issue #{task['issue']}", actor, plan)
+            try:
+                return self.start(iid, mission, None, actor, agreed)
+            except Exception:
+                self._drop_unsent(iid, mission, actor)
+                raise
+
+    def _drop_unsent(self, installation, mission_id, actor):
+        """Refused before anything was sent: leave no stray planned mission behind."""
+        m = self._store(installation).get(mission_id) or {}
+        if m.get("state") == PLANNED and not any(
+                e.get("kind") in ("approved", "send_failed") for e in m.get("events", [])):
+            self._store(installation).set_state(mission_id, "stopped", actor)
+
+    def _switched_on(self, installation, repo):
+        why = ready_to_start(settings_for(self.root, installation).get(repo))
+        if why:
+            raise NotReady(why, 409)
+
+    def _gates(self, installation, repo, plan):
+        """What must be true of the project and the plan before anything starts."""
+        self._switched_on(installation, repo)
+        if plan.get("clarifications"):
+            raise MissionsError("Answer the plan's open questions first: "
+                                + "; ".join(plan["clarifications"])[:300], 409)
+        if not plan.get("writes_allowed"):
+            raise MissionsError("This repository isn't ready for agents to write to it: "
+                                + ", ".join(plan.get("governance_gaps") or ["see the plan"])[:300], 409)
+
+    def start(self, installation, mission_id: str, task_ids, actor: str, agreed: dict | None = None) -> dict:
         """The operator approves a planned mission (all or some of its tasks).
         Checks the connection, the project's settings and the plan's own gates;
         records the approval in the mission's append-only history and marks it
         active. Nothing is written to the repository here: the multi-project
-        runner picks approved missions up once it is switched on (#107)."""
+        runner picks approved missions up once it is switched on (#107).
+        ``agreed`` is what was shown before a yes in words: anything else is refused."""
         if self.registry.tenant(installation) is None:
             raise MissionsError("no such mission", 404)
         store = self._store(installation)
@@ -519,16 +635,8 @@ class Missions:
         self.registry.authorise(installation, repo)
         if m["state"] != PLANNED:
             raise MissionsError(f"This mission is {m['state']}; only a planned mission can start.", 409)
-        why = ready_to_start(settings_for(self.root, installation).get(repo))
-        if why:
-            raise MissionsError(why, 409)
         plan = m["plan"]
-        if plan.get("clarifications"):
-            raise MissionsError("Answer the plan's open questions first: "
-                                + "; ".join(plan["clarifications"])[:300], 409)
-        if not plan.get("writes_allowed"):
-            raise MissionsError("This repository isn't ready for agents to write to it: "
-                                + ", ".join(plan.get("governance_gaps") or ["see the plan"])[:300], 409)
+        self._gates(installation, repo, plan)
         known = {t["id"] for t in plan.get("tasks", [])}
         chosen = [str(t) for t in (task_ids or known)]
         if not chosen or not set(chosen) <= known:
@@ -547,6 +655,8 @@ class Missions:
         # exactly what the operator approved; checked again before any write.
         record = self._approval(installation, repo, mission_id, plan, picked["tasks"],
                                 settings, actor)
+        if agreed is not None and any(record[k] != agreed[k] for k in AGREED):
+            raise MissionsError(JOB_CHANGED, 409)
         try:
             self.executor.publish(record)
         except Exception as exc:
@@ -617,9 +727,8 @@ class Missions:
                 "approvals, requires checks from GitHub Actions, and lets nobody bypass it. "
                 f"({str(exc)[:120]})", 409) from None
         weekly = float(settings["weekly_usd"])
-        caps = {t.get("id"): min(KIND_CAP.get(t.get("kind"), TASK_BUDGETS["medium"]), weekly)
-                for t in tasks}
-        out, skipped = [], []
+        caps = {t.get("id"): min(task_cap(t), weekly) for t in tasks}
+        out, skipped, titles = [], [], {}
         for t in tasks:
             if not isinstance(t.get("ref"), int) or t["ref"] <= 0:
                 skipped.append({"task": t.get("id"), "why": "not a GitHub issue"})
@@ -631,6 +740,7 @@ class Missions:
                 continue
             out.append({"issue": issue["number"], "digest": task_digest(repo, issue),
                         "author_id": issue["user"]["id"], "cap_usd": caps[t.get("id")]})
+            titles[issue["number"]] = str(issue.get("title") or "")[:200]
         if not out:
             raise MissionsError("None of the chosen tasks can be built by the agents: "
                                 + "; ".join(f"#{s.get('issue', '?')} {s['why']}" for s in skipped)[:300],
@@ -638,7 +748,8 @@ class Missions:
         return {"kind": "approved", "mission": mission_id, "installation": int(installation),
                 "repository": repo, "base_branch": branch, "checks": checks,
                 "weekly_usd": weekly, "tasks": out,
-                "test_command": settings.get("test_command"), "actor": actor, "_skipped": skipped}
+                "test_command": settings.get("test_command"), "actor": actor, "_skipped": skipped,
+                "_titles": titles}
 
     def stop(self, installation, mission_id: str, actor: str) -> dict:
         """Stop one mission. Finished work stays as open pull requests."""
@@ -796,5 +907,5 @@ def from_env(events=None, env=os.environ):
                     executor=publisher_from_env(env, urllib_transport))
 
 
-__all__ = ["steps_for", "Missions", "MissionsError", "EXECUTION_NOTE", "NO_RUNNER", "SENT_NOTE", "estimate", "from_env",
+__all__ = ["steps_for", "Missions", "MissionsError", "NotReady", "EXECUTION_NOTE", "NO_RUNNER", "SENT_NOTE", "estimate", "from_env",
            "TenantError"]

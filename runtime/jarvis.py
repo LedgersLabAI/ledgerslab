@@ -1525,6 +1525,12 @@ class Jarvis:
             result = jarvis_qa.carry_out(self, action, customer_qa)
             self._log_action(action, "done" if result["ok"] else "failed")
             return result
+        if kind in ("job_start", "job_stop"):
+            from . import jarvis_jobs
+            result = jarvis_jobs.carry_out(self, action)
+            # The event stream is shared: it says that a job was started or stopped, never where.
+            self._log_action({"kind": kind, "summary_text": jarvis_jobs.LOGGED[kind]}, "done" if result["ok"] else "failed")
+            return result
         if self.writer is None:
             raise PermissionError("GitHub writes are not configured on this host")
         number = action.get("number")

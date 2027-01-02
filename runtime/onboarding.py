@@ -75,6 +75,31 @@ def submit_mission(client, registry: TenantRegistry, installation_id: int, repos
             "profile": found["profile"].as_dict()}
 
 
+def plan_job(client, registry: TenantRegistry, installation_id: int, repository: str, state_root: str,
+             number: int | None = None, max_tasks: int = 5, me: str = PEER) -> dict:
+    """The plan for building one named issue, or the issues that are ready to be built, next one first.
+    Reads only, and nothing is stored as a mission. ``refused`` says why a named issue can't be built
+    now. Naming an issue stands in for its "ready" label and for nothing else: holds, claims and a
+    stop on the repository still count."""
+    found = onboard(client, registry, installation_id, repository, state_root, me)
+    profile, backlog = found["profile"], found["backlog"]
+    plan = plan_mission("build the next feature", profile, backlog, 50)
+    builds = [dict(t, depends_on=[]) for t in plan["tasks"] if t["kind"] == "build"]
+    if number is None:
+        tasks = builds[:max_tasks]
+    else:
+        issue = client.get(f"{client.repo_path(repository)}/issues/{int(number)}") or {}
+        names = {(label or {}).get("name") or "" for label in issue.get("labels") or []}
+        claim = profile.labels.get("claim_prefix")
+        plan["refused"] = backlog["skipped"].get(number) or (
+            "already being built" if names & set(profile.labels.get("building") or []) else
+            "claimed by somebody else" if claim and any(n.startswith(claim) for n in names) else None)
+        tasks = [t for t in builds if t["ref"] == number] or [
+            {"id": "t1", "kind": "build", "ref": int(number), "phase": "build_next", "depends_on": [],
+             "reason": "named by the administrator"}]
+    return dict(plan, tasks=tasks, idle=not tasks, truncated=False, max_tasks=len(tasks))
+
+
 def preview_mission(client, registry: TenantRegistry, installation_id: int, repository: str,
                     text: str, state_root: str, max_tasks: int = 10, me: str = PEER) -> dict:
     """The plan ``submit_mission`` would store, without storing a mission: what
