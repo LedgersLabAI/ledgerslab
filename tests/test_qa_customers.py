@@ -636,6 +636,33 @@ def test_a_repository_answer_that_says_nothing_is_not_a_no(world, owned):  # noq
     assert state(world) == "paused"
 
 
+def test_a_yes_to_one_run_is_not_kept_for_the_next(world, owned):  # noqa: F811
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
+    paid, order = len(world.models), world.host.records(fresh=True)[REPO]
+    owned.level["sam"] = "write"                                          # the host hasn't looked, and the order is as it was
+    world.gh.pulls[3]["head"]["sha"] = "b" * 40                           # and there is something new to review
+    assert "administers it" in world.work()[REPO][0]["detail"] and len(world.models) == paid
+    assert world.host.records(fresh=True)[REPO] == order
+    owned.level["sam"] = "admin"                                          # it was reviewable: only the answer stopped it
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass") and len(world.models) > paid
+
+
+def test_they_resume_it_once_they_administer_it_and_connect_again(world, owned):  # noqa: F811
+    owned.level["sam"] = "write"
+    world.host.tick()
+    assert state(world) == "paused"
+    owned.level["sam"] = "admin"
+    world.at += 6
+    with pytest.raises(qd.DeployError):
+        owned.qa().set_state(REPO, "on")                                  # not before GitHub has said so again
+    owned.connect()
+    assert owned.qa().set_state(REPO, "on")["sent"] == [REPO] and state(world) == "on"
+    world.at += 1
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass") and world.models
+    world.host.tick()
+    assert state(world) == "on"
+
+
 def test_every_run_asks_too_so_a_pause_that_was_never_sent_costs_nothing(world, owned):  # noqa: F811
     """Whatever started the run: another deployment, the hourly run or somebody pressing a button."""
     owned.level["sam"] = "write"
