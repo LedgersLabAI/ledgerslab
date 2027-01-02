@@ -128,7 +128,9 @@ is the "admin" page: open it only when they name it, or ask for its budgets, peo
     {"act": "site", "to": "YouTube"}    open a website in its own window: a well-known one by its name, or the address if \
 the administrator gave one in this message. Any other address is refused, so ask them for it
     {"act": "search", "on": "YouTube", "to": "jazz for a rainy day"}   open a website's search for something. Google when \
-they name no site. For a song, an artist or a kind of music use YouTube, and say they press play themselves
+they name no site
+    {"act": "play", "to": "Nina Simone Feeling Good"}   a song, an artist or a kind of music they named. Say you are \
+looking for it on YouTube, never that it is playing
     {"act": "tune", "to": "calm"|"lively"|"off"}   music you make yourself, with no singer and no known songs
     {"act": "home"}                     close what is open and go back to the home screen
     {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
@@ -585,6 +587,8 @@ def changes(asked, said="") -> list[dict]:
             host = re.sub(r"^https?://|/$", "", low)
             fine = named_by(host, said) if "." in host else _PLACE.fullmatch(to)
             out.append({"do": "site", "name": (host if "." in host else to) if fine else ""})
+        elif act == "play" and 0 < len(to) <= 200:
+            out.append({"do": "song", "find": to})
         elif act == "tune" and low in ("calm", "lively", "off"):
             out.append({"do": "music"} if low == "off" else {"do": "tune", "to": low})
         elif act == "wake" and isinstance(c.get("on"), bool):

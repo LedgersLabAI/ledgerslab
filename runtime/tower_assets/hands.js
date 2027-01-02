@@ -75,7 +75,10 @@
     const s = named(name); if (s) return what && !s[3] ? null : to(s, what);
     return what ? null : ((a) => a && {do: "site", ...a})(address(name));
   }
-  const song = (what) => ({...to(named("YouTube"), what), say: `Here's “${what}” on YouTube. Press the one you want: I can't press play there yet.`});
+  // `plays`: this server can find songs for the player inside Quadrahelm (song.js). Without it, the search opens beside it.
+  let plays = false;
+  const song = (what) => (plays ? {do: "song", find: what, say: `Finding “${what}” on YouTube.`} : {...to(named("YouTube"), what), say: `Here's “${what}” on YouTube. Press the one you want: I can't press play there yet.`});
+  const asSong = (what, can) => { plays = !!can; return song(what); };
 
   // ---- music made here (stage-music.js): two kinds
   const CALM = "calm|calming|relaxing|relaxed|chill|chilled|chill ?out|soft|quiet|gentle|peaceful|ambient|slow|mellow|soothing|background", LIVELY = "upbeat|lively|energetic|fast|loud|happy|driving|exciting|epic|heavy|fun";
@@ -98,7 +101,9 @@
     // Music that is on.
     if (/^(?:turn|put) (?:it|(?:the |this |that )?(?:music|song|tune|volume)) up(?: a (?:bit|little))?$|^turn up (?:the |this )?(?:music|song|tune|volume)$|^(?:a (?:bit|little) )?louder$|^(?:make )?(?:it|the music|music) (?:a (?:bit|little) )?louder$/.test(t)) return {do: "volume", by: 1, say: "Louder."};
     if (/^(?:turn|put) (?:it|(?:the |this |that )?(?:music|song|tune|volume)) down(?: a (?:bit|little))?$|^turn down (?:the |this )?(?:music|song|tune|volume)$|^(?:a (?:bit|little) )?quieter$|^(?:make )?(?:it|the music|music) (?:a (?:bit|little) )?quieter$/.test(t)) return {do: "volume", by: -1, say: "Quieter."};
-    if (/^pause (?:the |this |that )?(?:music|song|tune)$/.test(t)) return {do: "music", say: "Done. The music's off."};
+    if (/^pause (?:the |this |that )?(?:music|song|tune)$/.test(t)) return {do: "pause", say: "Paused."};
+    if (/^(?:resume|unpause|continue|carry on with|carry on) (?:the |this |that )?(?:music|song|tune)$/.test(t)) return {do: "resume", say: "Carrying on."};
+    if (/^(?:(?:play |skip to )?(?:the )?next (?:song|track|tune|one please)|skip (?:this|that|the) (?:song|track|tune))$/.test(t)) return {do: "skip", say: "Here's the next one."};
     // Looking something up on a site.
     if ((m = get(`^(?:directions|(?:get|show|give) (?:me )?directions|how do i get|navigate) to (.+?)(?: from (.+))?$`))) return {do: "site", name: "Google Maps", url: `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(m[1])}${m[2] ? "&origin=" + encodeURIComponent(m[2]) : ""}`, say: `Directions to ${m[1]}, on Google Maps.`};
     const found = (name, what) => { const d = query(what) && site(name, query(what)); return d && {...d, say: `Here's ${d.name} for “${query(what)}”.`}; };
@@ -130,9 +135,9 @@
       const d = bare ? {...to(bare), say: `Opening ${bare[0]}.`} : one(x) || (/\s/.test(x.trim()) ? other(x) : null);
       if (!d) return null; all.push(d);
     }
-    return all.some((d) => ["site", "tune"].includes(d.do)) ? {do: "several", all, say: all.map((d) => d.say).join(" ")} : null;
+    return all.some((d) => ["site", "tune", "song"].includes(d.do)) ? {do: "several", all, say: all.map((d) => d.say).join(" ")} : null;
   }
-  const read = (text, other) => parts(text, other) || one(text);
+  const read = (text, other, can) => { plays = !!can; return parts(text, other) || one(text); };
   // Opens beside Quadrahelm, so the conversation stays in view. "" when it opened, else why not. The page gets no
   // hold on this one (opener is cleared before it loads), which also means we can't close it later.
   function open(url, win = window) {
@@ -143,6 +148,6 @@
     if (!page || page.closed) return "blocked";
     page.opener = null; page.location.replace(url); return "";
   }
-  const api = {read, site, song, tune, open, address, sites: SITES.map((s) => s[0])};
+  const api = {read, site, song: asSong, tune, open, address, sites: SITES.map((s) => s[0])};
   if (typeof module !== "undefined") module.exports = api; else window.QuadrahelmHands = api;
 })();

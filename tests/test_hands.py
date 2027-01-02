@@ -47,10 +47,18 @@ def test_a_named_song_is_never_said_to_be_playing():
 
 
 @needs_node
+def test_where_songs_can_be_played_it_looks_for_one_and_says_so():
+    got = node("""console.log(JSON.stringify(["play Nina Simone", "put on a song by Queen", "open the BBC and play Nina Simone", "play something calm"].map((t) => H.read(t, undefined, true))))""")
+    assert got[0] == {"do": "song", "find": "Nina Simone", "say": "Finding “Nina Simone” on YouTube."}
+    assert got[1]["do"] == "song" and [d["do"] for d in got[2]["all"]] == ["site", "song"] and got[3]["do"] == "tune"
+    assert [d["do"] for d in read("next song", "skip this track", "resume the music")] == ["skip", "skip", "resume"]
+
+
+@needs_node
 def test_music_made_here_and_its_volume():
     got = read("play something calm", "Play some music", "put on some relaxing music", "play something upbeat", "turn it down", "louder", "pause the music")
     assert [(g["do"], g.get("to") or g.get("by")) for g in got] == [
-        ("tune", "calm"), ("tune", "calm"), ("tune", "calm"), ("tune", "lively"), ("volume", -1), ("volume", 1), ("music", None)]
+        ("tune", "calm"), ("tune", "calm"), ("tune", "calm"), ("tune", "lively"), ("volume", -1), ("volume", 1), ("pause", None)]
 
 
 @needs_node

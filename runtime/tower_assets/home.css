@@ -192,3 +192,9 @@ body.arriving .tb, body.arriving #foot, body.arriving #talkbox, body.arriving #m
 .qa-event:hover { text-decoration: none; background: var(--hover); } #view .qa-runs .btn, #view .qa-feed .btn { min-height: 40px; margin-top: 12px; }
 /* Admin, in a frame that fills the window */
 #view:has(> .admin-page) { padding: 0; overflow: hidden; } #view > .admin-page { height: 100%; } .admin-frame { display: block; width: 100%; height: 100%; border: 0; color-scheme: normal; }
+/* A song: YouTube's own player. Nothing of ours ever lies on top of it, and it is never smaller than YouTube allows. */
+#song { position: fixed; z-index: 70; right: 18px; bottom: 18px; width: min(480px, calc(100vw - 20px)); border-radius: 16px; overflow: hidden; background: #0A1029; border: 1px solid #3E9BFF99; box-shadow: 0 12px 40px #000A; }
+#song header { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; color: #EAF4FF; } #song b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+#song button { min-height: 44px; border-radius: 99px; border: 1px solid #3E9BFF99; background: #0A1029; color: #EAF4FF; font-weight: 600; padding: 0 16px; }
+#song iframe { display: block; width: 100%; height: 270px; border: 0; }
+@media (max-width: 760px) { #song { left: 10px; right: 10px; top: 60px; bottom: auto; width: auto; } #song iframe { height: 210px; } }
