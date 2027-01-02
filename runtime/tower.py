@@ -830,6 +830,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                         **({"signed_in": True} if known else {})})
             if parsed.path == "/auth/github/link":
                 return self._link_github()
+            if parsed.path in ("/auth/google-read", "/auth/google-read/callback"):
+                return self._connect_google(parsed)
             _, _, provider, *rest = parsed.path.split("/")
             if provider not in ID_COLUMN or rest not in ([], ["callback"]):
                 return self._json(404, {"error": "not found"})
@@ -877,6 +879,41 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             url, binding = team["github"].start(self._callback_uri("github"))
             team["sessions"].expect_link(person["sid"], parse_qs(urlsplit(url).query)["state"][0])
             return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600" + self._flags("Lax", "/auth/github")])
+
+        def _own_account(self):
+            """Where this administrator's email and calendar connection is filed (google_read.py), or
+            None: a member has none yet, and the shared password doesn't say who is asking."""
+            from .google_read import filed
+            person = None if hosting is None or hosting["session"].valid(self.headers.get("Cookie")) else self._person()
+            return filed(person["via"], person["id"]) if person and person["role"] == "admin" else None
+
+        def _connect_google(self, parsed):
+            """Google's permission to read this administrator's email and calendar: out, and back."""
+            from .google_read import NothingGranted
+            reads = team.get("reads") if team else None
+            if reads is None:
+                return self._json(404, {"error": "reading email and calendar is off"})
+            flags, back = self._flags("Lax", "/auth/google-read"), self._callback_uri("google-read")
+            if not parsed.path.endswith("callback"):
+                who = self._own_account() if self._trusted() else None
+                if who is None:
+                    return self._redirect("/login")
+                url, binding = reads.begin(who, back)
+                return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600" + flags])
+            try:
+                query = parse_qs(parsed.query, max_num_fields=12)
+            except ValueError:
+                query = {}
+            try:
+                # Who it is for comes from the one-time state: the session cookie is SameSite=Strict, so it isn't here.
+                reads.complete((query.get("code") or [""])[0], (query.get("state") or [""])[0],
+                               _cookie_value(self.headers.get("Cookie"), STATE_COOKIE), back)
+                how = "connected"
+            except NothingGranted:
+                how = "nothing"
+            except TeamError:
+                how = "failed"
+            return self._hop(f"/#/settings?google={how}", [f"{STATE_COOKIE}=; Max-Age=0" + flags])
 
         def _reach(self):
             """None for the operator. For a customer, their workspace and the
@@ -963,9 +1000,14 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                          "github": "GitHub sign-in is off: invite an email address instead"}[provider])
                     result = team["invites"].invite(body.get("login"), str(body.get("role") or "member"), actor)
                 elif body.get("action") == "remove":
-                    spaces, ended = team.get("workspaces"), []
-                    result = {"removed": team["invites"].remove(
-                        body.get("id"), actor, spaces and (lambda *who: ended.extend(spaces.forget(*who))))}
+                    spaces, reads, ended = team.get("workspaces"), team.get("reads"), []
+
+                    def also(*who):
+                        if reads:
+                            reads.forget(*who)
+                        if spaces:
+                            ended.extend(spaces.forget(*who))
+                    result = {"removed": team["invites"].remove(body.get("id"), actor, also)}
                     for workspace in ended:
                         spaces.tell(workspace, "removed")
                 elif body.get("action") == "agents":
@@ -1159,6 +1201,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
                 return self._json(200, self._mine(people.get(self._me()[0])))
+            if parsed.path == "/api/jarvis/google":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                reads, who = team.get("reads") if team else None, self._own_account()
+                return self._json(200, {"available": reads is not None, "personal": who is not None,
+                                        **(reads.status(who) if reads and who else {"connected": False, "expired": False})})
             query = parse_qs(parsed.query, max_num_fields=4)
             if parsed.path == "/api/jarvis/state":
                 state = jarvis.state()
@@ -1522,6 +1570,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     return self._json(200, self._mine(people.change(self._me()[0], body)))
                 except Refused as exc:
                     return self._json(422, {"error": str(exc)})
+            if path == "/api/jarvis/google/disconnect":
+                reads, who = team.get("reads") if team else None, self._own_account()
+                if reads is None or who is None:
+                    return self._json(404, {"error": "there is no connection of yours here"})
+                return self._json(200, {"connected": False, "withdrawn": reads.disconnect(who)})
             if path == "/api/jarvis/command":
                 from .jarvis_commands import respond
                 from .providers import choosing_models
@@ -1535,6 +1588,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     context["recent"] = sent["recent"][-10:]        # cleaned where it is used (jarvis_brain.turns)
                 if self._operator():
                     context["about"] = people.get(self._me()[0])["facts"]   # theirs, from their own sign-in
+                    if team and team.get("reads"):
+                        from .google_read import Mine
+                        context["accounts"] = Mine(team["reads"], self._own_account())
                 with choosing_models(body.get("models"), body.get("company")):
                     answer = respond(jarvis, str(body.get("text") or ""), context,
                                      can_write=self._operator(),

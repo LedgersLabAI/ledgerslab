@@ -273,6 +273,17 @@ particular agent (the runtime rotates vendors so nobody reviews their own work),
 change workforce size (the `parallel` value in the `LEDGERSLAB` repository
 variable), or act on Caliber or Arena.
 
+## Your own email and calendar, reading only (#485)
+
+An administrator can connect their own Google account in **Settings**, then ask "what's on tomorrow?" or "anything from Anna this week?". It is off by default: don't switch it on before the agent permissions in #298, #299 and #301 are live.
+
+- **It can't write.** Quadrahelm asks Google for `gmail.readonly` and `calendar.events.owned.readonly`, and neither can send, change or delete. A token with any other permission is withdrawn and never used, and the code sends Google only reads, to a fixed list of addresses (`runtime/google_read.py`).
+- **It is yours alone.** A connection is filed under your own Google or GitHub sign-in. The shared administrator password can't hold or use one, and other administrators can't see yours. Removing a person removes their connection.
+- **Who reads it.** What was read goes only to the **Private** pool of models on the LLM Layer, whatever the chat is set to, and the answer isn't shown to other models later in the conversation. Without the Layer it isn't offered. Your question itself goes to the models you chose. If the answer is read aloud, its words also go to the voice service.
+- **An email can't start anything.** Once something has been read, that answer can only read more mail or calendar, or reply in words: no command, page change or other lookup is accepted.
+- **What is kept.** The account's address, and Google's long-lived token, encrypted with a key made from `LEDGERSLAB_SESSION_SECRET`. No email or event is stored on the host. Changing that secret means connecting again. **Disconnect** deletes both and withdraws the permission at Google.
+- **Limits.** The 8 newest matches of a search, the first 4,500 characters of a message, attachments by name only, and the main calendar only, 31 days and 25 events at a time.
+
 ## Missions on connected repositories
 
 The **Missions** section, and the voice command “Plan a mission on

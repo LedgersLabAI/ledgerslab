@@ -76,6 +76,9 @@ ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the perm
 | Host | `LEDGERSLAB_GITHUB_CLIENT_SECRET` | secret | a client secret generated in the App's settings; entered by AJ in Render only |
 | Host | `LEDGERSLAB_GOOGLE_CLIENT_ID` | setting | the client ID of a Google OAuth client (type "Web application") |
 | Host | `LEDGERSLAB_GOOGLE_CLIENT_SECRET` | secret | that client's secret; entered by AJ in Render only |
+| Host | `LEDGERSLAB_GOOGLE_READ` | setting | `on` lets administrators connect their own email and calendar, reading only (#485); off by default. It needs team sign-in, `LEDGERSLAB_SESSION_SECRET` and the two below |
+| Host | `LEDGERSLAB_GOOGLE_READ_CLIENT_ID` | setting | the client ID of a second Google OAuth client, in a Google Cloud project of its own |
+| Host | `LEDGERSLAB_GOOGLE_READ_CLIENT_SECRET` | secret | that client's secret; entered by AJ in Render only |
 
 ### Switching the administrator controls on safely
 
@@ -105,6 +108,22 @@ People invited by an administrator sign in with the Google or GitHub account the
 - **Setup for GitHub (AJ).** In the GitHub App's settings, add the callback URLs `https://app.ledgerslab.ai/auth/github/callback` and `https://<staging host>/auth/github/callback`, and generate a client secret. In Render, set the client ID and secret.
 - **Setup for Google (AJ).** In Google Cloud, under Google Auth Platform, set up the consent screen for external users with the scopes `openid` and `email`, and publish it (while it is in testing, only listed test users can sign in). Create an OAuth client of type "Web application" with the redirect URIs `https://app.ledgerslab.ai/auth/google/callback` and `https://<staging host>/auth/google/callback`. In Render, set the client ID and secret.
 - **Switch it on.** Set `LEDGERSLAB_TEAM_SIGNIN` to `on`, then invite people. Leave a provider's two settings empty to keep that one off. A provider with only one of the two set stops the service from starting.
+
+### Reading email and calendar (#485)
+
+Only after #298, #299 and #301 are live. AJ does these steps; no code does.
+
+1. **A Google Cloud project of its own.** Not the one for signing in: reading mail is a permission Google restricts, and it would put Google's warnings in front of everyone who signs in. Switch on the Gmail API and the Google Calendar API there.
+2. **Who can use it.** This decides how long a connection lasts:
+   - **Internal**, when the mailbox and the project belong to the same Google Workspace organisation: no review by Google and no weekly expiry. Best where it is possible.
+   - **External, published but unverified**: no weekly expiry. Google shows an "unverified app" warning when connecting, and may ask for a home page and privacy policy before it allows publishing.
+   - **External, in testing**: add the mailbox as a test user. Google ends the connection every 7 days, and Quadrahelm then says to connect again.
+3. **Permissions:** `gmail.readonly` and `calendar.events.owned.readonly`, nothing else.
+4. **The client:** type "Web application", with the redirect URI `https://app.ledgerslab.ai/auth/google-read/callback`.
+5. **In Render,** set the client ID and secret, then `LEDGERSLAB_GOOGLE_READ` to `on`. If a setting is missing, the host starts without this and says why in its log.
+6. **Connect** in Quadrahelm's Settings, signed in with your own Google or GitHub account.
+
+To switch it off, remove `LEDGERSLAB_GOOGLE_READ`. Connections are stored next to the ledger (`<state>-google-read.db`).
 
 ### Open sign-up and customer workspaces (#447)
 

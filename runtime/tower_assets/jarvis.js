@@ -2831,11 +2831,31 @@
       // As drawn: Voice and Appearance on the left, Data sources on the
       // right; capabilities and the session controls kept below them.
       const sources = h("ul", {class: "src-list"}), caps = h("div"), prefsBox = h("div"), looks = h("div"), session = h("div");
-      const youBox = h("div");
+      const youBox = h("div"), googleBox = h("div"), google = panel("Email and calendar", {note: "reading only"}, googleBox);
+      google.hidden = true;
       root.append(panel("You and me", {note: "kept with your sign-in"}, youBox), h("div", {class: "grid-2 settings-grid"},
         h("div", {class: "stack"}, panel("Voice", {note: "kept in this browser"}, prefsBox), panel("Appearance", {}, looks)),
-        h("div", {class: "stack"}, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
+        h("div", {class: "stack"}, google, panel("Data sources", {note: "what each figure is built from"}, sources), panel("Capabilities on this host", {}, caps), panel("Session", {}, session))));
       const tabs = root.querySelector(".tabs-row"); if (tabs) root.children[1].after(tabs);      // as drawn: you first, then the tabs
+      // Your own Google email and calendar (runtime/google_read.py). Shown only where the host has it switched on.
+      const came = {connected: "Connected.", nothing: "Neither permission was ticked, so nothing was connected.", failed: "That didn't work, so nothing was connected. Please try again."}[route().q.get("google")];
+      async function drawGoogle(said) {
+        let g; try { g = await api("/api/jarvis/google", undefined, {soft: true}); } catch (_) { return; }
+        google.hidden = !g.available; if (!g.available) return;
+        const names = {mail: "email", calendar: "calendar"}, connect = (text) => h("a", {class: "btn", href: "/auth/google-read", text});
+        const off = h("button", {type: "button", class: "btn", text: "Disconnect", on: {click: async () => {
+          off.disabled = true;
+          try { const d = await api("/api/jarvis/google/disconnect", {}); drawGoogle(d.withdrawn ? "Disconnected." : "Disconnected here, but Google didn't confirm it. Remove Quadrahelm in your Google Account too, under third-party connections."); }
+          catch (err) { off.disabled = false; drawGoogle("Not disconnected: " + err.message); } }}});
+        const [title, help, button] = !g.personal ? ["Sign in as yourself first", "The administrator password is shared, so it can't hold anyone's email. Sign in with your own Google or GitHub account.", null]
+          : g.connected ? [g.address, `I can read your ${(g.reads || []).map((r) => names[r]).join(" and ")}. I can't send, change or delete anything.`, off]
+          : g.expired ? ["Google has ended the connection", `${g.address} needs connecting again.`, connect("Connect again")]
+          : ["Not connected", "Connect it, then ask “what's on today?” or “anything from Anna this week?”.", connect("Connect")];
+        googleBox.replaceChildren(h("div", {class: "mrow"}, h("span", {}, h("b", {text: title}), h("small", {text: help})), button || ""),
+          h("p", {class: "muted", text: "What I read goes only to AI companies whose terms say they don't train on it, whichever models you chose for the chat. If an answer is read aloud, its words also go to the voice service. Only your sign-in can use this."}),
+          h("p", {class: "muted", role: "status", text: said || ""}));
+      }
+      drawGoogle(came);
       const saved = h("p", {class: "muted", role: "status"});
       const pref = (key, label, help, onChange) => h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", checked: !!prefs[key], on: {change: (e) => { prefs[key] = e.target.checked; savePrefs(); saved.textContent = `Saved: ${label} ${e.target.checked ? "on" : "off"}.`; if (onChange) onChange(e); }}}),
         h("span", {}, h("b", {text: label}), h("br"), h("span", {class: "muted", text: help})));

@@ -9,6 +9,10 @@ The model works in short steps. Each step it returns one JSON object:
 - ``{"tool": ..., "args": {...}}`` to read something: the live world model,
   one task, an issue or pull request on a repository Quadrahelm already
   watches, the current time, or the weather. Every tool only reads.
+  With ``context["accounts"]`` (google_read.Mine) also the administrator's own
+  email and calendar. From the first of those reads on, only the "Private" pool of
+  models is asked, nothing but those reads and a plain answer is accepted, and the
+  answer is marked ``private``, so it is never replayed to other models.
 - ``{"command": "..."}`` to act. The text must be one of the commands the
   parser already understands ("pause #12", "create a task: ..."). It goes
   through ``respond`` unchanged, so the model gets no new powers: every action
@@ -33,6 +37,7 @@ administrator must confirm.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import re
@@ -42,11 +47,12 @@ import urllib.parse
 from datetime import datetime, timezone
 
 from .jarvis_qa import WHICH
-from .providers import model_choice
+from .providers import choosing_models, model_choice
 
 log = logging.getLogger("ledgerslab.jarvis.brain")
 
 MAX_STEPS = 5
+ACCOUNTS = ("mail", "calendar")     # reads of the person's own accounts (google_read.py)
 # Room for one reply. A model that thinks first spends this on thinking too: with 600, two of them were cut off
 # before they had said anything (1 January 2027). Short replies cost no more, because only what is written is paid for.
 MAX_TOKENS = 2000
@@ -208,7 +214,8 @@ def for_model(state) -> dict:
 def replayable(answer) -> bool:
     """Whether any model may be shown this answer again later: a model wrote it, and was sent nothing of a client's.
     One of our own commands reads the full state, so its answer can name a client's task."""
-    return bool(answer.get("assistant")) and "understood_as" not in answer and model_choice() != "private"
+    return (bool(answer.get("assistant")) and "understood_as" not in answer and not answer.get("private")
+            and model_choice() != "private")
 
 
 def may_replay(recent) -> list:
@@ -360,12 +367,21 @@ class Brain:
     def think(self, jarvis, text, state, context, run_command):
         """Answer ``text``. ``run_command(command)`` runs a parser command and
         returns its result dict. Returns the result dict to send back."""
+        read = []       # the reads of their own email and calendar this answer made
+        result = self._think(jarvis, text, state, context, run_command, read)
+        return {**result, "private": True} if read else result
+
+    def _think(self, jarvis, text, state, context, run_command, read):
         from .jarvis_commands import MAX_SAID
         assistant = jarvis.assistant
         repos = self.repos(jarvis)
         system = (SYSTEM.replace("REPOS", ", ".join(repos) or "none").replace("PAGELIST", ", ".join(PAGES))
                   .replace("COMPANYLIST", ", ".join(COMPANIES)).replace("ABILITIES", ", ".join(known(jarvis)) or "(none yet)")
                   .replace("COMMANDS", "\n".join("  " + c for c in COMMANDS)))
+        # Only through the Layer, which is what keeps a call to companies that don't train on it.
+        accounts = context.get("accounts") if getattr(assistant.provider, "person_chooses", False) else None
+        if accounts is not None:
+            system += accounts.told()
         transcript = [f"Now: {_now_text(self.clock)}"]
         selected, last = (known_id(context.get(k), state) for k in ("selected", "last_subject"))
         if selected or last:
@@ -414,8 +430,9 @@ class Brain:
                 del transcript[head]  # drop the oldest reads first
             token = CALL_ATTRIBUTION.set((getattr(assistant, "AGENT", "jarvis-assistant"), None))
             try:
-                done = assistant.provider.complete(system, "\n\n".join(transcript)[:MAX_PROMPT],
-                                                   max_tokens=room(assistant.provider))
+                with choosing_models("private") if read else contextlib.nullcontext():
+                    done = assistant.provider.complete(system, "\n\n".join(transcript)[:MAX_PROMPT],
+                                                       max_tokens=room(assistant.provider))
             finally:
                 CALL_ATTRIBUTION.reset(token)
             assistant._count(done)
@@ -428,6 +445,11 @@ class Brain:
                     nothing(step)
                     continue
                 return {"reply": reply[:1200]}
+            if read:        # words in an email must not start anything, here or on the page
+                move = {k: move[k] for k in ("answer", "tool", "args") if k in move}
+                if "answer" not in move and move.get("tool") not in (*ACCOUNTS, "now"):
+                    transcript.append("RESULT: after reading email or the calendar you can only read more of them, or answer.")
+                    continue
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
                 ui = homeward(text, changes(move.get("do")) + opened(move.get("open"), state))
@@ -467,7 +489,11 @@ class Brain:
                                   "Use one of the exact command forms, or answer.")
                 continue
             name = str(move.get("tool") or "")
-            observation = self.tool(jarvis, for_model(state), name, move.get("args"))
+            if accounts is not None and name in ACCOUNTS:
+                read.append(name)
+                observation = accounts.read(name, move.get("args"))
+            else:
+                observation = self.tool(jarvis, for_model(state), name, move.get("args"))
             transcript.append(f"YOU: {json.dumps(move)[:400]}\nRESULT: {observation[:MAX_OBSERVATION]}")
         return {"reply": "I couldn't get to an answer in the steps I'm allowed. Could you narrow it down?"}
 
