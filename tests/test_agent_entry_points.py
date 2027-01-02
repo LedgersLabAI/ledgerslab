@@ -99,9 +99,9 @@ def commands() -> set[str]:
                 out.add(full)
             if id(call) in target:
                 at[target[id(call)]] = full
-    for path in (ROOT / "runtime").glob("*.py"):
-        if path.stem != "__main__" and re.search(r"^if __name__ ==", path.read_text(), re.M):
-            out.add(f"runtime.{path.stem}")
+    for path in (ROOT / "runtime").rglob("*.py"):
+        if path.stem != "__main__" and "tower_assets" not in path.parts and re.search(r"^if __name__ ==", path.read_text(), re.M):
+            out.add(".".join(path.relative_to(ROOT).with_suffix("").parts))
     return out
 
 

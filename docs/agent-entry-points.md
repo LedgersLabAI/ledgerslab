@@ -107,6 +107,7 @@ Nothing here can approve, release or send a payment: no such action exists in th
 | `runtime.elastic_cli` | Nothing: it ends at once | `LOCAL` |
 | `runtime.qa_turn` | Lets an older QA run step aside | `FREE` |
 | `runtime.sim` | A rehearsal | `LOCAL` |
+| `runtime.trust.verify` | Checks an exported record of decisions, offline | `LOCAL` |
 | `runtime.workforce` | A rehearsal | `LOCAL` |
 | `serve` | Takes GitHub's webhooks | `SIGNED` |
 | `simulate` | A rehearsal with no paid calls | `LOCAL` |
