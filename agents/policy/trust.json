@@ -1,0 +1,21 @@
+{
+  "record": "policy/v1",
+  "rules": [
+    {"id": "TR-READ", "outcome": "allow", "actions": ["*"], "classes": ["A0"],
+     "why": "reading changes nothing"},
+    {"id": "TR-WORK", "outcome": "allow", "actions": ["*"], "classes": ["A1"],
+     "why": "work that can be put back"},
+    {"id": "TR-MODEL", "outcome": "allow", "actions": ["model.call"],
+     "why": "the budget decides how much (QH-6)"},
+    {"id": "TR-STOP", "outcome": "allow", "actions": ["work.stop"],
+     "why": "stopping is never held up"},
+    {"id": "TR-STAGING", "outcome": "allow", "actions": ["pull_request.merge_staging", "branch.restore"],
+     "why": "after an independent pass on the exact head and green tests, which today's gates check (QH-3)"},
+    {"id": "TR-HOLD", "outcome": "needs_approval", "actions": ["hold.clear"],
+     "why": "a hold is a person's to lift"},
+    {"id": "TR-DEPLOY", "outcome": "needs_approval", "actions": ["qa.*", "control.*"],
+     "why": "a person turns agents on and sets their limits"},
+    {"id": "TR-ASK", "outcome": "needs_approval", "actions": ["*"], "classes": ["A3"],
+     "why": "what only a person may decide, or nobody gave a class"}
+  ]
+}
