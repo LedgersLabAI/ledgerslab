@@ -17,11 +17,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 from .github_app import AppAuthError
 from .mission_records import (BRANCH, MAX_PAGES, REPO, RecordError, _canonical, missions_repository, seal,
@@ -89,6 +91,21 @@ def _usd(value, most: float) -> float:
 WORKSPACE = re.compile(r"ws_[0-9a-f]{32}")       # the customer a deployment belongs to; none means the operator's own
 
 
+LOGIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+def _people(value) -> list[list]:
+    """(GitHub id, login) of who deployed it for a customer, so that each run can ask whether
+    they still administer the repository."""
+    if isinstance(value, (list, tuple)) and len(value) > 20:
+        raise RecordError("QA can ask about at most 20 connected GitHub accounts; disconnect one first")
+    if (not isinstance(value, (list, tuple)) or not value or not all(
+            isinstance(x, (list, tuple)) and len(x) == 2 and type(x[0]) is int and x[0] > 0
+            and isinstance(x[1], str) and LOGIN.fullmatch(x[1]) for x in value)):
+        raise RecordError("connect GitHub again, so that it can say who administers the repository")
+    return [list(x) for x in value]
+
+
 def validate(p: dict) -> dict:
     """Every field checked; nothing added, nothing guessed."""
     try:
@@ -119,6 +136,7 @@ def validate(p: dict) -> dict:
             if out["mode"] != "review" or out["test_command"] or out["setup_command"]:
                 raise RecordError("a customer's QA only reviews")      # no command of theirs ever reaches a runner
             out["workspace"] = p["workspace"]
+            out["people"] = _people(p.get("people"))
         return out
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, RecordError):
@@ -257,6 +275,58 @@ class _Repo:
         self.base, self.get = reader.repo_path(repo), reader.get
 
 
+def administers(gh, repository: str, github_id: int, login: str) -> bool:
+    """Whether this GitHub account administers the repository now, asked as the App. Raises when
+    GitHub can't be read or its answer isn't clear, which is never a no. The id decides: a login
+    that was given up can be somebody else's."""
+    unclear = DeployError("GitHub's answer couldn't be read.", 502)
+
+    def level(name):
+        try:
+            found = gh.get(f"/repos/{repository}/collaborators/{quote(name, safe='')}/permission")
+        except AppAuthError as exc:
+            if exc.status != 404:
+                raise
+            seen = gh.get(f"/repos/{repository}")                   # raises when it is the repository that can't be read
+            if not isinstance(seen, dict) or str(seen.get("full_name")).lower() != repository:
+                raise unclear from None
+            return None, None
+        user = found.get("user") if isinstance(found, dict) else None
+        who = user.get("id") if isinstance(user, dict) else None
+        if type(who) is not int or found.get("permission") not in ("admin", "maintain", "write", "triage", "read", "none"):
+            raise unclear
+        return who, found["permission"]
+    who, may = level(login)
+    if who != github_id:                             # renamed since, or gone
+        try:
+            account = gh.get(f"/user/{int(github_id)}")
+        except AppAuthError as exc:
+            if exc.status == 404:
+                return False
+            raise
+        if not isinstance(account, dict) or account.get("id") != github_id or not isinstance(account.get("login"), str):
+            raise unclear
+        who, may = level(account["login"])
+        if who not in (github_id, None):
+            raise unclear
+    return may == "admin"
+
+
+def anybody(ask, people) -> bool:
+    """Whether ``ask(id, login)`` is true for anybody. An unclear answer about one of them only
+    counts, and is raised, when it is true for nobody else."""
+    unclear = None
+    for who in people:
+        try:
+            if ask(*who):
+                return True
+        except Exception as exc:  # noqa: BLE001
+            unclear = exc
+    if unclear is not None:
+        raise unclear
+    return False
+
+
 # ------------------------------------------------------------------ the host ---
 
 class QADeployments:
@@ -270,6 +340,8 @@ class QADeployments:
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board, self._asked = None, {}
         self._halt, self.sleep = threading.Event(), time.sleep
+        self.barred: set[tuple[str, float]] = set()      # (repository, its order's time) that QA is never woken for
+        self.before_look: list = []          # called before each look for work, e.g. to stop what may no longer run
 
     # -- reading ---------------------------------------------------------------
     def _need(self) -> Channel:
@@ -305,6 +377,10 @@ class QADeployments:
         with self._lock:
             self._readers[(iid, repo)] = (self.clock(), reader, granted)
         return reader
+
+    def administers(self, rec: dict, github_id: int, login: str) -> bool:
+        return administers(_Repo(self._reader(rec["installation"], rec["repository"]), rec["repository"]),
+                           rec["repository"], github_id, login)
 
     def _granted(self, iid: int) -> dict:
         return self.missions._broker._installation(iid).get("permissions") or {}
@@ -428,13 +504,13 @@ class QADeployments:
         """Held while deployments are looked at and then changed, so no other change comes between."""
         return self._change
 
-    def deploy(self, items, confirm, actor: str, workspace: str = "") -> dict:
+    def deploy(self, items, confirm, actor: str, workspace: str = "", people=()) -> dict:
         """Deploy, or change, QA on these repositories. ``confirm`` is the weekly total the
         operator was shown and said yes to: anything else is refused, and nothing is sent."""
         with self._change:
-            return self._deploy(items, confirm, actor, workspace)
+            return self._deploy(items, confirm, actor, workspace, people)
 
-    def _deploy(self, items, confirm, actor: str, workspace: str) -> dict:
+    def _deploy(self, items, confirm, actor: str, workspace: str, people) -> dict:
         channel = self._need()
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_REPOS or not all(isinstance(i, dict) for i in items):
             raise DeployError(f"Choose between 1 and {MAX_REPOS} repositories.", 400)
@@ -444,7 +520,7 @@ class QADeployments:
                 rec = validate({**{k: it.get(k) for k in ("repository", "installation", "mode", "base", "check", "only",
                                                           "per_pr_usd", "weekly_usd", "test_command", "setup_command")},
                                 "check_app": it.get("check_app") or "github-actions",
-                                "state": "on", "actor": actor, "issued_at": now, "workspace": workspace})
+                                "state": "on", "actor": actor, "issued_at": now, "workspace": workspace, "people": people})
             except RecordError as exc:
                 raise DeployError(f"{str(it.get('repository') or 'A repository')[:120]}: {exc}.", 400) from None
             repo = rec["repository"]
@@ -467,13 +543,13 @@ class QADeployments:
             raise DeployError(f"The most it can spend in a week is ${total:.2f}. Check it and press Deploy again.")
         return self._send(channel, planned)
 
-    def set_state(self, repository, state: str, actor: str, seen: float | None = None) -> dict:
+    def set_state(self, repository, state: str, actor: str, seen: float | None = None, people=None) -> dict:
         """Pause, resume or remove QA on one repository, or on every one (``repository`` None). With
         ``seen``, only if its record is still the one issued then, so what was shown is what goes on."""
         with self._change:
-            return self._set_state(repository, state, actor, seen)
+            return self._set_state(repository, state, actor, seen, people)
 
-    def _set_state(self, repository, state: str, actor: str, seen: float | None) -> dict:
+    def _set_state(self, repository, state: str, actor: str, seen: float | None, people) -> dict:
         channel, current = self._need(), self.records(fresh=True)
         if state not in STATES:
             raise DeployError("Unknown change.", 400)
@@ -486,7 +562,7 @@ class QADeployments:
             raise DeployError("QA on that repository was changed since you were asked, so its limits may differ. Ask again.", 409)
         now = self.clock()
         return self._send(channel, [
-            {**current[n], "state": state, "actor": actor, "issued_at": max(now, current[n]["issued_at"] + 0.001)}
+            {**current[n], **({"people": people} if people else {}), "state": state, "actor": actor, "issued_at": max(now, current[n]["issued_at"] + 0.001)}
             for n in names if current[n]["state"] not in ("removed", state)
             and (repository or state != "on")])           # resuming everything at once is never one press
 
@@ -567,9 +643,10 @@ class QADeployments:
         """Versions of pull requests that are ready for QA and that QA hasn't been woken for:
         GitHub starts timed jobs hours late, so the host looks itself. Free: GitHub reads."""
         from . import qa
-        found = set()
-        for rec in self.records().values():
-            if rec["state"] != "on":
+        found, records = set(), self.records()
+        self.barred &= {(r["repository"], r["issued_at"]) for r in records.values()}     # a replaced order never counts again
+        for rec in records.values():
+            if rec["state"] != "on" or (rec["repository"], rec["issued_at"]) in self.barred:
                 continue
             repo = rec["repository"]
             try:
@@ -591,6 +668,11 @@ class QADeployments:
     def tick(self) -> bool:
         if self.channel is None:
             return False
+        for check in list(self.before_look):
+            try:
+                check()
+            except Exception as exc:  # noqa: BLE001  tried again at the next look
+                logging.getLogger("ledgerslab").warning("a check before QA's look failed: %s", type(exc).__name__)
         try:
             found = self.due()
             if not found:

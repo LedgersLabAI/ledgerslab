@@ -13,9 +13,11 @@ commands that the customer writes, beside keys that aren't theirs.
 """
 from __future__ import annotations
 
+import logging
 import re
+from functools import partial
 
-from .qa_deploy import WORKSPACE, DeployError
+from .qa_deploy import WATCH_S, WORKSPACE, DeployError, anybody
 
 NOT_YOURS = "That repository isn't connected to your account. Connect it on GitHub, then try again."
 NOT_ON = "QA isn't switched on for your account yet, so you can't start it just now."
@@ -23,21 +25,29 @@ REVIEW_ONLY = "QA can only review for now. It can't push fixes to your repositor
 OTHERS = ("Somebody else set up QA on that repository, so only they can change or resume it. You can pause or remove it. "
           "Once it is removed, you can deploy your own.")
 AGAIN_S = 60
+ADMIN_S = 3600             # between two questions whether a customer still administers a repository
 _REPO_FIRST = re.compile(r"([\w.-]+/[\w.-]+): ")
 SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_app", "only", "per_pr_usd", "weekly_usd",
          "test_command", "setup_command", "issued_at", "problem")
 
 
 class CustomerQA:
-    def __init__(self, qa, workspace: str, repositories, may_spend):
-        """``may_spend``: whether their agents are switched on. A callable is asked again each time."""
+    def __init__(self, qa, workspace: str, repositories, may_spend, again=None, people=None):
+        """``may_spend``: whether their agents are switched on. A callable is asked again each time.
+        ``again`` gives ``repositories`` as they are now, for the last look before an order is sent.
+        ``people`` gives (GitHub id, login) of who is in this workspace, for each run to ask about."""
+        self._people = people or (lambda: [])
         if not WORKSPACE.fullmatch(workspace or ""):
             raise ValueError("a customer's QA needs their workspace")
         self._qa, self.workspace = qa, workspace
         self._may = may_spend if callable(may_spend) else lambda: may_spend
+        self._again = again or (lambda: repositories)
+        self._reaches(repositories)
+        self.channel, self.missing, self.missions = qa.channel, [], qa.missions
+
+    def _reaches(self, repositories) -> None:
         self.repositories = frozenset((int(i), str(r).lower()) for i, r in repositories)
         self._names = {r for _, r in self.repositories}
-        self.channel, self.missing, self.missions = qa.channel, [], qa.missions
 
     @property
     def may_spend(self) -> bool:
@@ -141,6 +151,7 @@ class CustomerQA:
         and then finds it. It is also looked at again afterwards, so nobody is told QA started when it didn't."""
         with self._qa.changing():
             self._paid()
+            self._reaches(self._again())            # access that ended since this request began
             done = send()
             if self.may_spend:
                 return done
@@ -165,10 +176,11 @@ class CustomerQA:
         def send():
             now = self._qa.records(fresh=True)
             for it in items if isinstance(items, list) else []:
+                self._prove(it["installation"], it["repository"])
                 rec = now.get(str(it["repository"]).lower())
                 if rec is not None and rec["state"] != "removed" and not self.set_up(rec):
                     raise DeployError(f"{rec['repository']}: {OTHERS}", 409)
-            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace)
+            return self._qa.deploy(items, confirm, self.workspace, workspace=self.workspace, people=self._people())
         return self._start(send)
 
     def set_state(self, repository, state: str, actor: str = "", seen: float | None = None) -> dict:
@@ -188,7 +200,7 @@ class CustomerQA:
                 raise DeployError(OTHERS, 409)
             if rec["mode"] != "review":
                 raise DeployError(REVIEW_ONLY, 403)
-            return self._qa.set_state(rec["repository"], state, self.workspace, seen)
+            return self._qa.set_state(rec["repository"], state, self.workspace, seen, self._people())
         return self._start(send)
 
     def run_now(self) -> dict:
@@ -218,9 +230,67 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
     return done
 
 
+def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
+    """Pause QA that a customer deployed on a repository nobody in their workspace administers any more.
+    GitHub is asked about each deployment at once and then ``ADMIN_S`` after each clear answer. While it gives none,
+    nothing is stopped: it is asked again at the next look, and then after longer and longer, up to ``ADMIN_S``. A pause
+    that couldn't be sent is tried at every look. ``asked`` remembers when each is next due, and the last wait."""
+    stopped, now, live = [], qa.clock(), set()
+    for name, rec in qa.records(fresh=True).items():
+        if not rec.get("workspace") or rec["state"] != "on":
+            continue
+        key = (name, rec["workspace"], rec["issued_at"])
+        live.add(key)
+        due, waited = asked.get(key, (now, None))
+        if now < due <= now + ADMIN_S:
+            continue
+        lost = False
+        try:
+            since = workspaces.clock()
+            here, named = workspaces.github_accounts(rec["workspace"]), {who for who, _ in rec.get("people") or ()}
+            ask = partial(qa.administers, rec)
+            # Each run asks about the accounts the order names, so the order stands only while one of those does.
+            if not anybody(ask, [a for a in here if a[0] in named]):
+                others = anybody(ask, [a for a in here if a[0] not in named])      # they may start it again
+                lost = True
+                with qa.changing():                                 # no order of theirs comes in between
+                    if not others and not workspaces.lapsed(rec["workspace"], name, since):     # first, so that it can't be resumed
+                        continue                                    # proved again meanwhile: asked again at the next look
+                    last = qa.records(fresh=True).get(name) or rec  # they may have changed it while GitHub was asked
+                    if last.get("workspace") != rec["workspace"] or last["state"] != "on":
+                        continue
+                    if others and last["issued_at"] != rec["issued_at"]:
+                        continue                                    # a new order, which may name them: asked at the next look
+                    qa.barred.add((name, last["issued_at"]))        # never woken for again, even if the pause can't be sent
+                    if qa.set_state(name, "paused", "administrator")["failed"]:
+                        continue
+                stopped.append(name)
+            else:
+                qa.barred.discard((name, rec["issued_at"]))
+            asked[key] = now + ADMIN_S, None
+        except Exception as exc:  # noqa: BLE001  one repository's trouble never hides another's
+            wait = 0 if lost or waited is None else min(ADMIN_S, max(2 * WATCH_S, 2 * waited))
+            asked[key] = now + wait, wait
+            logging.getLogger("ledgerslab").warning("who administers a customer's repository couldn't be checked: %s", type(exc).__name__)
+    for key in set(asked) - live:
+        del asked[key]
+    return stopped
+
+
+def watch(qa, workspaces) -> None:
+    """Called once for each host, when it is made: before every look for work it stops what customers may
+    no longer start. ``workspaces`` is called each time, because the sign-in is set up after the host."""
+    asked: dict = {}
+
+    def look() -> None:
+        if workspaces() is not None:
+            stop_lapsed(workspaces(), qa, asked)
+    qa.before_look.append(look)
+
+
 def follow(workspaces, qa) -> None:
     """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
-    for the host's deployments each time, because they are set up after the sign-in is."""
+    for the host's deployments each time."""
     from .workspaces import WorkspaceError
 
     def changed(workspace: str, what: str) -> None:

@@ -35,7 +35,14 @@ Somebody who signs in with their own account uses the same page and the same wor
 
 Who is asking, and which repositories GitHub proved are theirs, comes from the customer's workspace (`runtime/workspaces.py`) and is worked out again on every request. A customer can look from the start, but can only start QA once an administrator has switched on agents for their workspace. Switching that off, or removing the customer, pauses their QA. Taking a repository out of the GitHub app, or uninstalling it, ends access within a minute, and each QA run asks GitHub again whether the app still has the repository before it starts.
 
-**Known limit:** somebody who stops administering a repository, while the app stays installed on it, can no longer change or read their QA there, but it keeps reviewing within its limits. It ends when they pause it, when somebody who administers the repository pauses it or takes it out of the app, or when an administrator switches that customer's agents off.
+**Somebody who stops administering a repository** loses their QA there, also while the app stays installed on it. Two places ask GitHub, as the app, whether anybody who deployed it still administers it:
+
+- **Each QA run**, before it pays for anything on that repository. If nobody does, or GitHub's answer isn't clear, that run skips it and the page says why.
+- **The host**, before its first look for work and then once an hour after each clear answer. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. While GitHub's answer isn't clear it pauses nothing. It asks again at its next look, five minutes later, and then after longer and longer, up to an hour. A pause that couldn't be sent is tried again at every look.
+
+GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. The signed, encrypted order carries that number and the user name of whoever is in the workspace. If only somebody who joined or connected later administers the repository, the host pauses QA there, and they can resume it, which names them.
+
+An order from before this check names nobody, so it no longer counts: QA stops there and the page shows it as not deployed. To start it again, connect GitHub again and deploy QA.
 
 ## How it works
 
