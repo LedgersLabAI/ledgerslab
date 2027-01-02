@@ -210,6 +210,37 @@ def test_the_red_team_counts_as_verify_in_the_registry_and_in_budgets(tmp_path, 
         attack("budget", enabled(), {"budget": "function:verify", "windows": {"week": 0.0001}})
 
 
+@pytest.mark.parametrize("role, job", [("build", "build"), ("review", "improve"), ("redteam", "verify"),
+                                       ("verify", "verify")])
+def test_big_teams_follow_the_model_list_the_pauses_and_the_budgets(tmp_path, role, job):
+    """Their calls carried no agent and no job, so neither the model list's jobs nor a job's budget applied."""
+    from runtime.budget import BudgetPolicy
+    from runtime.elastic import LeaseBudget, SubClaim
+    c = control(tmp_path, enabled(functions=[job]))
+    claim = SubClaim("issue#1", "s1", role, 1, "agt-1", "vendor-a", "vendor-a/model-1", 0.0, 50.0)
+
+    def call(store):
+        b = Budget(store, BudgetPolicy(weekly_usd=300.0), prices=PRICES, enabled=True, env={}, control=gate(c))
+        lease = LeaseBudget(b, claim, lambda: claim)
+        res = lease.reserve("openrouter", "vendor-a/model-1", "ok", 0)
+        lease.settle(res, None, None, actual_usd=1.0)
+        return res.reserved_usd
+
+    store = Store()
+    worst = call(store)
+    c.update({"budget": f"function:{job}", "windows": {"week": worst + 1.5}}, "admin", "room for one more", None)
+    call(store)                                 # the first call counts once, at what it cost
+    with pytest.raises(ControlBlocked, match=f"function:{job} week budget"):
+        call(store)
+    c.update({"agent": "agt-1", "paused": True}, "admin", "pause", None)
+    with pytest.raises(ControlBlocked, match="agent agt-1 is paused"):
+        call(Store())
+    c.update({"agent": "agt-1", "paused": False, "confirm": "RESUME"}, "admin", "resume", None)
+    c.update(enabled(functions=[f for f in ("build", "improve", "verify") if f != job]), "admin", "move", None)
+    with pytest.raises(ControlBlocked, match=f"not assigned to {job}"):
+        call(Store())
+
+
 # ----------------------------------------------------------------- budgets ---
 
 def test_concurrent_reservations_cannot_exceed_a_budget(tmp_path):

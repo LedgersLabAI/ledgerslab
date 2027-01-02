@@ -121,10 +121,13 @@ class TenantRegistry:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield self.db
+                self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                # Also when the commit fails: left open, every later change
+                # would join this transaction and never be kept.
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
-            self.db.execute("COMMIT")
 
     def _tx(self, fn):
         with self.together() as db:

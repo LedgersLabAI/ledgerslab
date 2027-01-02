@@ -676,27 +676,24 @@ def test_a_connection_whose_state_has_no_mark_is_still_not_a_sign_in(site, monke
 def test_no_newer_read_is_saved_while_a_refresh_saves(site, monkeypatch):
     """A recheck in another thread waits for the save, then has the last word."""
     spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
-    note, tenant, tried, reached = spaces._note, site.registry.tenant, [], threading.Event()
+    note, tried, free, asked = spaces._note, [], [], threading.Event()
 
     def recheck():
+        if spaces._applying.acquire(blocking=False):
+            free.append(True)
+            spaces._applying.release()
+        asked.set()
         world.shared[7] = ["acme/site"]
         spaces._register(site.registry, world, 7)
-
-    def looking(*a):
-        if tried and threading.current_thread() is tried[0]:
-            reached.set()
-        return tenant(*a)
 
     def saving(db, workspace, what, *a, **k):
         if what == "github_checked":   # the last thing in the block
             tried.append(threading.Thread(target=recheck))
             tried[0].start()
-            assert reached.wait(10)   # it has come to the registry
-            tried[0].join(0.3)
-            assert tried[0].is_alive() and "acme/app" in site.registry.tenant(7).repositories
+            assert asked.wait(10) and not free   # nobody else may save now
+            assert "acme/app" in site.registry.tenant(7).repositories
         return note(db, workspace, what, *a, **k)
     monkeypatch.setattr(spaces, "_note", saving)
-    monkeypatch.setattr(site.registry, "tenant", looking)
     assert _view(site, sam, refresh=True)[0] == 200
     tried[0].join(10)
     assert site.registry.tenant(7).repositories == ("acme/site",)

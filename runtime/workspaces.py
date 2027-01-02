@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS proofs (
 CREATE TABLE IF NOT EXISTS claims (
   repository TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspaces(id), proven_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS github_accounts (
+  provider TEXT NOT NULL, account_id TEXT NOT NULL, github_id INTEGER NOT NULL, login TEXT NOT NULL,
+  PRIMARY KEY (provider, account_id)
+);
 CREATE TABLE IF NOT EXISTS workspace_history (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, workspace TEXT NOT NULL,
   action TEXT NOT NULL, actor TEXT NOT NULL, detail TEXT NOT NULL
@@ -159,13 +163,15 @@ class Workspaces:
             found = [r["workspace"] for r in db.execute(
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
             # What only they proved is free, unless a colleague's proof still gives access.
-            theirs = db.execute("SELECT repository FROM proofs WHERE provider=? AND account_id=?", who).fetchall()
-            db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             for workspace in found:
-                db.executemany("DELETE FROM claims WHERE workspace=? AND repository=? AND repository NOT IN"
-                               " (SELECT repository FROM proofs JOIN members USING (provider, account_id)"
-                               " WHERE members.workspace=? AND checked_at>?)",
-                               [(workspace, r["repository"], workspace, self.clock() - PROOF_SECONDS) for r in theirs])
+                db.execute("DELETE FROM claims WHERE workspace=?"
+                           " AND repository IN (SELECT repository FROM proofs WHERE provider=? AND account_id=?)"
+                           " AND repository NOT IN (SELECT repository FROM proofs JOIN members USING (provider, account_id)"
+                           " WHERE members.workspace=? AND checked_at>? AND NOT (provider=? AND account_id=?))",
+                           (workspace, *who, workspace, self.clock() - PROOF_SECONDS, *who))
+            db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
+            db.execute("DELETE FROM github_accounts WHERE provider=? AND account_id=?", who)
+            for workspace in found:
                 self._release(db, workspace)
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
@@ -288,6 +294,9 @@ class Workspaces:
                 raise WorkspaceError("GitHub was asked a moment ago. Try again in a few seconds.", 429)
             self._asked[who] = now
         workspace, found = self.of(person), {}
+        me = ask("/user")
+        if not isinstance(me, dict) or type(me.get("id")) is not int or not isinstance(me.get("login"), str) or not me["login"]:
+            raise WorkspaceError("GitHub's answer couldn't be read. Please try again.", 502)
         installations = _pages(ask, "/user/installations", "installations")
         if len(installations) > MAX_INSTALLATIONS:
             raise WorkspaceError(TOO_MANY)
@@ -318,6 +327,8 @@ class Workspaces:
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",
                            [(*who, iid, repo, private, now) for (iid, repo), private in found.items()])
+            # Who they are on GitHub, so that the App can ask later whether that still holds.
+            db.execute("INSERT OR REPLACE INTO github_accounts VALUES (?,?,?,?)", (*who, me["id"], me["login"]))
             self._release(db, workspace)
             for repo in {repo for _, repo in found}:
                 db.execute("INSERT INTO claims VALUES (?,?,?) ON CONFLICT(repository) DO UPDATE SET"
@@ -325,6 +336,29 @@ class Workspaces:
                            " WHERE workspace=excluded.workspace OR proven_at<?",
                            (repo, workspace, now, now - CLAIM_SECONDS))
             self._note(db, workspace, "github_checked", person["via"], repositories=len(found))
+
+
+    def github_accounts(self, workspace: str) -> list[tuple[int, str]]:
+        """(id, login) on GitHub of everyone in this workspace who connected it."""
+        with self._db() as db:
+            return [(r["github_id"], r["login"]) for r in db.execute(
+                "SELECT github_id, login FROM github_accounts JOIN members USING (provider, account_id)"
+                " WHERE workspace=? ORDER BY joined", (workspace,))]
+
+    def lapsed(self, workspace: str, repository: str, since: float) -> bool:
+        """GitHub, asked as the App, says nobody here administers this repository any
+        more: the earlier answer ends now, not when ``PROOF_SECONDS`` have passed. False, and nothing
+        ends, when somebody here proved it again after ``since``, when the App began to ask."""
+        with self._write() as db:
+            if db.execute("SELECT 1 FROM proofs JOIN members USING (provider, account_id)"
+                          " WHERE repository=? AND members.workspace=? AND checked_at>=?",
+                          (repository.lower(), workspace, since)).fetchone():
+                return False
+            db.execute("DELETE FROM proofs WHERE repository=? AND EXISTS (SELECT 1 FROM members m WHERE m.workspace=?"
+                       " AND m.provider=proofs.provider AND m.account_id=proofs.account_id)", (repository.lower(), workspace))
+            self._release(db, workspace)
+            self._note(db, workspace, "administration_ended", "github", repository=repository.lower())
+        return True
 
 
 def _pages(ask, path: str, key: str) -> list[dict]:

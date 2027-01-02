@@ -538,3 +538,29 @@ def test_submit_mission_end_to_end_is_read_only_and_tenant_scoped(tmp_path):
     assert MissionStore(tenant_paths(str(tmp_path), 202)["missions"]).list() == []
     assert not (tenant_dir(str(tmp_path), 202) / "profiles").exists()
     assert MissionStore(tenant_paths(str(tmp_path), 101)["missions"]).stop_all("admin") == 1
+
+
+def test_a_commit_that_fails_keeps_nothing_and_later_changes_are_still_saved(tmp_path):
+    path = str(tmp_path / "t.db")
+    registry = TenantRegistry(path)
+    registry.connect(7, "acme", "Organization", ["acme/app"])
+    real = registry.db
+
+    class Full:
+        """The disk is full, once, when the change is to be kept."""
+        failed = False
+
+        def execute(self, sql, *a):
+            if sql == "COMMIT" and not self.failed:
+                self.failed = True
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    registry.db = Full()
+    with pytest.raises(sqlite3.OperationalError):
+        registry.connect(7, "acme", "Organization", ["acme/other"])
+    assert registry.tenant(7).repositories == ("acme/app",)
+    registry.connect(9, "kim", "User", ["kim/notes"])
+    assert TenantRegistry(path).tenant(9).repositories == ("kim/notes",)   # as after a restart
