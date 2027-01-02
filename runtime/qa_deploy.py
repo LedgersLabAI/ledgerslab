@@ -22,6 +22,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import quote
 
 from .github_app import AppAuthError
 from .mission_records import (BRANCH, MAX_PAGES, REPO, RecordError, _canonical, missions_repository, seal,
@@ -270,6 +271,7 @@ class QADeployments:
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board, self._asked = None, {}
         self._halt, self.sleep = threading.Event(), time.sleep
+        self.before_look: list = []          # called before each look for work, e.g. to stop what may no longer run
 
     # -- reading ---------------------------------------------------------------
     def _need(self) -> Channel:
@@ -305,6 +307,25 @@ class QADeployments:
         with self._lock:
             self._readers[(iid, repo)] = (self.clock(), reader, granted)
         return reader
+
+    def administers(self, rec: dict, github_id: int, login: str) -> bool:
+        """Whether this GitHub account administers a deployed repository now, asked as the App. Raises
+        when GitHub can't be read. The id decides: a login that was given up can be somebody else's."""
+        gh = _Repo(self._reader(rec["installation"], rec["repository"]), rec["repository"])
+
+        def ask(path):
+            try:
+                return gh.get(path) or {}
+            except AppAuthError as exc:
+                if exc.status == 404:
+                    return {}
+                raise
+        for look in (lambda: login, lambda: ask(f"/user/{int(github_id)}").get("login")):   # renamed since
+            name = look()
+            found = ask(f"{gh.base}/collaborators/{quote(name, safe='')}/permission") if name else {}
+            if (found.get("user") or {}).get("id") == github_id:
+                return found.get("permission") == "admin"
+        return False
 
     def _granted(self, iid: int) -> dict:
         return self.missions._broker._installation(iid).get("permissions") or {}
@@ -591,6 +612,11 @@ class QADeployments:
     def tick(self) -> bool:
         if self.channel is None:
             return False
+        for check in list(self.before_look):
+            try:
+                check()
+            except Exception:  # noqa: BLE001, S112  tried again at the next look
+                continue
         try:
             found = self.due()
             if not found:

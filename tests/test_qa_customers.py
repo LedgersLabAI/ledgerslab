@@ -361,3 +361,92 @@ def test_nobody_signed_in_is_never_taken_for_the_operator(tmp_path, world):  # n
         def _operator(self):
             return False
     assert Nobody()._reach() == Reach("", frozenset()) and Nobody()._my_qa() is None
+
+
+@pytest.fixture
+def owned(world, tmp_path):  # noqa: F811
+    """A customer who connected GitHub as sam (id 101), deployed QA, and whom GitHub can be asked about."""
+    spaces = Workspaces(str(tmp_path / "w.db"), clock=lambda: world.at)
+    person = {"via": "google", "id": "55"}
+    answers = {"/user": {"id": 101, "login": "sam"}, "/user/installations": {"installations": [{"id": 7}]},
+               "/user/installations/7/repositories": {"repositories": [{"full_name": REPO, "permissions": {"admin": True}}]}}
+    workspace = spaces.of(person)
+    spaces.set_agents(workspace, True, "op")
+    follow(spaces, lambda: world.host)
+    gh = SimpleNamespace(people={101: "sam"}, level={"sam": "admin"}, asked=[], ids={"sam": 101})
+    answer = world.gh.answer
+
+    def also(method, path, query, data):
+        if path == "/app/installations/7":
+            return answer(method, "/app/installations", query, data)[0]
+        if path.startswith(f"/repos/{REPO}/collaborators/"):
+            login = path.split("/")[5]
+            gh.asked.append(login)
+            return {"permission": gh.level.get(login, "none"), "user": {"id": gh.ids[login], "login": login}} if login in gh.ids else None
+        if path.startswith("/user/"):
+            login = gh.people.get(int(path.split("/")[2]))
+            return {"id": int(path.split("/")[2]), "login": login} if login else None
+        return answer(method, path, query, data)
+    world.gh.answer, spaces.app = also, lambda: world.app
+    spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
+    gh.qa = lambda: CustomerQA(world.host, *[getattr(spaces.reach(person, world.missions.registry), k) for k in ("workspace", "repositories")],
+                               lambda: spaces.may_run(workspace))
+    put(world, gh.qa())
+    world.at += 1
+    return gh
+
+
+def state(world):  # noqa: F811
+    return world.host.records(fresh=True)[REPO]["state"]
+
+
+def test_qa_stops_when_the_customer_no_longer_administers_the_repository(world, owned):  # noqa: F811
+    world.host.tick()
+    world.host.tick()
+    assert state(world) == "on" and owned.asked == ["sam"]                # at once, then once an hour
+    owned.level["sam"] = "write"
+    world.at += 3601
+    wakes = len([o for o in world.gh.orders if qd.WAKE in o["body"]])
+    world.host._seen.clear()
+    world.host.tick()
+    assert state(world) == "paused" and len([o for o in world.gh.orders if qd.WAKE in o["body"]]) == wakes
+    world.at += 1
+    with pytest.raises(qd.DeployError):
+        owned.qa().set_state(REPO, "on")                                  # the twelve hours of the earlier answer are over too
+    with pytest.raises(qd.DeployError):
+        put(world, owned.qa())
+
+
+def test_a_new_name_is_still_them_and_their_old_name_is_not(world, owned):  # noqa: F811
+    owned.people[101], owned.ids, owned.level = "samuel", {"samuel": 101, "sam": 999}, {"samuel": "admin", "sam": "none"}
+    world.host.tick()
+    assert state(world) == "on" and owned.asked == ["sam", "samuel"]
+    owned.level = {"samuel": "read", "sam": "admin"}                      # somebody else took the old name, and administers it
+    world.at += 3601
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+def test_a_github_account_that_is_gone_administers_nothing(world, owned):  # noqa: F811
+    owned.people, owned.ids = {}, {}
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+def test_nothing_stops_while_github_cannot_be_read(world, owned):  # noqa: F811
+    owned.level["sam"] = "none"
+    answer = world.gh.answer
+    broken = lambda *a: {"permission": "none"}["x"] if "/collaborators/" in a[1] else answer(*a)  # noqa: E731
+    world.gh.answer = broken
+    world.host.tick()
+    assert state(world) == "on"
+    world.gh.answer = answer                                              # and it is asked again at the next look
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+def test_the_administrators_own_qa_is_never_stopped_by_it(world, owned):  # noqa: F811
+    owned.level["sam"] = "none"
+    world.deploy()
+    world.host.tick()
+    assert state(world) == "on" and owned.asked == []

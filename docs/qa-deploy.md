@@ -35,7 +35,7 @@ Somebody who signs in with their own account uses the same page and the same wor
 
 Who is asking, and which repositories GitHub proved are theirs, comes from the customer's workspace (`runtime/workspaces.py`) and is worked out again on every request. A customer can look from the start, but can only start QA once an administrator has switched on agents for their workspace. Switching that off, or removing the customer, pauses their QA. Taking a repository out of the GitHub app, or uninstalling it, ends access within a minute, and each QA run asks GitHub again whether the app still has the repository before it starts.
 
-**Known limit:** somebody who stops administering a repository, while the app stays installed on it, can no longer change or read their QA there, but it keeps reviewing within its limits. It ends when they pause it, when somebody who administers the repository pauses it or takes it out of the app, or when an administrator switches that customer's agents off.
+**Somebody who stops administering a repository** loses their QA there, also while the app stays installed on it. The host asks GitHub, as the app, whether anybody in the workspace still administers each repository their QA runs on: before its first look for work, and then once an hour. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. While GitHub can't be read, nothing is stopped, and the host asks again at its next look. So QA can go on for about an hour after the access ended, within its limits.
 
 ## How it works
 

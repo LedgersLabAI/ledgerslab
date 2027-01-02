@@ -23,6 +23,7 @@ REVIEW_ONLY = "QA can only review for now. It can't push fixes to your repositor
 OTHERS = ("Somebody else set up QA on that repository, so only they can change or resume it. You can pause or remove it. "
           "Once it is removed, you can deploy your own.")
 AGAIN_S = 60
+ADMIN_S = 3600             # between two questions whether a customer still administers a repository
 _REPO_FIRST = re.compile(r"([\w.-]+/[\w.-]+): ")
 SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_app", "only", "per_pr_usd", "weekly_usd",
          "test_command", "setup_command", "issued_at", "problem")
@@ -218,9 +219,35 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
     return done
 
 
+def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
+    """Pause QA that a customer deployed on a repository nobody in their workspace administers any more.
+    GitHub is asked about each deployment at once and then every ``ADMIN_S``; ``asked`` remembers when.
+    While GitHub can't be read nothing is stopped, and it is asked again at the next look."""
+    stopped, now, live = [], qa.clock(), set()
+    for name, rec in qa.records(fresh=True).items():
+        if not rec.get("workspace") or rec["state"] != "on":
+            continue
+        key = (name, rec["workspace"], rec["issued_at"])
+        live.add(key)
+        if 0 <= now - asked.get(key, -ADMIN_S) < ADMIN_S:
+            continue
+        try:
+            if not any(qa.administers(rec, *who) for who in workspaces.github_accounts(rec["workspace"])):
+                workspaces.lapsed(rec["workspace"], name)           # first, so that it can't be resumed
+                if qa.set_state(name, "paused", "administrator", rec["issued_at"])["failed"]:
+                    continue
+                stopped.append(name)
+            asked[key] = now
+        except Exception:  # noqa: BLE001, S112  one repository's trouble never hides another's
+            continue
+    for key in set(asked) - live:
+        del asked[key]
+    return stopped
+
+
 def follow(workspaces, qa) -> None:
     """Stop a customer's QA when their agents are switched off or they lose access. ``qa`` is called
-    for the host's deployments each time, because they are set up after the sign-in is."""
+    for the host's deployments each time. Also, before each look for work, stop what they may no longer start."""
     from .workspaces import WorkspaceError
 
     def changed(workspace: str, what: str) -> None:
@@ -233,3 +260,6 @@ def follow(workspaces, qa) -> None:
         if failed:
             raise WorkspaceError("Saved, but this customer's QA may still be running: " + failed[0]["error"])
     workspaces.changed.append(changed)
+    if qa() is not None:
+        asked: dict = {}
+        qa().before_look.append(lambda: stop_lapsed(workspaces, qa(), asked))
