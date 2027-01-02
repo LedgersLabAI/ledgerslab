@@ -3,7 +3,9 @@
 Run from the repository root (needs fonttools and brotli):
     python3 runtime/tower_assets/logos/quadrahelm/make.py
 The Ledgers Lab logo in the side-by-side files is copied as it is from ledgerslab.svg and ledgerslab-light.svg.
-link-preview.png is link-preview.svg drawn by a browser at 1200 by 630: link previews don't take SVG.
+link-preview.png is link-preview.svg drawn by a browser, because link previews don't take SVG. After a change, run from this folder:
+    chromium --headless --screenshot=link-preview.png --window-size=1200,630 --hide-scrollbars link-preview.svg
+and put the SVG's new SHA-256 in tests/test_team.py, which fails until then.
 """
 import pathlib
 import re

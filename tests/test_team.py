@@ -216,7 +216,7 @@ def hosted(tmp_path):
     handler = make_handler(Tower(state, {}, None), {"127.0.0.1", "localhost", HOST}, centre, hosting)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "github": github, "google": google,
+    yield {"base": f"http://127.0.0.1:{httpd.server_address[1]}", "team": team, "hosting": hosting, "github": github, "google": google,
            "tmp": tmp_path}
     httpd.shutdown()
     httpd.server_close()
@@ -1124,6 +1124,34 @@ def test_a_shared_link_shows_the_logo_without_signing_in(hosted):
     assert picture[:8] == b"\x89PNG\r\n\x1a\n" and len(picture) < 300_000   # WhatsApp skips large pictures
     size = tuple(int.from_bytes(picture[at:at + 4], "big") for at in (16, 20))
     assert size == (1200, 630) == (int(tags["og:image:width"]), int(tags["og:image:height"]))
+
+
+def test_the_preview_keeps_todays_words_and_opens_nothing_else(hosted):
+    page = _call(hosted["base"], "/login", headers={"Host": HOST})[2].decode()
+    assert "<title>Sign in · Quadrahelm · Ledger’s Lab</title>" in page and "description" not in page.partition("</head>")[0]
+    for path in ("/admin", "/logos/quadrahelm/link-preview.svg", "/logos/quadrahelm/link-preview.png", "/logos/quadrahelm/make.py"):
+        status, headers, _ = _call(hosted["base"], path, headers={"Host": HOST})
+        assert (status, headers["Location"]) == (303, "/login"), path
+
+
+@pytest.mark.parametrize("secure, host, origin", [
+    (False, HOST, f"http://{HOST}"), (False, HOST + ":8443", f"http://{HOST}:8443"), (False, "localhost", "http://localhost"),
+    (True, HOST, f"https://{HOST}"), (True, HOST + ":8443", f"https://{HOST}"), (True, "localhost", "https://localhost"),
+    *((False, f"{HOST}:{port}", f"http://{HOST}") for port in ("\u00b2", "0", "65536", "99999999", "x")),
+])
+def test_the_preview_and_the_sign_ins_name_the_address_asked_for(hosted, secure, host, origin):
+    hosted["hosting"]["secure"] = secure
+    tags = _preview_tags(hosted["base"], host=host)
+    assert (tags["og:url"], tags["og:image"]) == (origin + "/", origin + "/link-preview.png")
+    for provider in ("github", "google"):
+        sent = urllib.parse.urlsplit(_call(hosted["base"], f"/auth/{provider}", headers={"Host": host})[1]["Location"])
+        assert urllib.parse.parse_qs(sent.query)["redirect_uri"] == [f"{origin}/auth/{provider}/callback"]
+
+
+def test_the_preview_picture_was_drawn_from_the_logo_as_it_is_now():
+    """link-preview.png is drawn by hand from the SVG (see make.py): redraw it, then change this."""
+    source = Path(__file__).resolve().parents[1] / "runtime/tower_assets/logos/quadrahelm/link-preview.svg"
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == "95750bdd7c1617c3a2cd0ea962b009b519e0840e26cf8103e596d32a1c21e2fc"
 
 
 def test_the_preview_never_names_a_host_that_is_not_ours(hosted):

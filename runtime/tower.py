@@ -745,7 +745,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             """This site's own address, as the reader asked for it. Callers check the host first."""
             secure = hosting is not None and hosting["secure"]
             host, _, port = self.headers.get("Host", "").partition(":")
-            return f"{'https' if secure else 'http'}://{host.lower()}{':' + port if port.isdigit() and not secure else ''}"
+            kept = not secure and re.fullmatch(r"[0-9]{1,5}", port) and 0 < int(port) < 65536
+            return f"{'https' if secure else 'http'}://{host.lower()}{':' + port if kept else ''}"
 
         def _callback_uri(self, provider):
             return f"{self._origin()}/auth/{provider}/callback"
