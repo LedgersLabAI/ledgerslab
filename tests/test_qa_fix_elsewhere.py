@@ -148,7 +148,8 @@ def test_a_suite_too_long_to_run_here_is_left_to_that_repositorys_ci(tmp_path):
 
     def make_ws(branch):
         ws = real_ws(branch)
-        ws.root, ws.run = tmp_path, lambda command: pytest.fail("the whole suite ran here")
+        ws.root, ws.run = tmp_path, lambda command: (
+            (0, "") if command.endswith("tests/test_books.py") else pytest.fail("the whole suite ran here"))
         ws.changed_files = lambda: ["gateway/ledger.py"]
         return ws
 
@@ -245,6 +246,11 @@ def _private(gh, **kw):
     made = {}
 
     class Ws:
+        time_left = None
+
+        def restore(self, tree):
+            pass
+
         def head(self):
             return gh.prs[7]["head"]["sha"]
 

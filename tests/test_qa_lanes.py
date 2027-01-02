@@ -190,7 +190,7 @@ def test_the_whole_suite_decides_the_push_and_a_failure_goes_back_to_the_fixer(t
 
         def run(self, command):
             ran.append(command)
-            return 1, "FAILED tests/test_far_away.py"
+            return (0, "") if len(ran) == 1 else (1, "FAILED tests/test_far_away.py")     # first, before any change
 
     class Agent(Fixer):
         test_command = "python -m pytest -q"
@@ -207,7 +207,7 @@ def test_the_whole_suite_decides_the_push_and_a_failure_goes_back_to_the_fixer(t
     c.make_agent = Agent
     qa.run(c)
     out = qa.run(c)
-    assert ran == ["python -m pytest -q"]
+    assert ran == ["python -m pytest -q"] * 2
     assert [command for command, _ in Agent.seen] == ["python -m pytest -q tests/test_x.py", "python -m pytest -q"]
     assert "test_far_away" in Agent.seen[1][1]
     assert (out[0]["status"] == "fix pushed") is pushed
@@ -285,7 +285,7 @@ def test_a_fixer_has_one_allowance_of_turns_for_both_runs(tmp_path):
         root = tmp_path
 
         def run(self, command):
-            return 1, "FAILED tests/test_far_away.py"
+            return (1, "FAILED tests/test_far_away.py") if allowed else (0, "")      # it passes before the fix
 
     class Agent(Fixer):
         test_command, max_steps = "python -m pytest -q", 40

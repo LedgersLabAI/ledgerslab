@@ -898,6 +898,11 @@ def test_review_and_fix_runs_both_commands_and_pushes_only_to_the_pull_requests_
         def __init__(self, branch):
             self.branch = branch
 
+        time_left = None
+
+        def restore(self, tree):
+            pass
+
         def head(self):
             return HEAD
 

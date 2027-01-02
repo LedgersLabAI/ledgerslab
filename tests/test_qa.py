@@ -153,6 +153,11 @@ class WS:
         self.ran.append(command)
         return (self.baseline if len(self.ran) == 1 else self.test_code), ""
 
+    time_left = None
+
+    def restore(self, tree):
+        self._git("restore", tree)
+
     def remove(self):
         self.removed = True
 
