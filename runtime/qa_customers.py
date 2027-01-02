@@ -17,7 +17,7 @@ import logging
 import re
 from functools import partial
 
-from .qa_deploy import WORKSPACE, DeployError, anybody
+from .qa_deploy import WATCH_S, WORKSPACE, DeployError, anybody
 
 NOT_YOURS = "That repository isn't connected to your account. Connect it on GitHub, then try again."
 NOT_ON = "QA isn't switched on for your account yet, so you can't start it just now."
@@ -232,16 +232,19 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
 
 def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
     """Pause QA that a customer deployed on a repository nobody in their workspace administers any more.
-    GitHub is asked about each deployment at once and then ``ADMIN_S`` after each clear answer; ``asked`` remembers when.
-    While GitHub can't be read nothing is stopped, and it is asked again at the next look."""
+    GitHub is asked about each deployment at once and then ``ADMIN_S`` after each clear answer. While it gives none,
+    nothing is stopped: it is asked again at the next look, and then after longer and longer, up to ``ADMIN_S``. A pause
+    that couldn't be sent is tried at every look. ``asked`` remembers when each is next due, and the last wait."""
     stopped, now, live = [], qa.clock(), set()
     for name, rec in qa.records(fresh=True).items():
         if not rec.get("workspace") or rec["state"] != "on":
             continue
         key = (name, rec["workspace"], rec["issued_at"])
         live.add(key)
-        if 0 <= now - asked.get(key, -ADMIN_S) < ADMIN_S:
+        due, waited = asked.get(key, (now, None))
+        if now < due <= now + ADMIN_S:
             continue
+        lost = False
         try:
             since = workspaces.clock()
             here, named = workspaces.github_accounts(rec["workspace"]), {who for who, _ in rec.get("people") or ()}
@@ -249,6 +252,7 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             # Each run asks about the accounts the order names, so the order stands only while one of those does.
             if not anybody(ask, [a for a in here if a[0] in named]):
                 others = anybody(ask, [a for a in here if a[0] not in named])      # they may start it again
+                lost = True
                 with qa.changing():                                 # no order of theirs comes in between
                     if not others and not workspaces.lapsed(rec["workspace"], name, since):     # first, so that it can't be resumed
                         continue                                    # proved again meanwhile: asked again at the next look
@@ -263,8 +267,10 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
                 stopped.append(name)
             else:
                 qa.barred.discard((name, rec["issued_at"]))
-            asked[key] = now                            # only once it is settled: until then it is asked at every look
+            asked[key] = now + ADMIN_S, None
         except Exception as exc:  # noqa: BLE001  one repository's trouble never hides another's
+            wait = 0 if lost or waited is None else min(ADMIN_S, max(2 * WATCH_S, 2 * waited))
+            asked[key] = now + wait, wait
             logging.getLogger("ledgerslab").warning("who administers a customer's repository couldn't be checked: %s", type(exc).__name__)
     for key in set(asked) - live:
         del asked[key]

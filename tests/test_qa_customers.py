@@ -468,10 +468,12 @@ def test_a_request_that_began_before_access_ended_starts_nothing(world, owned): 
     owned.level["sam"] = "none"
     world.host.tick()
     world.at += 1
+    posted = [dict(o) for o in world.gh.orders]
     for act in (lambda: before.set_state(REPO, "on"), lambda: put(world, before)):
         before._reaches(OWNS)                                             # as it was when the request came in
         with pytest.raises(qd.DeployError, match="isn't connected to your account"):
             act()
+        assert world.gh.orders == posted                                  # neither an order nor a wake was sent
     assert state(world) == "paused"
 
 
@@ -541,6 +543,47 @@ def test_a_pause_that_failed_is_sent_at_the_next_look(world, owned):  # noqa: F8
     assert state(world) == "paused" and woken == []
 
 
+def test_github_is_asked_less_and_less_while_it_gives_no_answer(world, owned, monkeypatch):  # noqa: F811
+    asks, at, start = world.host.administers, [], world.at
+
+    def down(*a):
+        at.append(round(world.at - start))
+        raise OSError
+    monkeypatch.setattr(world.host, "administers", down)
+    for _ in range(40):
+        world.host.tick()
+        world.at += qd.WATCH_S
+    assert at == [0, 300, 900, 2100, 4500, 8100, 11700] and state(world) == "on"
+    monkeypatch.setattr(world.host, "administers", asks)
+    owned.level["sam"] = "none"
+    world.at += 3600
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+def test_a_pause_that_raises_is_tried_at_every_look(world, owned, monkeypatch):  # noqa: F811
+    owned.level["sam"], tries, pause = "none", [], world.host.set_state
+
+    def broken(*a):
+        tries.append(a)
+        raise qd.DeployError("GitHub didn't answer")
+    monkeypatch.setattr(world.host, "set_state", broken)
+    for _ in range(5):
+        world.host.tick()
+        world.at += qd.WATCH_S
+    assert len(tries) == 5
+    monkeypatch.setattr(world.host, "set_state", pause)
+    world.host.tick()
+    assert state(world) == "paused"
+
+
+@pytest.mark.parametrize("role", ["maintain", "write", "triage", "read", "none"])
+def test_only_an_administrator_administers_it(world, owned, role):  # noqa: F811
+    owned.level["sam"] = role
+    world.host.tick()
+    assert state(world) == "paused"
+
+
 def test_a_check_that_fails_is_logged_without_the_repositorys_name(world, owned, monkeypatch, caplog):  # noqa: F811
     monkeypatch.setattr(world.host, "administers", lambda *a: {}["missing"])
     world.host.tick()
@@ -588,6 +631,9 @@ def test_every_run_asks_too_so_a_pause_that_was_never_sent_costs_nothing(world, 
         return answer(method, path, query, data)
     world.gh.answer = unread                                              # the orders can be read, this question can't
     assert "didn’t say" in world.work()[REPO][0]["detail"] and world.models == []
+    for half in ({}, {"permission": "admin"}, {"permission": "admin", "user": {}}, {"user": {"id": 101}}, ["admin"], "admin"):
+        world.gh.answer = lambda m, path, q, d, half=half: half if "/collaborators/" in path else answer(m, path, q, d)
+        assert "didn’t say" in world.work()[REPO][0]["detail"] and world.models == []
     world.gh.answer = answer
     world.at += 1
     assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")

@@ -293,7 +293,7 @@ def administers(gh, repository: str, github_id: int, login: str) -> bool:
             return None, None
         user = found.get("user") if isinstance(found, dict) else None
         who = user.get("id") if isinstance(user, dict) else None
-        if type(who) is not int or found.get("permission") not in ("admin", "write", "read", "none"):
+        if type(who) is not int or found.get("permission") not in ("admin", "maintain", "write", "triage", "read", "none"):
             raise unclear
         return who, found["permission"]
     who, may = level(login)
