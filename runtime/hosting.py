@@ -15,7 +15,9 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -25,6 +27,8 @@ from contextlib import closing
 from pathlib import Path
 
 from .store import Store
+
+log = logging.getLogger("ledgerslab.hosting")
 
 
 def tenant_root(state_path, env=os.environ) -> str:
@@ -116,30 +120,72 @@ class SessionAuth:
     """Short-lived signed session cookies issued after an administrator logs
     in. With LEDGERSLAB_SESSION_SECRET set, the signing key survives restarts
     and deploys; without it, the key lives only in this process and a restart
-    signs everyone out."""
+    signs everyone out. Signing out ends the session itself, not only the
+    browser's cookie. With ``path``, that is kept on disk (as a hash, until the
+    session would have expired), so it also survives a restart."""
 
-    def __init__(self, clock=time.time, secret: bytes | None = None):
+    def __init__(self, clock=time.time, secret: bytes | None = None, path: str | None = None):
         self.clock = clock
         self._secret = secret or secrets.token_bytes(32)
+        self._path, self._lock = path, threading.Lock()
+        self._ended: dict[str, int] = {}   # hash of a session that was signed out -> when it would have expired
+        if path:
+            try:
+                with closing(sqlite3.connect(path, timeout=10)) as db, db:
+                    db.execute("CREATE TABLE IF NOT EXISTS ended_sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+                    self._ended = dict(db.execute("SELECT hash, expires FROM ended_sessions"))
+            except sqlite3.Error as exc:
+                # Without the list, an ended session could work again: a new key ends them all instead.
+                log.warning("the list of signed-out sessions can't be read (%s), so everyone is signed out", type(exc).__name__)
+                self._secret, self._path = secrets.token_bytes(32), None
+
+    def _mac(self, payload: str) -> str:
+        return hmac.new(self._secret, payload.encode(), hashlib.sha256).hexdigest()
 
     def issue(self) -> str:
-        expiry = str(int(self.clock()) + SESSION_TTL)
-        mac = hmac.new(self._secret, expiry.encode(), hashlib.sha256).hexdigest()
-        return f"{expiry}.{mac}"
+        # The random part makes two sign-ins in the same second two sessions.
+        payload = f"{int(self.clock()) + SESSION_TTL}.{secrets.token_hex(12)}"
+        return f"{payload}.{self._mac(payload)}"
 
-    def valid(self, cookie_header: str | None) -> bool:
+    def _read(self, cookie_header: str | None) -> tuple[str, int] | None:
+        """The live session a cookie names, as (hash, expiry)."""
         value = None
         for part in (cookie_header or "").split(";"):
             name, _, val = part.strip().partition("=")
             if name == SESSION_COOKIE:
                 value = val
-        if not value or "." not in value:
+        # A session from before the random part is "expiry.mac"; it still works until it expires.
+        if not value or not value.isascii() or value.count(".") not in (1, 2):   # a crafted cookie must fail, not raise
+            return None
+        payload, mac = value.rsplit(".", 1)
+        expiry = payload.split(".", 1)[0]
+        if not hmac.compare_digest(mac, self._mac(payload)) or not expiry.isdigit() or int(expiry) <= self.clock():
+            return None
+        return hashlib.sha256(payload.encode()).hexdigest(), int(expiry)
+
+    def valid(self, cookie_header: str | None) -> bool:
+        found = self._read(cookie_header)
+        if found is None:
             return False
-        expiry, mac = value.split(".", 1)
-        if not expiry.isdigit() or not mac.isascii():     # a crafted cookie must fail, not raise
-            return False
-        expected = hmac.new(self._secret, expiry.encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(mac, expected) and int(expiry) > self.clock()
+        with self._lock:
+            return found[0] not in self._ended
+
+    def end(self, cookie_header: str | None) -> None:
+        """Sign this session out everywhere. Only a real, live session is ever recorded."""
+        found = self._read(cookie_header)
+        if found is None:
+            return
+        now = int(self.clock())
+        with self._lock:
+            self._ended = {k: v for k, v in self._ended.items() if v > now}
+            self._ended[found[0]] = found[1]
+            if self._path:
+                try:
+                    with closing(sqlite3.connect(self._path, timeout=10)) as db, db:
+                        db.execute("DELETE FROM ended_sessions WHERE expires <= ?", (now,))
+                        db.execute("INSERT OR REPLACE INTO ended_sessions VALUES (?,?)", found)
+                except sqlite3.Error as exc:   # it is ended here all the same, until a restart
+                    log.warning("a sign-out was not kept on disk: %s", type(exc).__name__)
 
 
 def sign_body(secret: bytes, body: bytes) -> str:
@@ -147,8 +193,31 @@ def sign_body(secret: bytes, body: bytes) -> str:
 
 
 def verify_body(secret: bytes, body: bytes, header: str | None) -> bool:
-    return bool(secret) and len(secret) >= 32 and bool(header) and hmac.compare_digest(
+    return bool(secret) and len(secret) >= 32 and bool(header) and header.isascii() and hmac.compare_digest(
         sign_body(secret, body), header)
+
+
+ADMIT_SECONDS = 600
+
+
+def _admit_mac(secret: bytes, ts: str, length: int, signature: str) -> str:
+    return hmac.new(secret, f"admit\n{ts}\n{length}\n{signature}".encode(), hashlib.sha256).hexdigest()
+
+
+def signed_headers(secret: bytes, body: bytes, clock=time.time) -> dict:
+    """What a sender puts on an upload: the body's signature, and a second one over the
+    time, the length and the first, so the host knows the sender before it reads the body."""
+    signature, ts = sign_body(secret, body), str(int(clock()))
+    return {"X-Ledgerslab-Signature": signature,
+            "X-Ledgerslab-Admit": f"{ts}.{_admit_mac(secret, ts, len(body), signature)}"}
+
+
+def admitted(secret: bytes, length: int, signature: str | None, header: str | None, clock=time.time) -> bool:
+    """Whether the headers alone show that a holder of the secret sent this upload, just now."""
+    ts, _, mac = (header or "").partition(".")
+    if not secret or len(secret) < 32 or not signature or not (header or "").isascii() or not re.fullmatch(r"[0-9]{1,12}", ts):
+        return False
+    return abs(clock() - int(ts)) <= ADMIT_SECONDS and hmac.compare_digest(mac, _admit_mac(secret, ts, length, signature))
 
 
 # ------------------------------------------------------------------ export ---
@@ -283,7 +352,7 @@ def push_ledger(path: str, url: str, secret: bytes, source: str, transport) -> d
     if len(body) > MAX_INGEST_BYTES:
         raise ValueError("ledger export too large")
     status, raw = transport("POST", url, {"Content-Type": "application/json",
-                                          "X-Ledgerslab-Signature": sign_body(secret, body),
+                                          **signed_headers(secret, body),
                                           "User-Agent": "ledgerslab-runtime"}, body, 60.0)
     if status >= 300:
         raise RuntimeError(f"dashboard ingest returned HTTP {status}")

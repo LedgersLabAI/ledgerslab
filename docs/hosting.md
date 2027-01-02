@@ -27,7 +27,13 @@ ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the perm
   works on the other. Without it, the key lives only in
   the process and every deploy or restart signs everyone out. A value shorter
   than 32 characters stops the service from starting. Repeated wrong
-  passwords lock sign-in for a while.
+  passwords lock sign-in for a while. Signing out ends the session itself, so a
+  copy of its cookie stops working too, also after a restart: the list is kept
+  beside the ledger, in `<ledger>-sessions.db`, as hashes. If that file can't be
+  read, the service starts with a new key and everyone signs in again.
+- **Always https.** Every answer tells the browser to use only https for this
+  host name for a year (`Strict-Transport-Security`), so don't serve the same
+  name over plain http later. Subdomains are not included.
 - **Listens on `$PORT` on all interfaces** and accepts only the public host
   names in `LEDGERSLAB_TOWER_HOST` (one name, or a comma-separated list such
   as a custom domain) plus Render's `RENDER_EXTERNAL_HOSTNAME`. Both are
@@ -37,7 +43,11 @@ ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the perm
 - **Real run records.** At the end of every `project-dispatch` and
   `caliber-agent` run, the workflow sends that run's ledger (spend, tokens,
   worker runs, tasks, audit) to `POST /api/ingest`, signed with HMAC-SHA256
-  under `LEDGERSLAB_TOWER_INGEST_SECRET`. Rows already received are ignored,
+  under `LEDGERSLAB_TOWER_INGEST_SECRET`. A second signature in the headers
+  covers the time and the length, so the host knows the sender before it reads
+  the body. An upload without it, from a run on older code, still works, but
+  only two at once and within 20 seconds. The clocks may differ by ten minutes
+  at most. Rows already received are ignored,
   so resending a cumulative ledger never double-counts spend. Prompts, model
   output and credentials are not part of the ledger and are never sent. The
   step is skipped when `LEDGERSLAB_TOWER_INGEST_URL` is not set and never fails
