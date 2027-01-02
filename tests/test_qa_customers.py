@@ -153,7 +153,7 @@ def site(tmp_path, world):  # noqa: F811
     j.missions, j.qa_deploy = world.missions, world.host
     reach = {"ann": Reach(ANN, frozenset(OWNS)), "bob": Reach(BOB, frozenset())}
     team = {"invites": SimpleNamespace(held=nullcontext),
-            "workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[], github_accounts=lambda workspace: who())}
+            "workspaces": SimpleNamespace(may_run=lambda workspace: True, changed=[], github_accounts={ANN: who(), BOB: [(202, "bob")]}.get)}
 
     class Asked(make_handler(j.tower, {"127.0.0.1"}, None, {"session": None, "auth": None, "secure": False, "importer": None,
                                                          "ingest_secret": b"", "team": team}, j, None)):
@@ -194,6 +194,7 @@ def test_the_routes_give_each_customer_their_own(site, world):  # noqa: F811
     world.at += 1
     order = {"repositories": [world.item()], "confirm_weekly_usd": 20}
     assert site("bob", "/qa/deploy", order)[0] == 404 and site("ann", "/qa/deploy", order)[0] == 200
+    assert world.host.records(fresh=True)[REPO]["people"] == [[101, "sam"]]         # Ann's account alone, not Bob's
     assert len(site("ann", "/qa/deployments")[1]["deployments"]) == 1 and site("bob", "/qa/deployments")[1]["deployments"] == []
     assert site("ann", "/qa/deployments/live")[1]["qa_progress"]["status"] == "ok"
     assert site("bob", "/qa/deployment", {"repository": REPO, "state": "paused"})[0] == 404
@@ -413,9 +414,11 @@ def state(world):  # noqa: F811
 def test_qa_stops_when_the_customer_no_longer_administers_the_repository(world, owned):  # noqa: F811
     world.host.tick()
     world.host.tick()
-    assert state(world) == "on" and owned.asked == ["sam"]                # at once, then once an hour
     owned.level["sam"] = "write"
-    world.at += 3601
+    world.at += 3599
+    world.host.tick()
+    assert state(world) == "on" and owned.asked == ["sam"]                # at once, then once an hour
+    world.at += 1
     wakes = len([o for o in world.gh.orders if qd.WAKE in o["body"]])
     world.host._seen.clear()
     world.host.tick()
