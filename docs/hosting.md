@@ -4,8 +4,14 @@ The Control Tower can run as a hosted web service (for example on Render) so the
 administrator can watch agents, spending and controls from any device.
 
 ```
-python -m runtime --state /tmp/ledger.db tower --hosted
+python -m runtime --state /var/data/ledger.db tower --hosted
 ```
+
+Put the ledger (`--state`) on the host's permanent disk, here mounted at `/var/data`. GitHub
+connections and missions are kept beside it, so a ledger in a temporary folder such as `/tmp` loses
+them at each release. The log warns when the ledger is in one. It also warns while earlier connections
+are still in `.ledgerslab`, the folder used before: copy its files into the `tenants` folder beside the
+ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the permanent disk.
 
 ## What hosted mode does
 
