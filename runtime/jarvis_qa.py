@@ -472,7 +472,7 @@ def _stopped(jarvis, qa, ui) -> str:
         return ""
     if customer(qa):
         return "QA is paused for everyone just now. Please try again later."
-    ui("navigate", href="/admin")
+    ui("section", section="admin")
     return "The kill switch is on, so QA can't start. I've opened the Control Centre: press Resume development there, then ask me again."
 
 

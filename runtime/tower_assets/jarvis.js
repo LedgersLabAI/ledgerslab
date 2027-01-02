@@ -387,9 +387,9 @@
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
   const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
-    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
+    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour", admin: "Admin"};
   const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
-    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
+    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud", admin: "Budgets, people and switches"};
   // The order the arrows and a swipe go through them, as AJ approved it.
   const ORDER = ["needs-you", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
   let current = null;
@@ -674,9 +674,20 @@
   $("leave").addEventListener("click", () => Home.focus(null));
 
   // ---- All screens, and the few things that apply to every one of them
+  // Admin inside Quadrahelm, so you can go on talking there. It is the same page as /admin, in a frame that nothing here reaches into
+  // or presses: its stop and money buttons answer only to your own click. It also works on its own, if this page doesn't.
+  PAGES.admin = {title: "Admin", nav: "controls", sub: "Talk to me here as anywhere. These buttons wait for your own click.", mount(root) {
+    root.classList.add("admin-page");
+    const frame = h("iframe", {class: "admin-frame", src: "/admin", title: "Admin controls"});
+    // Working in the frame counts as using the page. Escape does what it does here, unless Admin is asking something.
+    frame.addEventListener("load", () => { const doc = frame.contentDocument; if (!doc) return;
+      for (const kind of ["pointerdown", "keydown"]) doc.addEventListener(kind, noteUse, {capture: true, passive: true});
+      doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.defaultPrevented && !doc.querySelector("dialog[open]")) document.body.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); }); });
+    root.append(frame); return {};
+  }};
   PAGES.more = {title: "All screens", sub: "Click one, or ask for it by name.", mount(root) {
     root.append($("tools"), h("div", {class: "qcards"}, ORDER.map((n) => h("a", {class: "qcard glass", href: link(n)}, h("b", {text: SCREENS[n]}), h("span", {text: ABOUT[n]}))),
-      ...[["/admin", "Admin", "Budgets, people and switches"], ["/tower", "Control Tower", "Engineering, read-only"]].map(([to, name, about]) => h("a", {class: "qcard glass", href: to}, h("b", {text: name}), h("span", {text: about})))));
+      ...[[link("admin"), SCREENS.admin, ABOUT.admin], ["/tower", "Control Tower", "Engineering, read-only"]].map(([to, name, about]) => h("a", {class: "qcard glass", href: to}, h("b", {text: name}), h("span", {text: about})))));
     return {};
   }};
   // ---- What I did: this visit's changes, newest first, each with its undo; then what the agents did
@@ -1196,7 +1207,7 @@
                 h("button", {class: "btn", type: "button", text: "Progress report", on: {click: () => ask(`progress report from ${a.peer}`)}}),
                 h("a", {class: "btn", href: link("map", {agent: a.peer}), text: "Show its work on the map"}),
                 h("a", {class: "btn", href: link("journal", {agent: a.peer}), text: "Its journal records"}),
-                h("a", {class: "btn", href: "/admin", text: "Pause or limit in Control Centre"})))),
+                h("a", {class: "btn", href: link("admin"), text: "Pause or limit in Control Centre"})))),
           panel("Recent activity", {note: "evidence: signed journal"}, a.history.length ? h("ul", {class: "timeline"}, a.history.slice().reverse().slice(0, 20).map((x) =>
             h("li", {}, h("time", {text: stamp(x.ts)}), h("span", {class: x.action === "rejected" ? "rej" : x.action === "passed" ? "pass" : ""},
               `${x.action} ${x.function} on `, h("a", {href: taskHrefN(x.project, x.task), text: `#${x.task}`}), x.title ? ` ${x.title}` : "")))) : h("p", {class: "muted", text: "No recorded activity."})),
@@ -1693,13 +1704,13 @@
       root.append(body);
       loadControl(true).then(draw);
       function draw() {
-        if (!control) { body.replaceChildren(stateBox(controlError || "The ledger is unavailable.", "", h("a", {class: "btn", href: "/admin", text: "Open Control Centre"}))); return; }
+        if (!control) { body.replaceChildren(stateBox(controlError || "The ledger is unavailable.", "", h("a", {class: "btn", href: link("admin"), text: "Open Control Centre"}))); return; }
         const led = control.ledger;
         if (led.status !== "connected") {
           body.replaceChildren(spendTiles(led), h("div", {class: "notice warn"}, "Spending is unknown: this host has not received the runtime ledger, so no figure is shown rather than a zero. ",
             "The hosted runners send it when telemetry ingest is configured (see docs/hosting.md)."),
             panel("Budgets", {}, h("p", {class: "muted", text: Object.keys((control.control.state || {}).budgets || {}).length ? "Budgets are configured; utilisation needs the ledger." : "No budgets configured. Provider limits still apply."}),
-              h("a", {class: "btn", href: "/admin", text: "Manage budgets in Control Centre"})));
+              h("a", {class: "btn", href: link("admin"), text: "Manage budgets in Control Centre"})));
           return;
         }
         const win = (name, w, key) => h("a", {class: "glass stat", href: link("calls", {w: key}), "aria-label": `${name}: ${usd(w.committed_usd)}. Show the calls`}, h("h3", {text: name}), h("div", {class: "big mono", text: usd(w.committed_usd)}),
@@ -1725,7 +1736,7 @@
         body.replaceChildren(
           spendTiles(led),
           h("div", {class: "grid-2"}, panel("By project", {note: "this week"}, ...byProject), panel("By model", {note: "this week"}, byModel)),
-          panel("Budgets", {more: ["Change in Control Centre", "/admin"]}, led.budgets.length ? h("ul", {class: "items"}, led.budgets.map((b) => h("li", {}, h("div", {class: "item"},
+          panel("Budgets", {more: ["Change in Control Centre", link("admin")]}, led.budgets.length ? h("ul", {class: "items"}, led.budgets.map((b) => h("li", {}, h("div", {class: "item"},
             h("b", {text: `${b.scope} · ${b.window}`}), h("div", {class: "meter"}, h("i", {style: `width:${Math.min(100, Math.round((b.utilisation || 0) * 100))}%`})),
             h("small", {text: `${usd(b.committed_usd)} of ${usd(b.limit_usd)} · ${usd(b.remaining_usd)} left`}))))) : h("p", {class: "muted", text: "No budgets configured. Provider limits still apply."})),
           // Kept from before the redesign: every time window, with its detail.
@@ -1758,7 +1769,7 @@
               ["Paused scopes", paused.join(", ") || "none"],
               ["Per-task limit", s.limits && s.limits.per_task_usd != null ? usd(s.limits.per_task_usd) : "not set"]]) : h("p", {class: "muted", text: "Control state is unverifiable, so execution fails closed."}),
               h("div", {class: "btn-row", style: "margin-top:12px"}, h("button", {class: "btn danger", type: "button", text: "Emergency stop…", on: {click: () => ask("emergency stop")}}),
-                h("a", {class: "btn", href: "/admin", text: "Change controls in Control Centre"}))),
+                h("a", {class: "btn", href: link("admin"), text: "Change controls in Control Centre"}))),
             panel("Cancellation requests", {}, dl([["Outstanding", (control.cancellations || []).filter((c) => !c.acknowledged_at).length], ["Total", (control.cancellations || []).length]]))),
           panel("Audit trail", {note: "every control change, newest first"}, control.history.length ? h("ul", {class: "timeline"}, control.history.slice(0, 30).map((x) =>
             h("li", {}, h("time", {text: stamp(x.ts)}), h("span", {text: `v${x.version} · ${x.actor}: ${x.reason}${Object.keys(x.change || {}).length ? " · " + Object.keys(x.change).join(", ") : ""}`})))) : h("p", {class: "muted", text: "No changes recorded."})),
@@ -2887,7 +2898,7 @@
             ["Configuration guide", ext("docs/jarvis.md", "https://github.com/LedgersLabAI/ledgerslab/blob/staging/docs/jarvis.md")],
           ]));
           session.replaceChildren(h("p", {class: "muted", text: state.operator ? "You can act: every change asks you to confirm and is checked on GitHub." : "You can look but not act."}),
-            h("div", {class: "btn-row"}, h("a", {class: "btn", href: "/admin", text: "Control Centre"}), h("a", {class: "btn", href: "/tower", text: "Classic tables"}),
+            h("div", {class: "btn-row"}, h("a", {class: "btn", href: link("admin"), text: "Control Centre"}), h("a", {class: "btn", href: "/tower", text: "Classic tables"}),
               h("button", {class: "btn", type: "button", text: "Replay the tour", on: {click: () => showTour(true)}}),
               h("button", {class: "btn", type: "button", text: "Sign out", on: {click: signOut}})));
         },
@@ -3095,7 +3106,7 @@
     return spoken;
   }
   const SECTION_ROUTES = {command: "dashboard", map: "map", workforce: "agents", tasks: "tasks", replay: "replay", missions: "missions", performance: "performance", learning: "learning", roadmap: "memory"};
-  const AWAY = {"/admin": "the Control Centre", "/tower": "the classic tables"};
+  const AWAY = {"/tower": "the classic tables"};
   function directive(d, spoken) {
     if (d.do === "view") { go(link("map")); setTimeout(() => setView(d.view), 60); }
     else if (d.do === "select") {
@@ -3108,6 +3119,7 @@
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
     else if (d.do === "fullscreen") enterFullscreen();
+    else if (d.do === "home") move(d);
     else if (d.do === "signout") afterwards(spoken, signOut);
     else if (d.do === "away") { if (AWAY[d.to]) afterwards(spoken, () => window.location.assign(d.to)); }
     else if (d.do === "intro") afterwards(spoken, introNow);
@@ -3329,7 +3341,8 @@
     if (text.length > 4000) { $("ask-text").value = text; $("ask-text").dispatchEvent(new Event("input")); say("jarvis", `That's ${text.length.toLocaleString()} characters, and I can take 4,000 at a time. Nothing was sent. It's back in the box for you to shorten.`, {err: true}); return; }
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
-    say("you", text);
+    if (live) leaveOut(live);
+    const typed = say("you", text); if (live && !opts.voice) live.typed = {clip: live.clip, said: typed};
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
@@ -3348,7 +3361,8 @@
     const personal = attached ? null : Talk.about(bare, Date.now() - askedName < 60000);
     if (personal) { askTurn++; pending = null; return aboutYou(personal, bare, opts); }
     askedName = 0;
-    const quick = attached || pending && (Talk.basic(bare) || {}).do !== "leave" ? null : atOnce(bare);
+    // While a question waits for your yes, only signing out and moving about are done at once: both drop the question.
+    const order = attached ? null : atOnce(bare), quick = pending && order && !["signout", "home", "place", "turn"].includes(order.do) ? null : order;
     if (quick) { if (pending) { pending = null; if (current && current.update) current.update(); } askTurn++; return doAtOnce(quick, bare, opts); }
     // You moved on without a yes or a no, so a later "yes" is never for the earlier proposal.
     if (pending) { pending = null; if (current && current.update) current.update(); }
@@ -3632,22 +3646,36 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; }); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = Promise.all([me.line, new Promise((done) => { clip.done = done; })]); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
     }, 50);
     return true;
   }
+  const GO_ON = 2500;      // how long an unfinished sentence waits for the rest, in ms of silence
   const BYE = "Bye. The microphone is off. Press Talk when you need me.";      // on screen too: aloud alone, it can look as if nothing was heard
+  // The unfinished sentence that was waiting, taken off the screen: it's said again with its end.
+  function restOf(me) {
+    const part = me.part; me.part = null; if (!part) return "";
+    for (const m of part.shown) if (messages.includes(m)) messages.splice(messages.indexOf(m), 1);
+    return part.text;
+  }
+  // You did something else before finishing it: it stays on screen, marked, and is never sent on its own later.
+  function leaveOut(me, more) {
+    const part = me.part; me.part = null; if (!part) return false;
+    Object.assign(part.shown[1], {busy: false, text: "You didn't finish that, so I left it out." + (more ? " " + more : "")}); renderConvo(); return true;
+  }
   async function heardClip(me, blob, clip) {
     if (live !== me) return;
     const n = ++me.clip; let text = "";
     if (!me.quiet && !speaking) voiceLabel("Working on it");
     try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
-    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
-    if (live !== me) return;
+    catch (err) { await clip.before; if (live === me) leaveOut(me); if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
+    // Words are taken in the order they were said, however long each takes to read. Only "stop" and "bye" never wait.
     const what = Talk.order(text);
+    if (!what) await clip.before;
+    if (live !== me) return;
     if (me.quiet) {
       if (what === "off") return endLive(BYE);
       const rest = Talk.woken(text);
@@ -3661,11 +3689,17 @@
     me.heardAt = Date.now();
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
-      stopSpeaking(); askTurn++; pending = null; say("you", text);
+      stopSpeaking(); askTurn++; pending = null; leaveOut(me); say("you", text);
       if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
+    // You typed something after saying this: that is the later order, so these words are shown, above it, and not sent.
+    if (me.typed && n <= me.typed.clip) {
+      const at = messages.indexOf(me.typed.said); messages.splice(Math.max(0, at), 0, {who: "you", text, at: Date.now()}, {who: "jarvis", text: "You typed something else, so I left that out.", at: Date.now()}); renderConvo();
+      if (n === me.clip) carryOn(); if (!speaking) voiceLabel(restLabel()); return;
+    }
     stopSpeaking();
+    const before = restOf(me); if (before) text = before + " " + text;
     const last = messages[messages.length - 1], leaving = !pending && last && last.leave;
     if ((clip.over || clip.late) && Talk.unsure(text, lastSpoken) || leaving && mid && Talk.reply(text) === "yes") {
       askTurn++; if (pending) { pending = null; if (current && current.update) current.update(); }
@@ -3674,6 +3708,12 @@
     }
     // A yes counts only once the whole question has been heard.
     if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
+    // Clearly unfinished, or cut by the length of one recording: give you time to go on, and take it all as one.
+    if (clip.cut || Talk.unfinished(text) && !Talk.reply(text) && !atOnce(text)) {
+      askTurn++; const part = me.part = {text, shown: [say("you", text), say("jarvis", "Go on", {busy: true})]}; voiceLabel("Go on"); clip.done();
+      for (let left = GO_ON, was = performance.now(); left > 0;) { await new Promise((r) => setTimeout(r, 50)); const now = performance.now(), passed = now - was; was = now; if (me.part !== part) return; if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= passed; }
+      restOf(me);
+    }
     ask(text, {voice: true});
   }
   function liveSay(text) { say("jarvis", text); remember("it", text); return speak(text, true); }
@@ -3686,7 +3726,7 @@
   window.addEventListener("pagehide", closeMic);
   function endLive(message) {
     const me = live; if (!me) return;
-    live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
+    if (leaveOut(me, message)) message = ""; live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
     me.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); me.node.disconnect(); micAnalyser = null; level = 0;
     conversation = false;
     if (holding) carryOn();

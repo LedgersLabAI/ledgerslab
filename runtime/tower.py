@@ -602,9 +602,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def log_message(self, fmt, *args):
             return
 
-        def _reply(self, status, content_type, body, cached=False):
+        def _reply(self, status, content_type, body, cached=False, framed=False):
             """``cached``: a file the browser may keep, asking each time whether it has
-            changed. Without the session that ask is refused, like any other request."""
+            changed. Without the session that ask is refused, like any other request.
+            ``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
             tag = None
             if cached and status == 200:
                 tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
@@ -621,9 +622,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; base-uri 'none'; "
-                             "form-action 'none'; frame-ancestors 'none'")
+                             "form-action 'none'; frame-src 'self'; frame-ancestors " + ("'self'" if framed else "'none'"))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
@@ -1057,7 +1058,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
-                return self._reply(200, kind, (ASSETS / file).read_bytes(), cached=not file.endswith(".html"))
+                return self._reply(200, kind, (ASSETS / file).read_bytes(), cached=not file.endswith(".html"),
+                                   framed=parsed.path == "/admin")
             if parsed.path.startswith("/api/jarvis/"):
                 return self._jarvis_get(parsed)
             if parsed.path == "/api/overview":
