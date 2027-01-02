@@ -1769,11 +1769,11 @@ def _limit(ctx: Context, n: int, head: str, history: list, spend: Spend | None, 
     """The pull request's QA limit is reached (or the next request might pass it)."""
     step_costs = [None] * spend.unknown + ([spend.known] if spend and spend.known else []) if spend else []
     counted = _counted(history) + (spend.counted if spend else 0.0)
-    extra = spend.note({}, remainder=True) if spend is not None and spend.nonce else None
+    extra = {"limit_usd": ctx.per_pr_usd, **(spend.note({}, remainder=True) if spend is not None and spend.nonce else {})}
     return _stop(ctx, n, head, "limit reached",
                  f"QA will not make another paid request on this pull request: "
                  f"{costs(_measured(history, *step_costs), counted, ctx.per_pr_usd)}."
-                 + (f" {safe(why)}." if why else "") + " A person takes it from here.", "limit", extra)
+                 + (f" {safe(why)}." if why else "") + " A person takes it from here, or raises this limit and QA goes on.", "limit", extra)
 
 
 def _outgrown(record: dict) -> bool:
@@ -1785,6 +1785,13 @@ def _outgrown(record: dict) -> bool:
     if limit is None and str(record.get("reason") or "").startswith("the diff is "):
         limit = OLD_PATCH_CHARS
     return type(limit) is int and limit < MAX_PATCH_CHARS
+
+
+def _raised(ctx: Context, record: dict) -> bool:
+    """A stop at this pull request's limit, and a person has raised that limit since."""
+    was = record.get("limit_usd")
+    return (record.get("kind") == "stop" and record.get("reason") == "limit" and type(was) in (int, float)
+            and was < ctx.per_pr_usd)
 
 
 def step(ctx: Context, pr: dict) -> dict:
@@ -1809,7 +1816,7 @@ def step(ctx: Context, pr: dict) -> dict:
                  and (r.get("unfinished") or r.get("reason") == "budget")})
     if ctx.once and any(r.get("once") and r.get("nonce") not in unused for r in history):
         return {"pr": n, "status": "reviewed once in this round"}
-    if any(r.get("kind") in ("stop", "skip") and not _outgrown(r) for r in here):
+    if any(r.get("kind") in ("stop", "skip") and not _outgrown(r) and not _raised(ctx, r) for r in here):
         return {"pr": n, "status": "waiting for a person"}
     signoffs = [r for r in here if r.get("kind") == "signoff"]
     if signoffs:
