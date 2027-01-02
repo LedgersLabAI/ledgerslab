@@ -81,6 +81,7 @@ class ControlCentre:
                  clock=time.time, known_models=(), restore=None):
         self.store, self.auth, self.publisher, self.clock = store, auth, publisher, clock
         self.ledger = Path(ledger_path).resolve() if ledger_path else None
+        self.backups = None              # backup.Backups on a hosted Tower with a permanent disk
         self.repos = repos if repos is not None else configured_repos()
         self.known_models = tuple(known_models)
         self.publication = {"status": "not configured" if publisher is None else "unknown",
@@ -176,6 +177,7 @@ class ControlCentre:
         ledger = self._ledger(now, control.get("state"))
         return {"observed_at": now, "control": control, "publication": dict(self.publication),
                 "history": self.store.history(100),
+                "backups": self.backups.view() if self.backups else None,
                 "cancellations": self.store.cancellations(),
                 "alerts": self.store.alerts(), "ledger": ledger,
                 "projects": sorted(self.repos), "known_models": sorted(

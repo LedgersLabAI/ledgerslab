@@ -25,6 +25,10 @@ Checks (each a fixed, explainable rule; unknown is reported as unknown):
   ``ready``) that after ``deadline_hours`` is neither finished nor waiting for
   a person. However busy it looks, it is reported, with why if that is known.
 - ``needs-human`` (decision): an open issue labelled ``needs-human``.
+- ``backup-late`` (critical): with ``LEDGERSLAB_WATCHDOG_TOWER_URL`` set, no backup of
+  Quadrahelm has passed its practice restore for ``backup_hours``.
+- ``backup-elsewhere`` (warning): copies to the storage elsewhere have failed that long.
+- ``tower-unreadable`` (critical): Quadrahelm did not answer when its health was read.
 - ``watchdog-config`` (warning): no trusted author ids or no token, so the
   task rules cannot be trusted; said once a day instead of guessing.
 - ``daily`` (ok): once a day a short all-clear, only when nothing at all is
@@ -76,6 +80,7 @@ class Thresholds:
     repeat_hours: float = 12
     decision_repeat_hours: float = 24
     daily_hour_utc: int = 8
+    backup_hours: float = 36          # a daily backup, and half a day to put a failure right
 
 
 @dataclass
@@ -98,6 +103,7 @@ class Facts:
     failure_notes: list[str] | None = field(default_factory=list)  # None: could not read them
     has_token: bool = True
     handed_over: dict[int, float] = field(default_factory=dict)   # when each late task last was
+    tower: dict | str | None = None         # its /healthz answer, why there is none, or None: not watched
 
 
 def ts(value) -> float | None:
@@ -314,6 +320,34 @@ def evaluate(f: Facts, t: Thresholds = Thresholds()) -> list[Alert]:
                                 f"#{issue.get('number')} needs your decision: {issue.get('title')}",
                                 issue.get("html_url")))
 
+    # Quadrahelm itself and its backups. What has no start time is repeated by the clock.
+    def told(key, severity, text, since=None):
+        nonlocal problems
+        problems += 1
+        if f.now % repeat < interval if since is None else due(f.now - since, t.backup_hours * 3600, interval, repeat):
+            alerts.append(Alert(key, severity, text))
+
+    def late(at):
+        return f.now - at >= t.backup_hours * 3600
+
+    if isinstance(f.tower, str):
+        told("tower-unreadable", "critical", f"Quadrahelm's health could not be read: {f.tower}.")
+    elif f.tower is not None:
+        backup = f.tower.get("backup")
+        backup = backup if isinstance(backup, dict) else {}
+        at, there = backup.get("at"), backup.get("elsewhere_at")
+        where = "See Backups in the Control Centre for the reason."
+        if not isinstance(at, (int, float)):
+            told("backup-late", "critical", f"Quadrahelm has no backup that passed a practice restore. {where}")
+        elif late(at):
+            told("backup-late", "critical", f"Quadrahelm's last good backup was {_hours(f.now - at)} ago. {where}", at)
+        if backup.get("elsewhere") == "failed":
+            if not isinstance(there, (int, float)):
+                told("backup-elsewhere", "warning", f"No backup has reached the storage elsewhere. {where}")
+            elif late(there):
+                told("backup-elsewhere", "warning",
+                     f"The last backup to reach the storage elsewhere was {_hours(f.now - there)} ago. {where}", there)
+
     # daily all-clear (dead-man's switch), only when nothing at all is wrong,
     # not merely when nothing is due in this window.
     day_s = f.now % 86400
@@ -402,6 +436,21 @@ class GitHubReader:
         except Exception:
             return notes or None
         return notes
+
+
+def tower_health(url: str, transport=urllib_transport) -> dict | str | None:
+    """What a hosted Quadrahelm says of itself, without signing in. None when not watched."""
+    url = (url or "").strip().rstrip("/")
+    if not url:
+        return None
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::\d+)?", url):
+        return "LEDGERSLAB_WATCHDOG_TOWER_URL must be an https:// address with no path"
+    try:
+        status, body = transport("GET", url + "/healthz", {"User-Agent": "ledgerslab-watchdog"}, None, 30)
+        found = json.loads(body) if status == 200 else None
+    except Exception as exc:
+        return type(exc).__name__
+    return found if isinstance(found, dict) else f"HTTP {status}"
 
 
 # -- notifying -----------------------------------------------------------
@@ -509,7 +558,7 @@ def email_message(repo: str, alerts: list[Alert], cfg: EmailConfig) -> EmailMess
         lines.append(f"- {SEVERITY_WORD.get(a.severity, a.severity)}: {_one_line(a.text)}")
         if url:
             lines.append(f"  {url}")
-    lines += ["", "This message comes from the watchdog cron job on Render. It reads GitHub only."]
+    lines += ["", "This message comes from the watchdog cron job on Render. It only reads."]
     msg.set_content("\n".join(lines))
     return msg
 
@@ -581,6 +630,7 @@ def run(repo: str, env=os.environ, transport=urllib_transport, now: float | None
         email, email_error = None, str(exc)
     try:
         facts = GitHubReader(repo, token, transport).facts(now, trusted, t.deadline_hours)
+        facts.tower = tower_health(env.get("LEDGERSLAB_WATCHDOG_TOWER_URL"), transport)
         alerts = evaluate(facts, t)
     except Exception as exc:  # GitHub unreachable is itself worth an alert (hourly, not every run)
         alerts = []
