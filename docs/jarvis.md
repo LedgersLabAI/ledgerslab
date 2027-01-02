@@ -154,7 +154,8 @@ Say “show me what’s happening live”, “can I see it live” or “what ar
 - **Where it comes from** (`runtime/tower_assets/live.js`): QA’s own reports, the tasks’ signed records, the reports of [big agent teams](eamaol-elastic.md), and the jobs GitHub says are running: missions, self-improvement, benchmarks and lessons too. Each job is counted once.
 - **Several agents on one job** are one job with a row and a thread for each. Both kinds of teamwork are off until switched on, so most jobs have one AI.
 - **It never guesses.** An AI that wasn’t reported is “not named” and has no thread. A QA run or team silent for 60 seconds is “Lost touch”, isn’t counted as running, and leaves after an hour. If anything couldn’t be read, the screen says what, and an empty list shows “?” instead of 0.
-- **Finished** means the last day. “Fix pushed” is not a pass and isn’t coloured like one.
+- **A project that isn’t connected** is listed as that, and isn’t part of the count.
+- **Just finished** covers tasks and QA from the last day. Other GitHub jobs are read for about three hours after they end, from the latest 20 runs, and say only that the job ended. “Fix pushed” is not a pass and isn’t coloured like one.
 - It asks Quadrahelm for news every ten seconds; what comes from GitHub can be about 30 seconds older.
 
 ## The bug list

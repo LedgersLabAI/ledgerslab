@@ -541,6 +541,7 @@ class Jarvis:
                 self.configured.setdefault({"x-ai": "xai"}.get(vendor, vendor), model)
         self._journal_cache: dict[tuple, tuple] = {}
         self._jobs: list = []
+        self._partial = set()           # projects where some running job could not be read
         self._run_cache = {}            # (project, run): (updated_at, jobs) of runs that ended
         self._pulls_cache: dict[str, tuple] = {}
         self.forgets: list[str] = []  # settings whose files a release may delete, set by the host
@@ -665,13 +666,23 @@ class Jarvis:
     TASK_WORKFLOWS = ("ledgerslab", "caliber-agent", "project-dispatch")
     OTHER_WORKFLOWS = ("missions", "qa-deployments", "elastic", "self-improve", "bench", "lessons")
 
+    def _every(self, project, path, name, size=100, pages=10):
+        """Every page of a GitHub list. More than ``pages`` of them is not a whole answer, so it is an error."""
+        found = []
+        for page in range(1, pages + 1):
+            batch = self._repo_get(project, path + (f"&page={page}" if page > 1 else "")).get(name, [])
+            found += batch
+            if len(batch) < size:
+                return found
+        raise RuntimeError(f"more than {pages} pages of {name}")
+
     def _run_jobs(self, project, run):
         """One workflow run's jobs. A run that has ended is read once for each time it changed."""
         key, seen = (project, run["id"]), run.get("updated_at")
         cached = self._run_cache.get(key)
         if cached and seen and cached[0] == seen:
             return cached[1]
-        found = self._repo_get(project, f"/actions/runs/{run['id']}/jobs?per_page=50").get("jobs", [])
+        found = self._every(project, f"/actions/runs/{run['id']}/jobs?per_page=100", "jobs")
         if run.get("status") == "completed":
             self._run_cache[key] = (seen, found)
             while len(self._run_cache) > 300:
@@ -682,11 +693,11 @@ class Jarvis:
         """In-progress and recent workflow jobs that run the agents. What is running now is asked for by
         itself: a long job would otherwise drop out of the newest runs while many shorter ones start."""
         try:
-            runs = [run for query in ("per_page=20", "status=in_progress&per_page=50")
-                    for run in self._repo_get(project, "/actions/runs?" + query).get("workflow_runs", [])]
+            runs = (self._repo_get(project, "/actions/runs?per_page=20").get("workflow_runs", [])
+                    + self._every(project, "/actions/runs?status=in_progress&per_page=100", "workflow_runs"))
         except Exception:
             return None
-        jobs = []
+        jobs, missed = [], False
         for run in {run.get("id"): run for run in runs}.values():
             if run.get("name") not in self.TASK_WORKFLOWS + self.OTHER_WORKFLOWS:
                 continue
@@ -695,6 +706,7 @@ class Jarvis:
                 try:
                     batch = self._run_jobs(project, run)
                 except Exception:
+                    missed = missed or run.get("status") != "completed"
                     continue
                 for job in batch:
                     match = JOB_ISSUE.search(job.get("name") or "") if run["name"] in self.TASK_WORKFLOWS else None
@@ -708,6 +720,7 @@ class Jarvis:
                         "url": _safe(job.get("html_url"), 300), "event": _safe(run.get("event"), 40),
                         "step": _safe(now.get("name"), 80) if now else None,
                     })
+        (self._partial.add if missed else self._partial.discard)(project)
         return jobs
 
     PULLS_S, PULLS_DAYS, PULLS_PAGES = 300, 7, 10
@@ -797,6 +810,7 @@ class Jarvis:
                 "id": f"project:{name}", "name": name, "repository": view.get("repository"),
                 "status": view.get("status"), "fetched_at": view.get("fetched_at"),
                 "actions": "connected" if project_jobs is not None else "unavailable",
+                "actions_partial": name in self._partial,       # some running job could not be read: a count may be too low
                 "counts": dict(Counter(t["status"] for t in view.get("tasks", []))),
             })
             for t in view.get("tasks", []):

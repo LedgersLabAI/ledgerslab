@@ -59,13 +59,14 @@ def test_silence_waiting_and_an_unnamed_ai_are_each_told_apart():
 def test_tasks_other_jobs_and_a_job_already_reporting_are_counted_once():
     runs = [{"id": "a", "workflow": "ledgerslab", "name": "qa", "status": "in_progress", "run": 77, "issue": None, "project": "Lab"},
             {"id": "b", "workflow": "ledgerslab", "name": "discover", "status": "in_progress", "run": 80, "issue": None, "project": "Lab"},
-            {"id": "c", "workflow": "missions", "name": "missions (1)", "status": "in_progress", "run": 81, "issue": None, "project": "Lab", "step": "Plan"},
+            {"id": "c", "workflow": "missions", "name": "work (1)", "status": "in_progress", "run": 81, "issue": None, "project": "Lab", "step": "Plan"},
             {"id": "d", "workflow": "bench", "name": "bench", "status": "queued", "run": 82, "issue": None, "project": "Lab"}]
     tasks = [task(1, phase={"state": "working", "function": "redteam", "peer": "peer-xai", "since": NOW - 9}), task(2, job={"status": "in_progress", "started": NOW - 5, "step": "Checkout"}),
              task(3, job={"status": "queued"}), task(4, status="merged", phase={"state": "working", "function": "build"})]
     got = read({**qa(run(lane())), "runs": runs, "tasks": tasks})
 
     kinds = {j["id"]: j["kind"] for j in got["jobs"]}
+    assert kinds["run:c"] == "Mission" and len(got["jobs"]) == len(kinds) == 4
     assert set(kinds.values()) >= {"QA", "Red team", "Task"} and "run:b" not in kinds and "run:a" not in kinds and "task:Lab#4" not in kinds
     assert {w["id"] for w in got["waiting"]} == {"task:Lab#3", "run:d"}
 
@@ -117,3 +118,24 @@ SAID = {"Show me what is happening live.": 1, "can I see it live?": 1, "Live": 1
 def test_the_words_that_open_it():
     got = node(f"""const T = require("./talk.js"); console.log(JSON.stringify({json.dumps(list(SAID))}.map((t) => (T.place(t, {{live: "Live", deploy: "Deploy"}}) || {{}}).to === "live")))""")
     assert got == [bool(x) for x in SAID.values()]
+
+
+def test_a_silent_team_is_not_running_even_if_its_task_says_so():
+    team = {"team_progress": {"status": "ok", "receiving": True, "steps": [], "runs": [run(lane(repo="o/lab", pr=1, part="s1", vendor="xai"), run_id="team-1", ago=90)]}}
+    got = read({**team, "tasks": [task(1, phase={"state": "working", "function": "build", "peer": "peer-openai"}, job={"status": "in_progress"})]})
+    assert not got["jobs"] and [(x["kind"], x["title"]) for x in got["lost"]] == [("Team", "1 Explain")]
+
+
+def test_an_unconnected_project_is_named_and_alone_makes_the_count_unknown():
+    shut = {"name": "Shut", "repository": "o/shut", "status": "not authorised"}
+    both, alone = read({"projects": [*PROJECTS, shut]}), read({"projects": [shut]})
+    assert both["sure"] and both["shut"] == ["Shut"] and not alone["sure"]
+
+
+def test_jobs_that_could_not_all_be_read_make_the_count_unsure():
+    assert not read({"projects": [{**PROJECTS[0], "actions_partial": True}]})["sure"]
+
+
+def test_another_github_job_that_ended_says_only_that():
+    runs = [{"id": "b", "workflow": "bench", "name": "bench", "status": "completed", "conclusion": "success", "completed": NOW - 60, "issue": None, "project": "Lab"}]
+    assert [(f["title"], f["end"], f["tone"]) for f in read({"runs": runs})["finished"]] == [("Comparing AI models", "Job ended", "")]

@@ -155,6 +155,7 @@ class Reporter:
         self.url = env.get("LEDGERSLAB_TOWER_INGEST_URL", "").strip()
         self.secret = env.get("LEDGERSLAB_TOWER_INGEST_SECRET", "").encode()
         self.on = self.url.startswith("https://") and len(self.secret) >= 32
+        self.version = 3
         self.transport = transport or no_redirect_transport      # a private repository's name never follows a redirect
         job = env.get("GITHUB_RUN_ID", "")
         self.run_id = f"{job}-{env.get('GITHUB_RUN_ATTEMPT') or '1'}-{env.get('GITHUB_JOB') or 'qa'}" if job else uuid.uuid4().hex
@@ -202,12 +203,12 @@ class Reporter:
             if new:
                 repo, pr, part = key
                 self.lanes[key] = {"repo": repo, "pr": pr, "part": part, "started": now, "stage": "", "reason": "",
-                                   "status": "running", "outcome": "", "stage_started": now, "vendor": ""}
+                                   "status": "running", "outcome": "", "stage_started": now, "vendor": "", "vendor_started": now}
             at = self.run if key is None else self.lanes[key]
             if key is None and at["status"] != "running":
                 return
             if at["status"] != "running":                        # taken up again: a part another vendor now reviews
-                at.update(status="running", outcome="", started=now, stage="")
+                at.update(status="running", outcome="", started=now, stage="", vendor_started=now)
             who = str(getattr(provider, "vendor", "") or "") if provider is not None else vendor
             if who is None:
                 who = at.get("vendor", "") if at["stage"] == stage else ""
@@ -217,6 +218,8 @@ class Reporter:
                 return
             if at["stage"] != stage:
                 at["stage_started"] = now
+            if key is not None and (at["stage"] != stage or at["vendor"] != who):
+                at["vendor_started"] = now                       # another AI's time on it is its own
             at.update(stage=stage, reason=reason)
             if key is not None:
                 at.update(wait_timeout=wait, request_timeout=MAX_REPLY_S if wait else 0.0, vendor=who)
@@ -253,8 +256,11 @@ class Reporter:
         with self.lock:
             self.seq += 1
             steps, keys = list(self.steps)[:BATCH], list(self.dirty)[:BATCH]
-            return keys, {"kind": "qa_progress", "v": 3, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
-                          "run": dict(self.run), "lanes": [dict(self.lanes[k]) for k in keys], "steps": steps}
+            lanes = [dict(self.lanes[k]) for k in keys]
+            if self.version == 2:
+                lanes, steps = ([{k: v for k, v in r.items() if k not in _NEW_IN_3} for r in rows] for rows in (lanes, steps))
+            return keys, {"kind": "qa_progress", "v": self.version, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
+                          "run": dict(self.run), "lanes": lanes, "steps": steps}
 
     def _sent(self, keys, data, refused=False) -> None:
         """The server has these (or will never take them): only what changed since is still to send."""
@@ -276,6 +282,10 @@ class Reporter:
                                        "X-Ledgerslab-Signature": sign_body(self.secret, body)}, body, SEND_S)
         except Exception as exc:  # noqa: BLE001  sent again
             print(f"QA progress not sent: {type(exc).__name__}", file=sys.stderr, flush=True)
+            return False
+        if status == 400 and self.version == 3:                  # a server from before version 3: the same again, as it knows it
+            self.version = 2
+            self.wake.set()
             return False
         if status == 200 or status == 400:                       # 400: malformed, so the same again would be refused for ever
             self._sent(keys, data, refused=status == 400)
@@ -314,6 +324,7 @@ CREATE TABLE IF NOT EXISTS qa_step (run_id TEXT NOT NULL, n INTEGER NOT NULL, at
 CREATE INDEX IF NOT EXISTS qa_step_at ON qa_step (at);
 """
 TEAM = "team-"               # how the id of a big agent team's run starts
+_NEW_IN_3 = ("vendor", "vendor_started")      # which AI has it, and since when
 _VENDOR = re.compile(r"[A-Za-z0-9_.-]{0,40}")
 RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _REPO = re.compile(r"(?:[A-Za-z0-9_.-]{1,60}/[A-Za-z0-9_.-]{1,100})?")
@@ -321,7 +332,7 @@ _TEXT = {"stage": 80, "reason": 160, "part": 60}
 _RUN = {"started": "time", "stage_started": "time", "stage": "text", "reason": "text", "status": ("running", "completed", "failed"),
         "outcome": RUN_OUTCOMES, "run_timeout": "limit", "dropped": "count", "job_repo": "repo", "job_id": "job", "rev": "count"}
 _LANE = {"repo": "repo", "pr": "count", "part": "text", "started": "time", "stage_started": "time", "stage": "text", "reason": "text",
-         "status": ("running", "ended"), "outcome": LANE_OUTCOMES, "wait_timeout": "limit", "request_timeout": "limit", "vendor": "vendor", "rev": "count"}
+         "status": ("running", "ended"), "outcome": LANE_OUTCOMES, "wait_timeout": "limit", "request_timeout": "limit", "vendor": "vendor", "vendor_started": "time", "rev": "count"}
 _STEP = {"n": "count", "at": "time", "repo": "repo", "pr": "count", "part": "text", "stage": "text", "reason": "text",
          "status": ("running", "ended", "completed", "failed"), "outcome": LANE_OUTCOMES | RUN_OUTCOMES, "vendor": "vendor"}
 
@@ -369,7 +380,9 @@ def store(path, data, now=None) -> None:
     if any(not isinstance(rows, list) or len(rows) > BATCH for rows in (lanes, steps)):
         raise ValueError("too much at once")
     if data["v"] == 2:                                           # a run that started on the version before: it named no AI
-        lanes, steps = ([{**r, "vendor": ""} if isinstance(r, dict) and "vendor" not in r else r for r in rows] for rows in (lanes, steps))
+        if any(not isinstance(r, dict) or set(r) & set(_NEW_IN_3) for r in lanes + steps):
+            raise ValueError("unexpected fields")
+        lanes, steps = [{**r, "vendor": "", "vendor_started": r.get("stage_started")} for r in lanes], [{**r, "vendor": ""} for r in steps]
     run = _checked(data["run"], _RUN, now)
     lanes, steps = [_checked(r, _LANE, now) for r in lanes], [_checked(r, _STEP, now) for r in steps]
     with closing(sqlite3.connect(path, timeout=3)) as db:
@@ -401,11 +414,13 @@ def _read(path, fn) -> dict:
 
 
 _QA_ONLY, _TEAMS = f"WHERE run_id NOT LIKE '{TEAM}%'", f"WHERE run_id LIKE '{TEAM}%'"
+OPEN_S, OPEN_RUNS = 3600, 500        # a run that has not ended and was heard within the hour is always listed
 
 
-def _runs(db, where="", args=()) -> list:
+def _runs(db, where, args=()) -> list:
     runs = [{**json.loads(p), "run_id": i, "received": at, "lanes": []} for i, at, p in db.execute(
-        f"SELECT run_id, received, payload FROM qa_run {where} ORDER BY received DESC LIMIT {RUNS}", args)]
+        f"""SELECT run_id, received, payload FROM qa_run {where} AND (run_id IN (SELECT run_id FROM qa_run {where} ORDER BY received DESC LIMIT {RUNS})
+            OR NOT ended AND received >= ?) ORDER BY received DESC LIMIT {OPEN_RUNS}""", (*args, *args, time.time() - OPEN_S))]
     for r in runs:
         r["lanes"] = [json.loads(p) for (p,) in db.execute("SELECT payload FROM qa_lane WHERE run_id=? ORDER BY rev DESC LIMIT 200", (r["run_id"],))]
     return runs

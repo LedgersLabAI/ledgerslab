@@ -1737,3 +1737,27 @@ def test_every_running_job_is_read_however_many_are_newer(tmp_path):
     j._actions(PROJECT)
     assert sum("/runs/8/" in x for x in asked) == 1 and sum("/runs/5/" in x for x in asked) == 2      # one that ended is read once
     assert [x["id"] for x in j._runs({PROJECT: jobs}, limit=3)][-1] == 1 and len(j._runs({PROJECT: jobs}, limit=3)) == 4
+
+
+def test_later_pages_are_read_and_a_running_job_that_could_not_be_is_said(tmp_path):
+    j, reader = make_jarvis(tmp_path, writer=Writer())
+    plain, at, broken = reader.get, "2027-01-15T08:06:00Z", []
+
+    def get(path):
+        rel = path[len(f"/repos/{REPO}"):]
+        if rel.startswith("/actions/runs?status=in_progress"):
+            return {"workflow_runs": [{"id": 5, "name": "elastic", "status": "in_progress", "updated_at": at}] if "&page=2" in rel
+                    else [{"id": 1000 + n, "name": "ci", "status": "in_progress", "updated_at": at} for n in range(100)]}
+        if rel.startswith("/actions/runs?"):
+            return {"workflow_runs": []}
+        if "/runs/5/jobs" in rel:
+            if broken:
+                raise OSError("no answer")
+            return {"jobs": [{"id": 1, "name": "lane (last)", "status": "in_progress"}] if "&page=2" in rel else [{"id": 10 + n, "name": "lane", "status": "completed"} for n in range(100)]}
+        return plain(path)
+    reader.get = get
+    assert 1 in [x["id"] for x in j._actions(PROJECT)] and not j._partial
+    assert j.poll()["projects"][0]["actions_partial"] is False
+    broken.append(1)
+    row = j.poll()["projects"][0]
+    assert row["actions"] == "connected" and row["actions_partial"] is True

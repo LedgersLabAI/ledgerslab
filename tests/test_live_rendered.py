@@ -17,7 +17,7 @@ def report(page, run_id, lanes, ago=0, steps=(), seq=1, **run):
     at = time.time() - ago
     whole = {"started": at - 100, "stage_started": at - 90, "stage": "Working on pull requests", "reason": "", "status": "running", "outcome": "",
              "run_timeout": 3000, "dropped": 0, "job_repo": "owner/repo", "job_id": run_id.split("-")[-1], "rev": seq, **run}
-    lane = {"repo": "owner/repo", "pr": 12, "part": "", "vendor": "", "started": at - 80, "stage_started": at - 70, "stage": "Review", "reason": "Waiting for a model’s reply",
+    lane = {"repo": "owner/repo", "pr": 12, "part": "", "vendor": "", "vendor_started": at - 70, "started": at - 80, "stage_started": at - 70, "stage": "Review", "reason": "Waiting for a model’s reply",
             "status": "running", "outcome": "", "wait_timeout": 120, "request_timeout": 600, "rev": seq}
     step = {"n": seq, "at": at, "repo": "owner/repo", "pr": 12, "part": "", "vendor": "", "stage": "Review", "reason": "", "status": "running", "outcome": ""}
     qa_progress.store(page.db, {"kind": "qa_progress", "v": 3, "run_id": run_id, "seq": seq, "sent": at, "run": whole,
@@ -50,6 +50,8 @@ def test_every_agent_on_a_shared_job_is_named_and_has_its_own_thread(screen):
     assert page.locator(".lv-a.on").count() == 5
     page.wait_for_timeout(2600)
     assert threads(page) > 2000
+    joined = [x for x in page.get_attribute(".lv-stage", "data-threads").split(" ") if "owner/repo" in x]
+    assert sorted(joined) == sorted([*(f"{way}:qa:owner/repo#{n}:{who}" for n, team in ((12, ("xai", "google", "openai")), (13, ("deepseek",))) for way, who in [("in", ""), *(("out", v) for v in team)])])
     shot(page, "desk")
     page.click(SIDE + " .lv-job:has-text('Pull request 12')")            # one job: who is on it, and what it did
     seen = shows(page, SIDE, "Who is on it")
@@ -107,14 +109,13 @@ def test_it_opens_by_asking_and_fits_a_phone_in_both_themes(screen):
     page.evaluate("() => { const t = document.getElementById('ask-text'); t.value = 'what are you working on now?'; t.form ? t.form.requestSubmit() : null; }")
     page.wait_for_url("**/#/live")
     shows(page, SIDE, "Pull request 12")
-    for width, height in ((1100, 800), (820, 1100), (390, 844)):
+    over = "() => { const s = document.querySelector('.lv-side'), r = s.getBoundingClientRect().right; return [...s.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > r + 1).map((e) => e.className + ':' + e.textContent); }"
+    for theme, width, height in (("dark", 1100, 800), ("dark", 820, 1100), ("dark", 390, 844), ("light", 390, 844)):
+        page.evaluate("(t) => { document.documentElement.dataset.theme = t; }", theme)
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_function("() => document.querySelector('#win').getBoundingClientRect().right <= innerWidth")      # once the window has finished moving
-        shot(page, f"w{width}")
-        over = page.evaluate("() => { const s = document.querySelector('.lv-side'), r = s.getBoundingClientRect().right; return [...s.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().right > r + 1).map((e) => e.className + ':' + e.textContent); }")
-        assert over == [], width
-    page.evaluate("() => { document.documentElement.dataset.theme = 'light'; }")
-    shot(page, "phone-light")
+        shot(page, f"{theme}{width}")
+        assert page.evaluate(over) == [], (theme, width)
     page.set_viewport_size({"width": 1440, "height": 950})
     shot(page, "desk-light")
 
@@ -144,3 +145,18 @@ def test_a_job_you_confirm_opens_it_with_that_job_first(screen):
     page.wait_for_url("**/#/live")
     seen = shows(page, SIDE, "You just asked for this")
     assert "Task 50" in seen and seen.index("Waiting to start") < seen.index("Task 50")
+
+
+def test_a_qa_run_you_confirm_opens_it_too(screen):
+    page = screen
+    answer = {"reply": "Start QA on owner/repo?", "proposal": {"token": "t", "summary": "Start QA", "kind": "qa_deploy"}}
+    page.route("**/api/jarvis/command", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(answer)))
+    page.route("**/api/jarvis/confirm", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps({"ok": True, "message": "QA is starting.", "repository": "owner/repo", "only": None})))
+    page.goto(page.base + "/#/dashboard")
+    page.wait_for_selector("#minis >> text=Live")
+    say = "(words) => { const t = document.getElementById('ask-text'); t.value = words; t.form.requestSubmit(); }"
+    page.evaluate(say, "run QA on owner/repo")
+    page.wait_for_selector("#acts button >> text=Yes")
+    page.evaluate(say, "yes")
+    page.wait_for_url("**/#/live")
+    assert "QA on repo" in shows(page, SIDE, "You just asked for this")

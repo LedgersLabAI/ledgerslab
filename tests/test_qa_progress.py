@@ -107,7 +107,7 @@ def test_the_last_report_is_sent_again_until_it_arrives_or_its_time_is_up(tmp_pa
 
 
 def test_a_run_that_is_told_no_or_has_nowhere_to_report_never_disturbs_qa(tmp_path, monkeypatch, capfd):
-    server = Server(tmp_path / "s.db", [400])                    # malformed once: not repeated for ever, and counted
+    server = Server(tmp_path / "s.db", [400, 400])               # malformed in both versions: not repeated for ever, and counted
     with q.reporting(ENV, 0, server):
         while not server.posts:
             time.sleep(.01)
@@ -270,3 +270,42 @@ def test_a_big_agent_team_is_never_listed_as_qa(tmp_path):
     assert q.recent(path)["runs"] == [] and q.recent_steps(path)["steps"] == []
     got = q.recent_teams(path)
     assert got["runs"][0]["run_id"].startswith("team-") and got["runs"][0]["lanes"][0]["vendor"] == "openai" and got["steps"]
+
+
+def test_a_server_from_before_gets_the_same_report_as_it_knows_it_and_loses_nothing(tmp_path):
+    path, posts = tmp_path / "s.db", []
+
+    def old(method, url, headers, body, timeout):
+        data = json.loads(body)
+        posts.append(data["v"])
+        if data["v"] != 2:
+            return 400, b"{}"
+        q.store(path, data)
+        return 200, b"{}"
+    with q.reporting(ENV, 3000, old):
+        with q.lane("o/r", 3) as one:
+            q.update("Review", "Waiting for a model’s reply", SimpleNamespace(timeout=1, vendor="x-ai"))
+            one.end("passed")
+    got = only_run(path)
+    assert posts[0] == 3 and set(posts[1:]) == {2} and got["dropped"] == 0 and got["status"] == "completed"
+    assert got["lanes"][0]["outcome"] == "passed" and got["lanes"][0]["vendor"] == ""
+
+
+def test_an_ai_that_takes_over_is_not_given_the_time_of_the_one_before(monkeypatch):
+    reporter, clock = q.Reporter({}), [1000.0]
+    monkeypatch.setattr(q.time, "time", lambda: clock[0])
+    for at, vendor in ((1000.0, "x-ai"), (1060.0, "openai"), (1090.0, None)):
+        clock[0] = at
+        reporter.on = True
+        reporter.update(("o/r", 1, ""), "Review", str(at), None, vendor)
+    lane = reporter.lanes[("o/r", 1, "")]
+    assert (lane["stage_started"], lane["vendor_started"], lane["vendor"]) == (1000.0, 1060.0, "openai")
+
+
+def test_a_running_team_is_listed_however_many_ended_after_it(tmp_path):
+    path, now = tmp_path / "s.db", time.time()
+    q.store(path, post("team-live", at=now - 30), now - 30)
+    for n in range(q.RUNS + 5):
+        q.store(path, post(f"team-{n}", at=now, status="completed", outcome="worked"), now)
+    runs = q.recent_teams(path)["runs"]
+    assert "team-live" in [r["run_id"] for r in runs] and len(runs) == q.RUNS + 1
