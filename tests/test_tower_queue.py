@@ -37,6 +37,8 @@ def test_queue_display_and_refresh_wiring():
     # It counts the hold and needs-human labels only, so it isn't called the same as Quadrahelm's Blocked,
     # which also counts rejected, stalled and failed work.
     assert 'On hold or needs a person: ${count(blocked)}' in renderer
+    assert 'Agent tasks waiting: ${count(waiting.needs_human)} need a person, ' in renderer
+    assert '${count(waiting.on_hold)} on hold, ${count(waiting.not_ready)} not marked ready' in renderer
     assert 'queued === 0 && inProgress === 0 && blocked === 0 ? "Idle" : "Unknown"' in renderer
     assert 'integer(isCount(value) ? value : null)' in renderer
     assert 'localTime(Number.isFinite(activity) ? activity : null)' in renderer
