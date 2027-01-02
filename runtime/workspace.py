@@ -289,7 +289,8 @@ class Workspace:
         p = self._path(rel)
         # Models write a|b and f(x)?, so patterns are extended ones; a\|b still means either, as
         # before. They also write code as it stands, such as f(x) or "run(", so that is looked
-        # for too, and alone when it isn't a valid pattern.
+        # for too, and alone when it isn't a valid pattern or has an empty side, as a || b has, which
+        # would match every line.
         literal = "\n".join(re.escape(line) for line in pattern.split("\n"))
         kind, wanted = ("-G", [pattern]) if "\\|" in pattern else ("-E", [pattern, literal])
         try:
@@ -297,7 +298,7 @@ class Workspace:
                                    capture_output=True).returncode < 2
         except subprocess.TimeoutExpired:
             raise WorkspaceError("the search pattern takes too long: use a simpler one") from None
-        if not valid:
+        if not valid or re.search(r"^\\?\||\|$|\|\\?\|", re.sub(r"\[\^?\]?[^]]*\]", "x", pattern), re.M):
             kind, wanted = "-F", [pattern]
         grep = ["grep", kind, "-nIH", "--exclude-dir=.git", "-m", "20"]
         for each in wanted:

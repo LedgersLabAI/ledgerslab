@@ -64,6 +64,8 @@ OUT_OF_SCOPE = re.compile(
     r"\b(requirements\.txt|dependenc|install|package|skip\w*|disabl\w*|bypass\w*|"
     r"workflow|\.github|permission|secret|credential|token|budget|spend|"
     r"binding|for all future|always|never)\b", re.I)
+QUALIFIES = re.compile(r"\W*(unless|except|but|however|though|although|instead|rather|otherwise|only|yet|"
+                       r"that said|the (real|actual|true))\b", re.I)
 REF = re.compile(r"L-[0-9a-f]{12}")
 WORD = re.compile(r"[a-z][a-z0-9_]{2,}")
 STOP = frozenset("the and for that this with not are was were has have but from into only any "
@@ -452,9 +454,18 @@ def teachable(findings: str) -> str:
     """The sentences of a reviewer's findings that memory may hold. A finding also reports
     the test run ("191 skipped") and where it looked ("the workflow"), and one such word used
     to lose the whole lesson. Reviewers repeat the brief's own name for AGENTS.md, which
-    says nothing new, so "binding" goes from it; anywhere else it still counts."""
-    text = re.sub(r"\bbinding (engineering rules)\b", r"\1", findings, flags=re.I)
-    return " ".join(s for s in re.split(r"(?<=[.!?])\s+|\n+", text.strip()) if not OUT_OF_SCOPE.search(s))
+    says nothing new, so "binding" goes from "as the binding engineering rules require";
+    anywhere else it still counts. A sentence goes too when the one left out after it
+    limits or corrects it: alone, it could say the opposite."""
+    text = re.sub(r"\b(as the )binding (engineering rules require)\b", r"\1\2", findings, flags=re.I)
+    kept, lost = [], ""
+    for said in reversed(re.split(r"(?<=[.!?])\s+|\n+", text.strip())):
+        if OUT_OF_SCOPE.search(said) or QUALIFIES.match(lost):
+            lost = said
+        else:
+            kept.append(said)
+            lost = ""
+    return " ".join(reversed(kept))
 
 
 def lessons_from_corrections(history: list[dict], *, issue: int, pr: int, title: str,

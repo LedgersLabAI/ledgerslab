@@ -415,11 +415,12 @@ def test_a_search_reads_no_more_than_it_may_show(branch):
 
 @pytest.mark.parametrize("pattern, found", [
     ("ALPHA|BETA", "12"), ("ALPHA\\|BETA", "12"), ("run\\(x?\\)", "3"), ("run(", "3"),
-    ("f(x)", "5"), ("f(x)\nBETA", "25"), ("list[0]", "4"), ("[", "4"), ("GAMMA|DELTA", "")])
+    ("f(x)", "5"), ("f(x)\nBETA", "25"), ("list[0]", "4"), ("[", "4"), ("GAMMA|DELTA", ""),
+    ("|", "6"), ("x || y", "6"), ("GAMMA|", ""), ("GAMMA\\|", ""), ("[|]", "6"), ("[a|]$|BETA", "2")])
 def test_a_search_understands_what_models_write(branch, pattern, found):
     """a|b used to find nothing, and say so, which an agent took for an answer."""
     ws, *_ = branch
-    lines = ["ALPHA", "BETA", "run()", "list[0]", "f(x)"]
+    lines = ["ALPHA", "BETA", "run()", "list[0]", "f(x)", "x || y"]
     (ws.root / "b").mkdir()
     (ws.root / "b" / "f").write_text("\n".join(lines) + "\n")
     shown = "".join(f"b/f:{n}:{line}\n" for n, line in enumerate(lines, 1) if str(n) in found)

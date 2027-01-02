@@ -70,7 +70,5 @@ def test_the_workflow_gives_its_command_all_it_needs_to_start(monkeypatch, tmp_p
         assert ctx.policy.weekly_cap == 400
         raise Started
     monkeypatch.setattr(elastic_cli, "setup", started)
-    if command == "elastic fanout" and "LEDGERSLAB_TEST_IMAGE" not in names:
-        monkeypatch.setenv("LEDGERSLAB_TEST_IMAGE", VALUES["LEDGERSLAB_TEST_IMAGE"])     # its job builds none yet
     with pytest.raises(Started):
         main(["--state", str(tmp_path / "x.db"), *command.split(), *COMMANDS[command]])
