@@ -108,7 +108,7 @@ def test_paid_work_needs_the_operators_switch_and_switching_it_off_stops_it(worl
     with pytest.raises(qd.DeployError, match="isn't switched on"):
         off.set_state(REPO, "on")
     with pytest.raises(ValueError):
-        CustomerQA(world.host, "", OWNS, True, people=who)                                            # never the operator by accident
+        CustomerQA(world.host, "", OWNS, True, people=who)                # never the operator by accident
 
 
 def test_no_command_of_a_customers_ever_reaches_a_runner(world, ann):  # noqa: F811
@@ -477,33 +477,53 @@ def test_a_request_that_began_before_access_ended_starts_nothing(world, owned): 
     assert state(world) == "paused"
 
 
-@pytest.mark.parametrize("order", ["deploy", "resume"])
-def test_access_that_ends_while_an_order_is_being_sent_still_stops_it(world, owned, order):  # noqa: F811
-    """The order passed every check, and GitHub takes their access away before it is posted."""
-    if order == "resume":
-        owned.qa().set_state(REPO, "paused")
-        world.at += 1
-    publish, woken, asked = world.host.channel.publish, [], len(owned.asked)
+def test_access_that_ends_while_an_order_is_being_posted_stops_that_order(world, owned):  # noqa: F811
+    """The new order passed every check. Before GitHub has it, the host is told no about the one in force.
+    Its pause waits for the order being posted and then stops that one: no later look is needed."""
+    publish, asks, woken, denied = world.host.channel.publish, world.host.administers, [], threading.Event()
     world.host.channel.wake = woken.append
     host = threading.Thread(target=world.host.tick)
+
+    def told(*a):
+        found = asks(*a)
+        if found is False:
+            denied.set()
+        return found
 
     def slow(rec):
         if rec["state"] == "on":
             owned.level["sam"] = "none"
             host.start()
-            for _ in range(500):                          # the host looks while this is still being posted
-                if not host.is_alive() or len(owned.asked) > asked:
-                    break
-                time.sleep(0.01)
-            else:
-                raise AssertionError("the host never looked")
+            assert denied.wait(10) and state(world) == "on"               # the host knows, and hasn't paused anything yet
         publish(rec)
-    world.host.channel.publish = slow
-    put(world, owned.qa(), per_pr_usd=2) if order == "deploy" else owned.qa().set_state(REPO, "on")
+    world.host.administers, world.host.channel.publish = told, slow
+    assert put(world, owned.qa(), per_pr_usd=2) == {"sent": [REPO], "failed": []}
     host.join(10)
     assert not host.is_alive()
-    world.work()                                          # a run that comes before the host's next look
-    assert world.models == []
+    now = world.host.records(fresh=True)[REPO]
+    assert now["state"] == "paused" and now["per_pr_usd"] == 2 and woken == []
+    assert world.work() == {} and world.models == []
+
+
+def test_access_that_ends_while_qa_is_being_resumed_costs_nothing(world, owned):  # noqa: F811
+    """The host finds it still paused, so there is nothing to ask about. Then the resumed order is in force:
+    no run pays for anything, and the next look pauses it without waking QA."""
+    owned.qa().set_state(REPO, "paused")
+    world.at += 1
+    publish, woken = world.host.channel.publish, []
+    world.host.channel.wake = woken.append
+
+    def slow(rec):
+        if rec["state"] == "on":
+            owned.level["sam"] = "none"
+            host = threading.Thread(target=world.host.tick)
+            host.start()
+            host.join(10)
+            assert not host.is_alive() and state(world) == "paused"       # that look is over before the order is posted
+        publish(rec)
+    world.host.channel.publish = slow
+    owned.qa().set_state(REPO, "on")
+    assert state(world) == "on" and "administers it" in world.work()[REPO][0]["detail"] and world.models == []
     world.host.tick()
     assert state(world) == "paused" and woken == [] and world.models == []
 
