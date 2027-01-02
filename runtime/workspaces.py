@@ -257,7 +257,7 @@ class Workspaces:
             iid = int(inst["id"])
             theirs = [r for r in _pages(ask, f"/user/installations/{iid}/repositories", "repositories")
                       if (r.get("permissions") or {}).get("admin") is True]
-            if not theirs:
+            if not theirs or _disconnected(registry, iid):
                 continue
             fetched.append((iid, _read_installation(app, iid), theirs))
         with standing() as ok, self._write() as db:
@@ -292,6 +292,13 @@ def _pages(ask, path: str, key: str) -> list[dict]:
     raise WorkspaceError(TOO_MANY)   # never a part of the list as if it were all of it
 
 
+def _disconnected(registry, iid: int) -> bool:
+    """Whether the operator disconnected this installation. It stays that
+    way, so GitHub isn't asked about it."""
+    known = registry.tenant(iid)
+    return bool(known and known.revoked_by == HUMAN)
+
+
 def _read_installation(app, iid: int):
     """Read one installation as the App, without touching the registry.
 
@@ -312,25 +319,21 @@ def _read_installation(app, iid: int):
 
 def _apply_installation(registry, iid: int, read) -> bool:
     """Apply a previously fetched installation read. An installation the
-    operator disconnected stays disconnected."""
-    known = registry.tenant(iid)
-    if known and known.revoked_by == HUMAN:
+    operator disconnected meanwhile stays disconnected."""
+    if _disconnected(registry, iid):
         return False
-    kind = read[0]
-    if kind == "suspended":
-        if known:
-            registry.set_status(iid, SUSPENDED, actor="customer")
-        return False
-    if kind == "gone":
-        if known:
-            registry.set_status(iid, REVOKED, actor="customer")
-        return False
-    _, inst, names = read
-    account = inst.get("account") or {}
-    return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+    try:
+        if read[0] != "ok":
+            if registry.tenant(iid):
+                registry.set_status(iid, SUSPENDED if read[0] == "suspended" else REVOKED, actor="customer")
+            return False
+        _, inst, names = read
+        account = inst.get("account") or {}
+        return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+    except Exception as exc:   # no detail of it is for the customer
+        raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc
 
 
 def _register(registry, app, iid: int) -> bool:
-    """Bring the registry up to date with one installation, read as the App.
-    One the operator disconnected stays disconnected."""
-    return _apply_installation(registry, iid, _read_installation(app, iid))
+    """Bring the registry up to date with one installation, read as the App."""
+    return not _disconnected(registry, iid) and _apply_installation(registry, iid, _read_installation(app, iid))

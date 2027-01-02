@@ -560,3 +560,22 @@ def test_one_person_gets_one_workspace_however_they_arrive(site):
     [t.start() for t in threads], [t.join() for t in threads]
     assert len(got) == 8 and len(set(got)) == 1
     assert spaces.of({"via": "github", "id": "55"}) != got[0]            # the same number elsewhere is someone else
+
+
+def test_a_registry_fault_is_a_plain_error_and_a_disconnected_one_is_not_read():
+    from runtime import workspaces as w
+
+    asked = []
+    app = SimpleNamespace(installation=lambda iid: asked.append(iid) or {"id": iid, "account": None},
+                          installation_repositories=lambda inst: [])
+
+    def broken(*a, **k):
+        raise ValueError("a detail")
+
+    registry = SimpleNamespace(tenant=lambda iid: None, connect=broken)
+    with pytest.raises(WorkspaceError) as error:   # the kind _recheck keeps the earlier answer for
+        w._register(registry, app, 7)
+    assert error.value.status == 502 and "a detail" not in str(error.value)
+    asked.clear()
+    registry.tenant = lambda iid: SimpleNamespace(revoked_by=w.HUMAN)
+    assert w._register(registry, app, 7) is False and not asked
