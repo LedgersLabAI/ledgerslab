@@ -26,6 +26,7 @@ on, because their work costs the operator money.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import secrets
 import sqlite3
@@ -93,6 +94,10 @@ class Workspaces:
         self._lock = threading.Lock()
         self._asked: dict[tuple, float] = {}
         self._read: dict[int, float] = {}   # installation -> when it was last read as the App
+        # Reads of an installation are numbered as they start, so that an
+        # older one is never saved over a newer one.
+        self._reads, self._applying = itertools.count(1), threading.Lock()
+        self._applied: dict[int, int] = {}
         self.app = lambda: None             # the GitHub App, set by the Tower
         # Called as f(workspace, what) after "removed" (a person lost access) and "agents" (switched on or off).
         self.changed: list = []
@@ -217,7 +222,25 @@ class Workspaces:
         # If GitHub can't be read, the earlier answer stands: GitHub itself
         # gives no token for an installation that has gone.
         with contextlib.suppress(WorkspaceError):
-            _register(registry, app, iid)
+            self._register(registry, app, iid)
+
+    def _register(self, registry, app, iid: int) -> bool:
+        """Bring the registry up to date with one installation, read as the App."""
+        if _disconnected(registry, iid):
+            return False
+        turn = next(self._reads)
+        return self._apply(registry, iid, turn, _read_installation(app, iid))
+
+    def _apply(self, registry, iid: int, turn: int, read) -> bool:
+        """Save what was read, unless a read that started later is saved
+        already. Says whether the installation may be used."""
+        with self._applying:
+            if turn < self._applied.get(iid, 0):
+                known = registry.tenant(iid)
+                return bool(known and known.active)
+            usable = _apply_installation(registry, iid, read)
+            self._applied[iid] = turn
+            return usable
 
     def reach(self, person, registry) -> Reach:
         workspace = self.of(person)
@@ -259,12 +282,13 @@ class Workspaces:
                       if (r.get("permissions") or {}).get("admin") is True]
             if not theirs or _disconnected(registry, iid):
                 continue
-            fetched.append((iid, _read_installation(app, iid), theirs))
+            turn = next(self._reads)
+            fetched.append((iid, turn, _read_installation(app, iid), theirs))
         with standing() as ok, self._write() as db:
             if not ok:   # removed meanwhile, whether or not they are invited again
                 raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
-            for iid, read, theirs in fetched:
-                if not _apply_installation(registry, iid, read):
+            for iid, turn, read, theirs in fetched:
+                if not self._apply(registry, iid, turn, read):
                     continue
                 found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
@@ -332,8 +356,3 @@ def _apply_installation(registry, iid: int, read) -> bool:
         return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
     except Exception as exc:   # no detail of it is for the customer
         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc
-
-
-def _register(registry, app, iid: int) -> bool:
-    """Bring the registry up to date with one installation, read as the App."""
-    return not _disconnected(registry, iid) and _apply_installation(registry, iid, _read_installation(app, iid))

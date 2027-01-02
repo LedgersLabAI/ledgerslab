@@ -60,7 +60,7 @@ class MultiTenantGitHub:
         if path == "/installation/repositories":
             page = int(parse_qs(parts.query).get("page", ["1"])[0])
             repos = self.tokens[token] if page == 1 else []
-            return 200, json.dumps({"repositories": [{"full_name": r} for r in repos]}).encode()
+            return 200, json.dumps({"total_count": len(repos), "repositories": [{"full_name": r} for r in repos]}).encode()
         owner_repo = "/".join(path.split("/")[2:4])
         assert owner_repo in self.tokens[token], "token used outside its repositories"
         return 200, json.dumps({"full_name": owner_repo, "default_branch": "main"}).encode()

@@ -562,7 +562,7 @@ def test_one_person_gets_one_workspace_however_they_arrive(site):
     assert spaces.of({"via": "github", "id": "55"}) != got[0]            # the same number elsewhere is someone else
 
 
-def test_a_registry_fault_is_a_plain_error_and_a_disconnected_one_is_not_read():
+def test_a_registry_fault_is_a_plain_error_and_a_disconnected_one_is_not_read(tmp_path):
     from runtime import workspaces as w
 
     asked = []
@@ -572,10 +572,29 @@ def test_a_registry_fault_is_a_plain_error_and_a_disconnected_one_is_not_read():
     def broken(*a, **k):
         raise ValueError("a detail")
 
+    spaces = Workspaces(str(tmp_path / 'w.db'))
     registry = SimpleNamespace(tenant=lambda iid: None, connect=broken)
     with pytest.raises(WorkspaceError) as error:   # the kind _recheck keeps the earlier answer for
-        w._register(registry, app, 7)
+        spaces._register(registry, app, 7)
     assert error.value.status == 502 and "a detail" not in str(error.value)
     asked.clear()
     registry.tenant = lambda iid: SimpleNamespace(revoked_by=w.HUMAN)
-    assert w._register(registry, app, 7) is False and not asked
+    assert spaces._register(registry, app, 7) is False and not asked
+
+
+def test_an_older_read_is_never_saved_over_a_newer_one(site, monkeypatch):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    real, newer = world.installation_repositories, []
+
+    def slow(inst):
+        answer = real(inst)
+        if not newer:   # somebody else's look starts later and is saved first
+            newer.append(True)
+            world.shared[7] = ["Acme/App", "acme/new"]
+            spaces._read.clear()
+            spaces._recheck(site.registry, 7)   # so the page itself won't look again yet
+        return answer
+    monkeypatch.setattr(world, "installation_repositories", slow)
+    status, answer = _view(site, sam, refresh=True)
+    assert status == 200 and _yours(answer) == ["acme/app"]
+    assert set(site.registry.tenant(7).repositories) == {"acme/app", "acme/new"}

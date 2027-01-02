@@ -130,7 +130,7 @@ def test_every_repository_is_listed_or_none(monkeypatch):
     class Client:
         def get(self, path):
             page = int(path.rsplit("=", 1)[1])
-            return broken.get(page, {"repositories": [
+            return broken.get(page, {"total_count": total[0], "repositories": [
                 {"full_name": f"a/r{n}"} for n in range((page - 1) * 100, min(page * 100, total[0]))]})
     monkeypatch.setattr(app, "readonly_token", lambda installation: Client())
     assert len(app.installation_repositories({"id": 1})) == 5_050
@@ -140,7 +140,10 @@ def test_every_repository_is_listed_or_none(monkeypatch):
     total[0] = 301
     with pytest.raises(AppAuthError, match="too many"):
         app.installation_repositories({"id": 1})
-    for answer in (None, {}, {"repositories": None}, []):                # unreadable after a full page
+    page_one = [{"full_name": f"a/r{n}"} for n in range(100)]
+    for answer in (None, {}, {"total_count": 301, "repositories": None}, [],   # unreadable after a full page
+                   {"repositories": []}, {"total_count": "100", "repositories": []},
+                   {"total_count": 100, "repositories": []}):                  # no total, or another one
         broken[2] = answer
         with pytest.raises(AppAuthError, match="couldn't be read"):
             app.installation_repositories({"id": 1})
@@ -150,5 +153,11 @@ def test_every_repository_is_listed_or_none(monkeypatch):
     broken[2] = {"repositories": [], "total_count": 250}
     with pytest.raises(AppAuthError, match="couldn't be read"):
         app.installation_repositories({"id": 1})
-    del broken[2]
+    # The right number of entries, but the first page twice.
+    total[0] = 200
+    broken[2], broken[3] = {"total_count": 200, "repositories": page_one}, {"total_count": 200, "repositories": []}
+    with pytest.raises(AppAuthError, match="couldn't be read"):
+        app.installation_repositories({"id": 1})
+    broken.clear()
+    total[0] = 250
     assert len(app.installation_repositories({"id": 1})) == 250
