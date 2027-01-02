@@ -470,11 +470,12 @@ ELASTIC_BRANCH = re.compile(r"elastic/issue-(\d+)(?:-[0-9a-f]{12})?/combined$")
 def fixed_by(fixes: list) -> set[str]:
     """Vendors whose fix may be in the change, so none of them may judge it. A
     vendor is left out only when the signed record says its work was dropped
-    before any push was tried: it then wrote none of what is reviewed. A push
-    that failed may still have landed, so it counts as a fix."""
+    before any push was tried: it then wrote none of what is reviewed. A call refused
+    payment ends a fix before its push. A push that failed may still have landed, so it
+    counts as a fix."""
     return {f["fixer_vendor"] for f in fixes if f.get("fixer_vendor")
             and not (f.get("ok") is False and not f.get("pushed")
-                     and (f.get("limit") or f.get("stopped") or f.get("dropped")))}
+                     and (f.get("limit") or f.get("stopped") or f.get("dropped") or f.get("reason") == "payment"))}
 
 
 def elastic_authors(gh, issue: int, pr: dict, login: str, secret: bytes) -> set[str]:
