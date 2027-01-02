@@ -134,7 +134,7 @@ def test_tests_that_write_beside_the_code_run_in_a_copy(tmp_path, monkeypatch):
     ws.writes_source = True
     ws.run("pytest")
     plain, copied = ran
-    assert plain[-1] == "pytest" and "/tmp:rw,exec,nosuid,nodev,size=512m" in plain and "2g" in plain
+    assert plain[-1] == "pytest" and "/tmp:rw,exec,nosuid,nodev,size=512m" in plain and "4g" in plain
     assert copied[-1] == "cp -R /src /tmp/src && cd /tmp/src && pytest" and "/tmp:rw,exec,nosuid,nodev,size=2g" in copied
     assert "--network=none" in copied and "--read-only" in copied
 

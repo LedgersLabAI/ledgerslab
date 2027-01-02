@@ -2,10 +2,16 @@
 // (Settings → Appearance or the switch at the top right). Runs before the page paints.
 (() => {
   const root = document.documentElement;
+  if (window.parent !== window) {        // Admin inside Quadrahelm: no second globe or top bar, and light or dark follows the page around it
+    root.classList.add("framed");
+    window.addEventListener("storage", (e) => { if (e.key === "jarvis.prefs") { read(); paint(); } });
+  }
   let saved = null;
-  try { saved = (JSON.parse(localStorage.getItem("jarvis.prefs") || "{}") || {}).theme; } catch (_) { saved = null; }
+  const read = () => { try { saved = (JSON.parse(localStorage.getItem("jarvis.prefs") || "{}") || {}).theme; } catch (_) { saved = null; } };
+  read();
   const system = () => (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
-  root.dataset.theme = saved === "light" ? "light" : saved === "system" ? system() : "dark";     // dark unless you chose otherwise
+  const paint = () => { root.dataset.theme = saved === "light" ? "light" : saved === "system" ? system() : "dark"; };     // dark unless you chose otherwise
+  paint();
   if (saved === "system") {
     try { matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { root.dataset.theme = system(); }); } catch (_) { /* old browser */ }
   }

@@ -158,7 +158,7 @@ def test_it_says_no_in_plain_words(jarvis, world, monkeypatch):  # noqa: F811
     assert "isn't deployed" in ask(jarvis, "pause QA on acme/app")["reply"]
     monkeypatch.setattr(jarvis, "stop_switch", lambda: {"on": True, "told GitHub": None})
     res = ask(jarvis, "run QA on acme/app")
-    assert "kill switch is on" in res["reply"] and res["ui"] == [{"do": "navigate", "href": "/admin"}]
+    assert "kill switch is on" in res["reply"] and res["ui"] == [{"do": "section", "section": "admin"}]
     monkeypatch.undo()
     res = ask(jarvis, "run QA on acme/app")
     world.gh.down = True

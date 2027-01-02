@@ -279,8 +279,9 @@ def test_signing_out_is_an_order_however_it_is_put():
     # Said over an answer that has just used the same words, it is still you.
     assert node('console.log(JSON.stringify(T.echo("Can you sign out for me?", "I can sign you out for now. Can you tell me if you want to sign out?")))') is False
     # Just as it said those very words, nobody can tell whose they were: never dropped, and never done without asking.
-    heard = [["sign out", "You don't need to sign out."], ["Can you sign out for me?", "Your week is quiet."], ["Shall I sign you out?", "Shall I sign you out?"], ["how do I sign out?", "You asked how do I sign out."]]
-    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => [T.echo(a, b), T.unsure(a, b)])))") == [[False, True], [False, False], [True, False], [True, False]]
+    heard = [["sign out", "You don't need to sign out."], ["Can you sign out for me?", "Your week is quiet."], ["Shall I sign you out?", "Shall I sign you out?"], ["how do I sign out?", "You asked how do I sign out."],
+             ["signout", "Say sign out, and I will do it."], ["log out", "Press logout there."]]
+    assert node(f"console.log(JSON.stringify({json.dumps(heard)}.map(([a, b]) => [T.echo(a, b), T.unsure(a, b)])))") == [[False, True], [False, False], [True, False], [True, False], [False, True], [False, True]]
 
 
 def test_every_switch_in_settings_has_its_words():
@@ -295,8 +296,33 @@ def test_every_switch_in_settings_has_its_words():
 
 
 def test_the_other_buttons_in_settings_have_their_words_too():
-    cases = {"play the intro again": {"do": "intro"}, "replay the talking intro": {"do": "intro"}, "open the Control Centre": {"do": "away", "to": "/admin"},
-             "take me to the control center": {"do": "away", "to": "/admin"}, "show me the classic tables": {"do": "away", "to": "/tower"}, "replay the tour": {"do": "tour"}}
+    cases = {"play the intro again": {"do": "intro"}, "replay the talking intro": {"do": "intro"}, "show me the classic tables": {"do": "away", "to": "/tower"}, "replay the tour": {"do": "tour"}}
     assert node(f"console.log(JSON.stringify({json.dumps(list(cases))}.map(T.basic)))") == list(cases.values())
     got = node('console.log(JSON.stringify(["match my system", "follow the system theme", "switch to my device theme", "use the system", "open the controls"].map((t) => T.place(t, {controls: "Controls"}))))')
     assert [(p["do"], p["to"]) for p in got] == [("theme", "system")] * 4 + [("place", "controls")]
+
+
+def test_home_however_it_is_put():
+    """On 1 January AJ said "go to home screen" and the Admin page opened."""
+    screens = {"dashboard": "Overview", "admin": "Admin", "ledger": "Spend"}
+    place = lambda *said: node(f"console.log(JSON.stringify({json.dumps(said)}.map((t) => T.place(t, {json.dumps(screens)}))))")  # noqa: E731
+    said = ["go to home screen", "Go to the home screen.", "Quadraham, go to home screen", "take me home", "open the home screen", "back to home", "show me the home page",
+            "okay, go to homepage", "close this and go home", "navigate home", "don't go to admin, go to home screen", "close admin and go home", "go back home from admin", "I want to go to the main screen", "home"]
+    assert place(*said) == [{"do": "home", "say": "Here's everything."}] * len(said)
+    assert place("open home insurance", "home loans", "start", "build a home screen", "what is on the home screen") == [None] * 5
+    admin = ["open Admin", "go to the admin page", "open the Control Centre", "take me to the control center"]
+    assert place(*admin) == [{"do": "place", "to": "admin", "say": "Here's Admin."}] * len(admin)
+    assert place("close admin")[0]["do"] == "home"
+
+
+def test_a_sentence_that_stops_part_way_is_not_the_end():
+    """On 1 January it cut AJ off at "… improvements I want to do in Quadrahem, my"."""
+    going = ["It learns about me and what I want to build and improvements I want to do in Quadrahem, my", "pause task 34 and", "I want to", "So,", "show me the", "I was thinking...", "And because.", "move it to"]
+    done = ["what needs me", "Turn it on.", "what is it for?", "Where is it from?", "pause task 34", "yes", "", "open the ledger", "Who are you?", "That's what I am.", "go home"]
+    assert node(f"console.log(JSON.stringify({json.dumps(going + done)}.map(T.unfinished)))") == [True] * len(going) + [False] * len(done)
+
+
+def test_twenty_seconds_of_talking_is_cut_and_a_pause_is_not():
+    out = node("""const ends = (quiet) => { const g = new T.Gate(); let n = 0; while (n++ < 900) if (g.step(n < quiet ? 40 : 1, false) === "end") return [n * 50, g.cut]; };
+      console.log(JSON.stringify([ends(900), ends(60)]))""")
+    assert out[0][1] is True and out[0][0] > 20000 and out[1][1] is False

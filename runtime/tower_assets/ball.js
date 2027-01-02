@@ -1,7 +1,7 @@
 // The ball from the intro video: the same 10,200 dots, mesh, glow and rippling grid, with the same formulas as the 3D version
 // in Quadrahelm's stage.js. They are worked out here in plain code, so it needs no 3D graphics. Runs first, on its own.
 (() => {
-const Q = window.QBall = {voice: null, rest: false, drawn: false, ms: 0}, home = document.getElementById("ball2d"); let c = home, g = c && c.getContext("2d"), burst = 0, film = null; if (!g) return;
+const Q = window.QBall = {voice: null, rest: false, drawn: false, ms: 0}, home = window.parent === window ? document.getElementById("ball2d") : null; let c = home, g = c && c.getContext("2d"), burst = 0, film = null; if (!g) return;
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches, spot = document.getElementById("spot"), TAU = Math.PI * 2;
 let seed = 5; const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 // smooth noise, from a table of directions
