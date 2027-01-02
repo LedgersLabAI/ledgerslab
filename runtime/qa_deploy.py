@@ -96,7 +96,9 @@ LOGIN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 def _people(value) -> list[list]:
     """(GitHub id, login) of who deployed it for a customer, so that each run can ask whether
     they still administer the repository."""
-    if (not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 20 or not all(
+    if isinstance(value, (list, tuple)) and len(value) > 20:
+        raise RecordError("QA can ask about at most 20 connected GitHub accounts; disconnect one first")
+    if (not isinstance(value, (list, tuple)) or not value or not all(
             isinstance(x, (list, tuple)) and len(x) == 2 and type(x[0]) is int and x[0] > 0
             and isinstance(x[1], str) and LOGIN.fullmatch(x[1]) for x in value)):
         raise RecordError("connect GitHub again, so that it can say who administers the repository")
@@ -640,8 +642,9 @@ class QADeployments:
         """Versions of pull requests that are ready for QA and that QA hasn't been woken for:
         GitHub starts timed jobs hours late, so the host looks itself. Free: GitHub reads."""
         from . import qa
-        found = set()
-        for rec in self.records().values():
+        found, records = set(), self.records()
+        self.barred &= {(r["repository"], r["issued_at"]) for r in records.values()}     # a replaced order never counts again
+        for rec in records.values():
             if rec["state"] != "on" or (rec["repository"], rec["issued_at"]) in self.barred:
                 continue
             repo = rec["repository"]

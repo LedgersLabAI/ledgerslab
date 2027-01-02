@@ -446,13 +446,14 @@ def test_a_github_account_that_is_gone_administers_nothing(world, owned):  # noq
 @pytest.mark.parametrize("wrong", [None, {}, {"permission": "none"}, {"permission": "none", "user": {}},
                                    {"permission": "odd", "user": {"id": 101}}, {"user": {"id": 101, "login": "sam"}}])
 def test_nothing_stops_while_github_cannot_be_read(world, owned, wrong):  # noqa: F811
-    """No answer, half an answer, or a repository the app can't read is never a no."""
+    """Half an answer about them is never a no, though the repository can be read; nor is "not found"
+    (None) when it can't be."""
     owned.level["sam"] = "none"
     answer = world.gh.answer
-    world.gh.answer = lambda m, path, q, d: (wrong if "/collaborators/" in path else None if path == f"/repos/{REPO}"
-                                             else answer(m, path, q, d))
+    world.gh.answer = lambda m, path, q, d: (wrong if "/collaborators/" in path
+                                             else None if wrong is None and path == f"/repos/{REPO}" else answer(m, path, q, d))
     world.host.tick()
-    assert state(world) == "on"
+    assert state(world) == "on" and owned.qa().repositories == frozenset(OWNS) and not world.host.barred
     world.gh.answer = answer                                              # and it is asked again at the next look
     world.host.tick()
     assert state(world) == "paused"
@@ -486,7 +487,24 @@ def test_a_pause_that_cannot_be_sent_never_wakes_qa_and_is_sent_later(world, own
     owned.level["sam"], world.host.channel.publish = "none", publish
     world.at += 3601
     world.host.tick()
-    assert state(world) == "paused" and len(woken) == 1
+    assert state(world) == "paused" and len(woken) == 1 and not world.host.barred
+
+
+def test_a_customers_order_from_before_people_were_named_stops_until_they_deploy_again(world, owned):  # noqa: F811
+    now, key = world.host.records(fresh=True)[REPO], world.channel._key
+
+    def signed(rec):
+        record = {"enc": qd.seal(qd._canonical(rec), key), "sig": qd.sign(rec, key)}
+        return {**world.gh.orders[0], "body": f"<!-- ledgerslab-qa-deploy {json.dumps(record, sort_keys=True)} -->"}
+    world.gh.orders[:] = [signed(now)]
+    assert state(world) == "on"                                           # signed like this, an order counts
+    world.gh.orders[:] = [signed({k: v for k, v in now.items() if k != "people"})]
+    assert world.work() == {} and world.models == [] and world.host.records(fresh=True) == {}
+    world.at += 6
+    owned.connect()
+    put(world, owned.qa())
+    world.at += 1
+    assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass") and world.models
 
 
 def test_a_repository_answer_that_says_nothing_is_not_a_no(world, owned):  # noqa: F811
@@ -572,6 +590,8 @@ def test_a_customers_order_says_who_to_ask_about(world):  # noqa: F811
     for people in (lambda: [], lambda: [(0, "sam")], lambda: [(101, "sam/../x")]):
         with pytest.raises(qd.DeployError, match="connect GitHub again"):
             put(world, CustomerQA(world.host, ANN, OWNS, True, people=people))
+    with pytest.raises(qd.DeployError, match="at most 20"):
+        put(world, CustomerQA(world.host, ANN, OWNS, True, people=lambda: [(n, "sam") for n in range(1, 22)]))
     assert world.gh.orders == []
     world.deploy()
     assert "people" not in world.host.records(fresh=True)[REPO]
