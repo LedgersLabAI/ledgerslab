@@ -87,13 +87,26 @@
   const savePrefs = () => { try { localStorage.setItem("jarvis.prefs", JSON.stringify(prefs)); } catch (_) { /* private mode */ } keepMine(); };
   // What is remembered about you is kept with your sign-in (runtime/personal.py), so it follows you to any device and
   // nobody else sees it. This browser holds a copy of your name, how it sounds and your colour, for a quick start.
-  let me = null, meFault = "", meSent = "";
+  let me = null, meFault = "", meSent = "", meRead = 0, meSaves = 0, meSaving = 0;
   const mineNow = () => ({name: String(prefs.callMe || ""), sound: prefs.sayAs && prefs.sayAs.name === prefs.callMe ? prefs.sayAs.as : "", look: prefs.look || ""});
+  // Everything kept about you, in words: what you asked for, and what was learnt by itself.
+  const knownOfMe = () => (me ? [...me.facts, ...(me.rules || []), ...(me.learned || []).map((n) => n.text)] : []);
+  // Notes are learnt after you stop talking, so the page reads them again when you open it, and while it is open.
+  async function rereadMine() {
+    if (!me || meSaving || Date.now() - meRead < 10000) return; meRead = Date.now();
+    const was = JSON.stringify(me), saves = meSaves;
+    let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (_) { return; }      // what was read before stays
+    if (saves !== meSaves) return;                  // a save since then is newer
+    // A name or colour changed on another device counts here too, unless a change made here is still unsaved.
+    if (JSON.stringify(mineNow()) === meSent) { takeMine(d); applyLook(); } else me = d;
+    if (route().name === "you" && JSON.stringify(me) !== was && !document.activeElement.matches("#view input")) mount();
+  }
   function takeMine(d) { me = d; prefs.callMe = d.name; prefs.sayAs = d.sound ? {name: d.name, as: d.sound} : null; prefs.look = d.look; prefs.meOf = d.tag; meSent = JSON.stringify(mineNow()); savePrefs(); }
   function keepMine() { if (!me) return; const now = JSON.stringify(mineNow()); if (now === meSent) return; meSent = now; tellMine(JSON.parse(now)).catch(() => { meSent = ""; }); }
   async function tellMine(asked) {
-    try { const d = await api("/api/jarvis/me", asked); me = {...me, facts: d.facts, known: true}; meFault = ""; return d; }
-    catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { if (["you", "settings"].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
+    meSaves++; meSaving++;
+    try { const d = await api("/api/jarvis/me", asked); me = {...d, known: true}; meFault = ""; meRead = Date.now(); return d; }
+    catch (err) { if (err.status !== 422) meFault = "Not saved to your sign-in just now: " + err.message; throw err; } finally { meSaving--; if (state && (asked.ignore || asked.unignore)) renderChrome(); if (["you", "settings", ...(asked.ignore || asked.unignore ? ["needs-you", "dashboard"] : [])].includes(route().name) && !document.activeElement.matches("#view input")) mount(); }
   }
   async function loadMine() {
     let d; try { d = await api("/api/jarvis/me", undefined, {soft: true}); } catch (err) { meFault = "What I remember about you couldn't be read: " + err.message; if (route().name === "you") mount(); return; }
@@ -122,8 +135,13 @@
   const inProject = (x) => !project || x.project === project || (x.projects || []).includes(project);
   const tasks = () => state ? state.tasks.filter(inProject) : [];
   const isOpen = (t) => !DONE.includes(t.status);
-  const needsYou = (t) => !!t.attention && t.attention.level !== "info";
-  const decision = (t) => !!t.attention && (t.attention.level === "critical" || t.status === "awaiting approval");
+  // A task you told me to ignore: I don't bring it up. It stays in the lists of work.
+  const isAside = (t) => !!me && (me.ignored || []).some((x) => x.number === t.number && (!x.project || x.project === t.project));
+  // A signal about one. If it doesn't say which project, it stays when it could be about a task you still want to hear of.
+  const aboutAside = (x) => state.tasks.some((t) => t.id === x.task && isAside(t)) || [...String(x.text || "").matchAll(/#(\d+)/g)].some(([, n]) => { const same = state.tasks.filter((t) => t.number === Number(n) && (!x.project || x.project === t.project)); return same.length ? same.every(isAside) : isAside({number: Number(n), project: x.project}); });
+  const mentioned = () => tasks().filter((t) => !isAside(t));
+  const needsYou = (t) => !isAside(t) && !!t.attention && t.attention.level !== "info";
+  const decision = (t) => !isAside(t) && !!t.attention && (t.attention.level === "critical" || t.status === "awaiting approval");
   const SECURITY = /\b(security|secret|credential|token|vulnerab|injection|xss|csrf|permission|auth)/i;
   const securityText = (t) => [t.attention && t.attention.reason, t.attention && t.attention.findings, ...(t.blockers || [])].filter(Boolean).join(" ");
   const TASK_FILTERS = {
@@ -626,7 +644,7 @@
   const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");
   const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
-    const all = tasks(), att = all.filter(needsYou), yours = pullsForYou(), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
+    const all = mentioned(), att = all.filter(needsYou), yours = pullsForYou(), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
     const pulls = prs().filter((p) => p.state === "open"), totals = pullTotals(), merged = totals ? totals.merged.map(isoTs).filter((t) => t >= nowS() - 7 * 86400) : [];
     const row = (t) => ({text: `${t.number} ${t.title}`}), team = agents(), on = team.filter((a) => a.availability === "working");
     const reads = qaBoard ? qaBoard.projects.filter((v) => v.status === "connected" && !v.waiting) : [], checks = reads.flatMap((v) => v.pulls), person = checks.filter((p) => p.state === "person" || p.state === "unfinished"), now = checks.filter((p) => p.state === "reviewing"), fix = checks.filter((p) => p.state === "changes");
@@ -702,6 +720,30 @@
     }};
   }};
 
+  // What it learnt by itself (runtime/learn_you.py): the switch, and each note with a way to remove it.
+  const LEARNT = {building: "What you're building", improve: "What you want better in Quadrahelm", works: "How you work", talks: "How you talk", about: "About you"};
+  // What you told it to do from now on: standing requests, and tasks it must not bring up.
+  function told(row, tell) {
+    const rules = me.rules || [], ignored = me.ignored || []; if (!rules.length && !ignored.length) return null;
+    return panel("What you've told me to do", {note: plural(rules.length + ignored.length, "thing")},
+      ...rules.map((x) => row(x, "I keep to this in every answer.", h("button", {type: "button", class: "btn", text: "Forget", "aria-label": "Forget: " + x, on: {click: () => tell({forget: x})}}))),
+      ...ignored.map((x) => { const t = state && state.tasks.find((y) => y.number === x.number && (!x.project || y.project === x.project));
+        return row(`Ignore #${x.number}${t ? " " + t.title : ""}`, "I don't bring it up. The work on it isn't changed.", h("button", {type: "button", class: "btn", text: "Bring it back", "aria-label": `Bring back #${x.number}`, on: {click: () => tell({unignore: x})}})); }));
+  }
+  function learnt(row, tell) {
+    const notes = me.learned || [], cannot = me.cannot_learn || "";
+    const body = cannot ? [h("p", {class: "muted", text: cannot})] : [
+      h("label", {class: "pref"}, h("input", {type: "checkbox", class: "switch", id: "learning", checked: !!me.learning, on: {change: (e) => { e.target.blur(); tell({learning: e.target.checked}); }}}),
+        h("span", {}, h("b", {text: "Learn about me as we talk"}), h("br"), h("span", {class: "muted", text: "A minute and a half after you stop talking, a model reads what you said to me and keeps a few short notes. Your words aren't kept here. Each time is one more model call. Or say “learn about me” or “stop learning about me”."}))),
+      me.learn_fault ? h("div", {class: "notice warn", text: me.learn_fault}) : null,
+      me.learning && !notes.length ? h("p", {class: "muted", text: "Nothing yet. Talk to me as usual, then look here."}) : null,
+      !me.learning && notes.length ? h("p", {class: "muted", text: "Learning is off, so I don't use these. They stay until you remove them."}) : null];
+    for (const [kind, title] of Object.entries(LEARNT)) { const some = notes.filter((n) => n.kind === kind); if (!some.length) continue;
+      body.push(h("h3", {text: title}), ...some.map((n) => row(n.text, `${n.times > 1 ? `Came up ${n.times} times, last` : "Noticed"} ${stamp(n.last)}`, h("button", {type: "button", class: "btn", text: "Forget", "aria-label": "Forget: " + n.text, on: {click: () => tell({forget: n.text})}})))); }
+    if (!cannot) body.push(h("p", {class: "muted", text: "While this is on, what I learn from, and every answer that uses these notes, goes only to approved companies that don't train on it, even when you've chosen “Every model”. If you pick open source models or one company by name, your question goes there as usual, without the notes."}));
+    return panel("What I've learned by myself", {note: cannot ? "off" : me.learning ? "on" : "off"}, ...body.filter(Boolean));
+  }
+
   // ---- What I remember about you: yours alone, by your sign-in
   PAGES.you = {title: "What I remember about you", subFor: () => (me && me.via === "password" ? "Shared by everyone with the administrator password" : "Only you can see this"), mount(root) {
     const row = (title, small, ...end) => h("div", {class: "mrow"}, h("span", {}, h("b", {text: title}), small ? h("small", {text: small}) : null), ...end);
@@ -712,14 +754,16 @@
     if (!me) { root.append(stateBox(meFault ? "I can't show it until that works again." : "Remembering…")); return {}; }
     const tied = {google: ["Tied to your sign-in email", `${me.login}. It follows you to any device.`], github: ["Tied to your GitHub sign-in", `${me.login}. It follows you to any device.`],
       password: ["Tied to the administrator password", "Everyone who signs in with that password shares this. Sign in with Google to have your own."]}[me.via] || ["Kept on this computer", "You're running Quadrahelm locally."];
-    root.append(panel(myName() || "You", {note: plural(me.facts.length, "thing")},
+    root.append(panel(myName() || "You", {note: plural(knownOfMe().length, "thing")},
         row(myName() ? `I call you ${myName()}` : "I don't know your name yet", "Say “call me…” to change it.", h("a", {class: "btn", href: link("settings"), text: "Change"})), row(...tied),
         ...me.facts.map((f) => row(f, "", h("button", {type: "button", class: "btn", text: "Forget", "aria-label": "Forget: " + f, on: {click: () => tell({forget: f})}}))),
         h("form", {class: "mrow", on: {submit: (e) => { e.preventDefault(); if (add.value.trim()) tell({remember: add.value}); }}}, add, h("button", {type: "submit", class: "btn", text: "Remember it"})),
         h("p", {class: "muted", text: "Or say “remember that…”. It goes to the model that answers you, so it can use it. Please don't tell me passwords or card numbers."}), note,
-        me.facts.length ? h("div", {class: "btn-row"}, all) : null),
+        knownOfMe().length || (me.ignored || []).length ? h("div", {class: "btn-row"}, all) : null),
+      ...[told(row, tell)].filter(Boolean), learnt(row, tell),
       panel("Other people", {}, row("Each person who signs in gets a memory of their own", "You can't read theirs, and they can't read yours."), row("What the agents learn about the code is separate", "That is shared.", h("a", {class: "btn", href: link("memory"), text: "Open"}))));
-    return {};
+    rereadMine();
+    return {update: rereadMine};
   }};
 
   // ---- Ready to merge: what QA has finished with, from GitHub. Merging itself stays with a person, on GitHub.
@@ -727,9 +771,12 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
+  // A pull request you told me to ignore, by its own number or its task's; and those that only its own number names, to say so.
+  const pullAside = (p) => isAside(p) || (state ? state.tasks : []).some((t) => isAside(t) && t.project === p.project && t.prs.some((x) => x.number === p.number));
+  const leftOut = () => awaiting(qaBoard).filter((p) => (!project || p.project === project) && isAside(p));
   // The ones no task card on "Needs you" already speaks for.
   const pullsForYou = () => { const said = new Set(tasks().filter(needsYou).flatMap((t) => t.prs.map((p) => t.project + "#" + p.number)));
-    return awaiting(qaBoard).filter((p) => (!project || p.project === project) && !said.has(p.project + "#" + p.number)); };
+    return awaiting(qaBoard).filter((p) => (!project || p.project === project) && !said.has(p.project + "#" + p.number) && !pullAside(p)); };
   PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
@@ -1017,7 +1064,7 @@
           if (!needState(body)) return;
           const ts = tasks();
           const pulls = pullsForYou(), decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
-          const signals = (state.signals || []).filter((x) => !project || !x.project || x.project === project);
+          const signals = (state.signals || []).filter((x) => (!project || !x.project || x.project === project) && !aboutAside(x)), aside = [...ts.filter((t) => isAside(t) && isOpen(t)), ...leftOut()];
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
           const tabs = {decisions: ["Decisions", decisions.length + pulls.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
@@ -1028,6 +1075,7 @@
             h("span", {class: "btn-row"}, h("button", {class: "btn go", type: "button", text: "Confirm", on: {click: () => confirmPending()}}),
               h("button", {class: "btn", type: "button", text: "Cancel", on: {click: () => cancelPending()}}))));
           const note = writesNote();
+          if (aside.length) body.append(h("p", {class: "muted"}, `Left out because you told me to ignore ${aside.length === 1 ? "it" : "them"}: ${aside.map((t) => "#" + t.number).join(", ")}. `, h("a", {href: link("you"), text: "Change"})));
           if (note && tab !== "signals") body.append(h("div", {class: "notice warn", text: note}));
           if (tab === "proposed") {
             body.append(h("p", {class: "muted", text: "Follow-up tasks the Control Tower suggests from what it can see. Suggestions only: nothing is created or spent until you approve one and confirm."}));
@@ -2860,7 +2908,7 @@
       youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: myName() ? `I call you ${myName()}` : "I don’t know your name yet"}), h("small", {text: "Or say “call me…”."})), change1), naming);
       naming.append(h("label", {class: "pref wide", for: "call-me"}, h("span", {}, h("b", {text: "What I call you"}), h("br"), h("span", {class: "muted", id: "call-me-help", text: "Or say “call me…”. Kept with your sign-in. The times you used me in the last week, for the greeting, stay in this browser."})), nameBox),
         h("label", {class: "pref wide", for: "say-as"}, h("span", {}, h("b", {text: "How your name sounds"}), h("br"), h("span", {class: "muted", text: "Only if I say it wrong. Write it the way it sounds, or say “it's pronounced…”."})), soundBox));
-      youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(me.facts.length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${me.facts.length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
+      youBox.append(h("div", {class: "mrow"}, h("span", {}, h("b", {text: "What I remember about you"}), h("small", {text: me ? `${plural(knownOfMe().length, "thing")}. ${me.via === "password" ? "Shared by everyone with the administrator password." : `Only you can see ${knownOfMe().length === 1 ? "it" : "them"}.`}` : "Not read yet."})), h("a", {class: "btn", href: link("you"), text: "Open"})),
         h("div", {class: "mrow wrap"}, h("span", {}, h("b", {text: "Colour"}), h("small", {text: "Or say “make it red”, any colour you like. Blue is the usual one."})), dots), whoBox, companies);
       prefsBox.append(
         pref("speakAll", "Read every reply aloud", "Off: Quadrahelm only speaks when you talk to it with the microphone. On: it also reads replies to typed questions and button clicks, which uses ElevenLabs credits each time."),
@@ -3138,20 +3186,34 @@
     name(d) { const name = Talk.nameIn(d.to); if (!name) return "That didn't sound like a name."; prefs.callMe = name; },
     sound(d) { const as = Talk.nameIn(d.to); if (!as || !myName()) return "I need your name first."; prefs.sayAs = {name: myName(), as}; },
     remember(d) { const back = fact(d.to, true); return typeof back === "string" ? back : (d.back = back, ""); },
+    rule(d) { if (!me) return "I can't reach what I remember about you just now."; const x = d.to; tellMine({rule: x}).catch(unsaved); d.back = () => tellMine({forget: x}).catch(unsaved); },
+    ignore(d) { const r = putAside(d.number, true); return typeof r === "string" ? r : (r.saved.catch(unsaved), d.back = r.back, ""); },
+    unignore(d) { const r = putAside(d.number, false); return typeof r === "string" ? r : (r.saved.catch(unsaved), d.back = r.back, ""); },
     forget(d) { const back = fact(d.to, false); return typeof back === "string" ? back : (d.back = back, ""); },
     switch(d) { if (!["speakAll", "dailyBrief", "intro", "introMusic"].includes(d.name)) return "I don't know that setting."; prefs[d.name] = !!d.on; if (d.name === "intro" && !d.on) forgetVisits(); if (d.name === "introMusic" && !d.on) stageMusic("end"); },
   };
+  const unsaved = (err) => say("jarvis", err.status === 422 ? err.message : "I couldn't save that just now, so it won't last.", {err: true});
+  // Stop bringing up a task, or start again: what went wrong, or the save and how to take it back.
+  function putAside(number, on) {
+    if (!me) return "I can't reach what I remember about you just now, so I haven't changed it.";
+    const same = [...(state ? state.tasks : []), ...awaiting(qaBoard)].filter((t) => t.number === number), had = (me.ignored || []).filter((x) => x.number === number);
+    if (!on && !had.length) return `I wasn't ignoring ${number}.`;
+    if (on && !same.length && !(state && state.prs.some((p) => p.number === number))) return `I can't see anything numbered ${number}, so I haven't changed anything.`;
+    // The same number in two projects: the one on screen, or the one that was asking for you, or both.
+    const here = same.filter(inProject), loud = here.filter((t) => t.attention), one = [loud, here, same].find((l) => l.length === 1), what = {number, project: on && one ? one[0].project : ""};
+    return {saved: tellMine({[on ? "ignore" : "unignore"]: what}), back: () => (on ? tellMine({unignore: what}) : had.reduce((p, x) => p.then(() => tellMine({ignore: x})), Promise.resolve())).catch(unsaved)};
+  }
   // One fact about you, kept or dropped at once and saved to your sign-in; says so if that didn't work. Returns how to take it back.
   function fact(text, on) {
     if (!me) return "I can't reach what I remember about you just now.";
-    const want = String(text).trim().replace(/[.!\s]+$/, ""), low = want.toLowerCase(), had = me.facts.find((f) => f.toLowerCase() === low) || (on ? null : me.facts.find((f) => f.toLowerCase().includes(low)));
+    const want = String(text).trim().replace(/[.!\s]+$/, ""), low = want.toLowerCase(), had = (on ? me.facts : knownOfMe()).find((f) => f.toLowerCase() === low) || (on ? null : knownOfMe().find((f) => f.toLowerCase().includes(low)));
     if (!on && !had) return "I don't remember anything like that.";
     const send = (keep, x) => tellMine(keep ? {remember: x} : {forget: x}).catch((err) => say("jarvis", err.status === 422 ? err.message : "I couldn't save that just now, so it isn't remembered.", {err: true}));
     send(on, had && !on ? had : want); return () => send(!on, had || want);
   }
   function shown() { applyTheme(); themeLabel(); applyLook(); renderChrome(); renderModelPick(); if (["dashboard", "settings", "map", "log"].includes(route().name)) mount(); }
   const DID_WHAT = {colour: (d) => "Changed the colour to " + (prefs.look ? d.name || Look.parse(d.to).name : "blue"), theme: () => `Switched to ${prefs.theme} mode`, company: () => (maker() ? maker().name + " answers you now" : "I choose the model again"),
-    name: () => `I call you ${prefs.callMe} now`, remember: (d) => "Remembered: " + d.to, forget: (d) => "Forgot: " + d.to, sound: () => `I say your name as “${prefs.sayAs.as}”`, switch: (d) => `${{speakAll: "Read every reply aloud", dailyBrief: "Daily brief", intro: "Talking intro", introMusic: "Intro music"}[d.name]}: ${d.on ? "on" : "off"}`};
+    name: () => `I call you ${prefs.callMe} now`, remember: (d) => "Remembered: " + d.to, rule: (d) => "From now on: " + d.to, ignore: (d) => `Ignoring #${d.number}`, unignore: (d) => `Bringing up #${d.number} again`, forget: (d) => "Forgot: " + d.to, sound: () => `I say your name as “${prefs.sayAs.as}”`, switch: (d) => `${{speakAll: "Read every reply aloud", dailyBrief: "Daily brief", intro: "Talking intro", introMusic: "Intro music"}[d.name]}: ${d.on ? "on" : "off"}`};
   // Takes back one change: only what that change touched, so later ones stay.
   function putBack(d) {
     if (d.back) d.back();
@@ -3315,7 +3377,7 @@
     else if (p.do === "sound" && name) { prefs.sayAs = {name, as: p.name}; savePrefs(); text = `Thank you. I'll say it like that from now on, ${name}.`; }
     else if (p.do === "who" && name) text = `You're ${name}.`;
     else if (p.do === "remember" || p.do === "forget") {
-      const had = p.do === "forget" && me ? me.facts.find((f) => f.toLowerCase().includes(p.what.toLowerCase())) : null;
+      const had = p.do === "forget" && me ? knownOfMe().find((f) => f.toLowerCase().includes(p.what.toLowerCase())) : null;
       if (p.do === "forget" && p.what === "everything") { go(link("you")); text = "I can do that. Press Forget everything, so it's really you asking."; }
       else if (!me) text = "I can't reach what I remember about you just now, so I haven't changed it.";
       else if (p.do === "forget" && !had) text = "I don't remember anything like that.";
@@ -3323,8 +3385,20 @@
         did.push({what: (had ? "Forgot: " : "Remembered: ") + what, at: Date.now(), was: {}, keys: [], back: () => tellMine({[had ? "remember" : "forget"]: what}).catch(() => {})}); }
       catch (err) { text = err.status === 422 ? err.message : "I couldn't save that just now, so I won't remember it. Try again in a minute."; }
     }
-    else if (p.do === "know") { const f = me ? me.facts : []; go(link("you"));
-      text = `${name ? `I call you ${name}` : "I don't know your name yet"}. ${!me ? "I can't read the rest just now." : f.length ? `You've asked me to remember ${f.length === 1 ? "one thing" : plural(f.length, "thing")}: ${f.slice(0, 3).map((x) => `“${x}”`).join("; ")}${f.length > 3 ? ", and more on the screen" : ""}.` : "I don't remember anything else yet. Say “remember that”, and tell me."}`; }
+    else if (p.do === "ignore" || p.do === "unignore") {
+      const on = p.do === "ignore", r = putAside(p.number, on);
+      if (typeof r === "string") text = r;
+      else try { await r.saved; did.push({what: DID_WHAT[p.do](p), at: Date.now(), was: {}, keys: [], back: r.back});
+        text = on ? `All right. I won't bring up ${p.number} again unless you ask about it. The work on it carries on as it was.` : `All right. I'll bring up ${p.number} again when it needs you.`; }
+      catch (err) { text = err.status === 422 ? err.message : "I couldn't save that just now. Try again in a minute."; }
+    }
+    else if (p.do === "learn") {
+      go(link("you"));
+      try { await tellMine({learning: p.on}); text = p.on ? "All right. I'll learn about you as we talk. You can see every note on this screen, and remove any of them." : "I've stopped learning about you, and I won't use what I learnt. It stays on this screen until you remove it."; }
+      catch (err) { text = err.status === 422 ? err.message : "I couldn't change that just now. Try again in a minute."; }
+    }
+    else if (p.do === "know") { const f = knownOfMe(); go(link("you"));
+      text = `${name ? `I call you ${name}` : "I don't know your name yet"}. ${!me ? "I can't read the rest just now." : f.length ? `I remember ${f.length === 1 ? "one thing" : plural(f.length, "thing")}: ${f.slice(0, 3).map((x) => `“${x}”`).join("; ")}${f.length > 3 ? ", and more on the screen" : ""}.` : "I don't remember anything else yet. Say “remember that”, and tell me" + (me.cannot_learn || me.learning ? "." : ", or say “learn about me” and I'll pick things up as we talk.")}`; }
     else { askedName = Date.now(); text = p.do === "who" ? "You haven't told me yet. What shall I call you?" : "Of course. What shall I call you?"; }
     remember("you", said); remember("it", text);
     const done = await reply({reply: text, ui: []}, say("jarvis", "Thinking", {busy: true}));
@@ -3837,16 +3911,16 @@
     const cap = week ? led.budgets.find((b) => b.window === "week" && b.scope === "overall") : null;
     const all = agents(), top = [...all].sort((x, y) => (y.completed - x.completed) || (x.rejected - y.rejected))[0];
     const pulls = qaBoard && qaBoard.projects.length && qaBoard.projects.every((v) => v.status === "connected" && v.complete !== false && !v.waiting && !v.unread) ? qaBoard.projects.flatMap((v) => v.pulls) : null;
-    const att = tasks().filter(needsYou), grave = (t) => t.attention.level === "critical", since = lastHere(), merged = prs().filter((p) => p.state === "merged").sort((x, y) => (isoTs(y.merged) || 0) - (isoTs(x.merged) || 0));
+    const att = mentioned().filter(needsYou), grave = (t) => t.attention.level === "critical", since = lastHere(), merged = prs().filter((p) => p.state === "merged").sort((x, y) => (isoTs(y.merged) || 0) - (isoTs(x.merged) || 0));
     const fresh = since && merged.filter((p) => (isoTs(p.merged) || 0) >= since);
     return {unread: nothingRead(), spent: week ? usd(week.committed_usd) : null, budget: cap ? usd(cap.limit_usd) : null, share: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null,
-      critical: att.filter(grave).length, urgent: att.sort((x, y) => grave(y) - grave(x)).map((t) => t.title), stuck: tasks().filter(TASK_FILTERS.blocked[1]).map((t) => t.title),
-      running: tasks().filter(TASK_FILTERS["in-flight"][1]).map((t) => t.title), away: fresh ? {merged: fresh.length, latest: (fresh[0] || {}).title} : null,
+      critical: att.filter(grave).length, urgent: att.sort((x, y) => grave(y) - grave(x)).map((t) => t.title), stuck: mentioned().filter(TASK_FILTERS.blocked[1]).map((t) => t.title),
+      running: mentioned().filter(TASK_FILTERS["in-flight"][1]).map((t) => t.title), away: fresh ? {merged: fresh.length, latest: (fresh[0] || {}).title} : null,
       qa: pulls ? {open: pulls.length, passed: pulls.filter(QA_FILTERS.passed[1]).length, changes: pulls.filter(QA_FILTERS.changes[1]).length} : null,
       agents: all.length, working: all.filter((a) => a.availability === "working").length, agentPanels: stageAgents().map((a) => "agent:" + a.peer),
       leader: top && top.completed ? {name: vendorOf(top) ? vendorName(vendorOf(top)) : top.label, passed: top.completed, panel: "agent:" + top.peer} : null,
-      open: tasks().filter(isOpen).length, blocked: tasks().filter(TASK_FILTERS.blocked[1]).length, needs: tasks().filter(needsYou).length,
-      next: (tasks().filter((t) => isOpen(t) && !needsYou(t) && !TASK_FILTERS.blocked[1](t) && (t.phase || {}).state !== "working")[0] || {}).title || null,
+      open: mentioned().filter(isOpen).length, blocked: mentioned().filter(TASK_FILTERS.blocked[1]).length, needs: mentioned().filter(needsYou).length,
+      next: (mentioned().filter((t) => isOpen(t) && !needsYou(t) && !TASK_FILTERS.blocked[1](t) && (t.phase || {}).state !== "working")[0] || {}).title || null,
       merged: prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400).length};
   }
   // When you were last here before this visit: the end of the last ten minutes you used it in that
@@ -3863,16 +3937,16 @@
     const stat = (k, v) => h("div", {class: "stat-box"}, h("span", {text: k}), h("b", {class: "mono", text: v}));
     const led = control && control.ledger;
     const done = events.filter((e) => (!project || !e.project || e.project === project) && VERB[e.kind]).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 6);
-    const att = tasks().filter(needsYou), cards = stageAgents().map((a) => ({id: "agent:" + a.peer, node: agentCard(a)}));
+    const att = mentioned().filter(needsYou), cards = stageAgents().map((a) => ({id: "agent:" + a.peer, node: agentCard(a)}));
     const rest = [
       {id: "spend", node: panel("AI spending", {more: ["Spend", link("ledger")]}, h("div", {class: "stat-row"}, stat("This week", f.spent || "unknown"), stat("Weekly budget", !f.spent ? "unknown" : f.budget || "not set"), stat("Merged in 7 days", String(f.merged))),
         led && led.status === "connected" ? null : h("p", {class: "muted", text: "This host hasn't received the ledger, so no figure is shown rather than a zero."}))},
       {id: "activity", node: panel("Live activity", {more: ["History and replay", link("replay")], cls: "live"}, h("div", {}, done.length ? done.map(feedRow) : h("p", {class: "muted", text: "No events recorded yet."})))},
       {id: "next", node: panel("Open tasks", {more: ["All work", link("tasks")]}, h("div", {class: "stat-row"}, ...[["Open", f.open], ["Blocked", f.blocked], ["Need you", f.needs]].map(([k, n]) => stat(k, f.unread ? "unknown" : String(n)))),
-        list(tasks().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "No task is open."))},
+        list(mentioned().filter(isOpen).slice(0, 4).map((t) => row(t, TASK_FILTERS.blocked[1](t) ? "Blocked" : (t.phase || {}).state === "working" ? "Running" : "Open")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "No task is open."))},
       {id: "needs", node: panel("Needs you", {more: ["Open", link("needs-you")]}, list(att.slice(0, 4).map((t) => row(t, "Needs you")), f.unread ? "GitHub hasn’t been read, so this is unknown." : "Nothing needs you right now."))},
-      f.blocked && {id: "blocked", node: panel("Blocked", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS.blocked[1]).slice(0, 4).map((t) => row(t, "Blocked")), ""))},
-      f.running.length && {id: "running", node: panel("Running now", {more: ["All work", link("tasks")]}, list(tasks().filter(TASK_FILTERS["in-flight"][1]).slice(0, 4).map((t) => row(t, "Running")), ""))},
+      f.blocked && {id: "blocked", node: panel("Blocked", {more: ["All work", link("tasks")]}, list(mentioned().filter(TASK_FILTERS.blocked[1]).slice(0, 4).map((t) => row(t, "Blocked")), ""))},
+      f.running.length && {id: "running", node: panel("Running now", {more: ["All work", link("tasks")]}, list(mentioned().filter(TASK_FILTERS["in-flight"][1]).slice(0, 4).map((t) => row(t, "Running")), ""))},
       f.qa && {id: "qa", node: panel("QA reviews", {more: ["All reviews", link("qa")]}, h("div", {class: "stat-row"}, stat("Open", String(f.qa.open)), stat("Passed", String(f.qa.passed)), stat("Changes needed", String(f.qa.changes))))},
     ].filter(Boolean);
     return [...rest, ...cards];                    // the stage opens the ones its briefing talks about, in that order
@@ -3956,7 +4030,7 @@
   // What "yes" opens after the briefing's last question: the first thing it was about, in the same order as brief() asks.
   function stageNext() {
     if (!/\?$/.test(stageLine)) return null;
-    const f = stageFigures(), first = f.needs ? tasks().find(needsYou) : f.blocked ? tasks().find(TASK_FILTERS.blocked[1]) : f.next ? tasks().find((t) => t.title === f.next) : null;
+    const f = stageFigures(), first = f.needs ? mentioned().find(needsYou) : f.blocked ? mentioned().find(TASK_FILTERS.blocked[1]) : f.next ? mentioned().find((t) => t.title === f.next) : null;
     return first ? taskHref(first) : null;
   }
   // The intro on request. It opens the microphone itself when it is ready to listen.

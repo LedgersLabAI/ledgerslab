@@ -113,6 +113,21 @@ def test_it_asks_or_tells_what_it_keeps():
     assert about("What do you know about me?", "what do you remember about me", "What have you learned about me?") == [{"do": "know"}] * 3
 
 
+def test_learning_is_switched_by_whole_sentences_only():
+    on = ["Learn about me", "Please learn about me as we talk.", "Start learning about me", "Can you learn more about me?"]
+    off = ["Stop learning about me", "Don't learn about me any more", "never learn about me"]
+    assert about(*on) == [{"do": "learn", "on": True}] * len(on) and about(*off) == [{"do": "learn", "on": False}] * len(off)
+    assert about("Build a page that can learn about me and my team", "Create a task: learn about me", "I want agents to learn from me and the code") == [None] * 3
+
+
+def test_it_is_told_to_ignore_one_numbered_thing():
+    on = ["Ignore issue 354", "Ignore issue, Jo. 354.", "Please ignore #354", "Stop bringing up task 354", "Don't mention 354 again", "never talk about issue number 354", "I told you to ignore 354"]
+    off = ["Stop ignoring 354", "bring back issue 354", "Bring 354 back please"]
+    assert about(*on) == [{"do": "ignore", "number": 354}] * len(on) and about(*off) == [{"do": "unignore", "number": 354}] * len(off)
+    other = ["Ignore the first 3", "ignore the last 2 messages", "Ignore 354 and open 355", "Don't show me 3 tasks", "Create a task: ignore issue 354", "ignore the issue in 354", "pause 354", "Ignore task after 354", "Ignore task before 354", "ignore issue jo 354", "Ignore issue, NOT #354", "Ignore issue, Not. 354", "Ignore issue, Jo 354"]
+    assert about(*other) == [None] * len(other)
+
+
 def test_it_keeps_and_drops_a_fact_about_you():
     said = {"Remember that I like short answers": ("remember", "I like short answers"), "please remember I work late.": ("remember", "I work late"),
             "Can you remember that my dog is called Rex?": ("remember", "my dog is called Rex"), "Forget that I work late": ("forget", "I work late"),

@@ -516,6 +516,12 @@ def failure_kinds(reason) -> list:
     return found or ["other"]
 
 
+def wanting_attention(tasks) -> list[dict]:
+    """The twenty tasks that want somebody most, the gravest first."""
+    level = {"critical": 0, "warning": 1, "info": 2}
+    return sorted((t for t in tasks if t.get("attention")), key=lambda t: level[t["attention"]["level"]])[:20]
+
+
 class Jarvis:
     def __init__(self, tower, events: EventLog, *, reader=None, writer: IssueWriter | None = None,
                  centre=None, handover_key: bytes | None = None, configured_models=(),
@@ -852,11 +858,9 @@ class Jarvis:
                     "task", "function", "provider", "model", "started_at", "finished_at",
                     "availability", "outcome", "tests_passed", "usage")})
         agent_list = [self._agent_view(a, now) for a in agents.values()]
-        attention = [t for t in tasks if t["attention"]]
-        attention.sort(key=lambda t: {"critical": 0, "warning": 1, "info": 2}[t["attention"]["level"]])
         return {
             "observed_at": now, "projects": projects, "tasks": tasks, "agents": agent_list,
-            "prs": list(prs.values()), "edges": edges, "attention": attention[:20],
+            "prs": list(prs.values()), "edges": edges, "attention": wanting_attention(tasks),
             "signals": self._signals(tasks, agent_list, jobs, now),
             "summary": self._summary(tasks, agent_list, now),
             "performance": self._performance(agent_list),

@@ -85,6 +85,17 @@
       const all = keep[1].toLowerCase() === "forget" && /^(?:everything|all)\b/i.test(keep[2]);
       return {do: keep[1].toLowerCase(), what: all ? "everything" : keep[2].trim()};
     }
+    // "Ignore issue 354", and what a microphone makes of it: "Ignore issue, Jo. 354." Only a whole sentence about one number,
+    // and a word before the number is passed over only when commas and a capital set it apart as a name.
+    const said = plain(raw.replace(/,\s*(\p{Lu}[\p{Ll}'-]+)[.,]\s+(?=#?\d)/u, (all, word) => (/^(?:not|no|never|except|but|only|after|before|until|unless)$/i.test(word) ? all : " ")));
+    const lead = "^(?:(?:please|quadrahelm|ok|okay|no|and|just|can you|could you|i said|i told you to|you should) )*", item = "(?:(?:the )?(?:issue|task|number|ticket|bug|pr|pull request)(?: number)? )?(\\d{1,7})";
+    const aside = said.match(new RegExp(lead + "(?:(?:ignore|set aside)|(?:stop|quit) (?:mentioning|bringing up|talking about|telling me about|showing me|reminding me (?:about|of))|(?:don'?t|do not|never) (?:mention|bring up|talk about|tell me about|show me|remind me (?:about|of))) " + item + "(?: (?:again|please|any ?more|for now|from now on|now|at all|ever|ok|okay))*$"));
+    if (aside) return {do: "ignore", number: Number(aside[1])};
+    const again = said.match(new RegExp(lead + "(?:(?:stop ignoring|don'?t ignore|do not ignore|unignore|bring back) " + item + "|bring " + item + " back)(?: (?:again|please|now|any ?more))*$"));
+    if (again) return {do: "unignore", number: Number(again[1] || again[2])};
+    // The whole sentence, so a request to build something that learns is not taken for the switch.
+    const learn = t.match(/^(?:(?:please|quadrahelm|ok|okay|yes|can you|could you|i want you to|start|you can) )*((?:stop|don'?t|do not|never) )?(?:learn|learning) (?:things |more )?(?:about|from) me(?: (?:as we talk|by yourself|from now on|now|any ?more|please))*$/);
+    if (learn) return {do: "learn", on: !learn[1]};
     if (/\bwhat (?:do|have|did|can) you (?:\w+ )?(?:know|remember|remembered|learned|learnt|learn|stored?|kept|keep|got|saved?) (?:about|on|of) me\b|\bwhat(?:'s| is) in (?:my|your) memory\b|\btell me about (?:me|myself)\b|\b(?:my|your) memory (?:of|about) me\b/.test(t)) return {do: "know"};
     if (asked) { const name = nameIn(raw.replace(/^(?:(?:no|yes|yeah|well|um+|er+|hey|actually|please|just|oh|ok|okay)[\s,.]+)*(?:it's|it is|i'm|i am|use|make it|say|try)?\s*/i, "")); if (name) return {do: "rename", name}; }
     return null;
