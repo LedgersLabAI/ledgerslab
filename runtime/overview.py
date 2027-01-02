@@ -91,6 +91,7 @@ def build_overview(snapshot, weekly_cap_usd=None, now=None):
     agents, blockers, workforce = [], [], []
     unblock, stalled_proposals, retry_limit = {}, {}, {}
     counts = {"queued": 0, "in_progress": 0, "completed_today": 0 if today else None, "blocked": 0}
+    waiting = {"needs_human": 0, "on_hold": 0, "not_ready": 0}
     completed = 0
     week, workers_seen, stalled = [], [], []
     # Task counts are known only if at least one project's tasks were read from
@@ -128,6 +129,13 @@ def build_overview(snapshot, weekly_cap_usd=None, now=None):
                 counts["blocked"] += 1
                 blockers.append({"issue": task.get("key") or f"{repo}#{task.get('number')}",
                                  "reason": ", ".join(sorted(labels & BLOCKING))})
+            if task.get("state") == "open" and "agent-task" in labels:
+                if "needs-human" in labels:
+                    waiting["needs_human"] += 1
+                elif "hold" in labels:
+                    waiting["on_hold"] += 1
+                elif "ready" not in labels:
+                    waiting["not_ready"] += 1
             if task.get("state") == "open":
                 number = task.get("number")
                 issue = task.get("key") or (f"{repo}#{number}" if repo and number is not None else None)
@@ -160,12 +168,13 @@ def build_overview(snapshot, weekly_cap_usd=None, now=None):
     )
     if not tasks_observed:
         counts.update(queued=None, in_progress=None, blocked=None, completed_today=None)
+        waiting = {key: None for key in waiting}
     queue = {"queued": counts["queued"], "in_progress": counts["in_progress"],
              "idle": (counts["queued"] == 0 and counts["in_progress"] == 0) if tasks_observed else None,
              "last_agent_activity_at": max(activity, default=None)}
     week_usd = round(sum(week), 8) if week else None
     per_task = round(week_usd / completed, 8) if week_usd is not None and completed else None
-    return {"active_agents": agents, "tasks": counts, "queue": queue, "blockers": blockers,
+    return {"active_agents": agents, "tasks": counts, "queue": queue, "waiting": waiting, "blockers": blockers,
             "spend": {"week_usd": week_usd, "weekly_cap_usd": _num(weekly_cap_usd),
                       "per_completed_task_usd": per_task},
             "cohorts": _cohorts(workers_seen), "stalled": stalled,

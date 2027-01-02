@@ -19,7 +19,7 @@ from specialists.wallet_screening.engine import plain
 
 from .alerts import AGENT
 from .records import NATIVE, Move
-from .trace import MIXER, ONLY, SERVICE, STILL, Ending, Owner, Trail
+from .trace import MIXER, ONLY, SERVICE, STILL, UNCLEAR, Ending, Owner, Trail
 
 ISSUERS = {"USDT": "Tether", "USDC": "Circle"}  # companies that can freeze their own coin
 AUDIENCES = {
@@ -158,6 +158,8 @@ def _label(note: dict | None, audience: str) -> str:
 
 
 def _resting(row: dict) -> str:
+    if row["certain"] and row.get("where") == UNCLEAR:
+        return ". The payment to this address is certain. What came back for it is not."
     return ". No assumption needed." if row["certain"] else f". Inference: {'; '.join(row['basis'])}."
 
 

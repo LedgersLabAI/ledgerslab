@@ -58,7 +58,7 @@ CALL_ATTRIBUTION: ContextVar[tuple[str | None, str | None] | None] = ContextVar(
     "call_attribution", default=None)
 
 _FUNCTION = {"build": "build", "improve": "improve", "verify": "verify",
-             "ready": "build", "review:1": "improve", "review:2": "verify"}
+             "ready": "build", "review:1": "improve", "redteam": "verify", "review:2": "verify"}
 
 
 class BudgetRefused(Exception):
