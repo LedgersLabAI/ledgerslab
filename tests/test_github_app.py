@@ -122,3 +122,100 @@ def test_bad_private_keys_fail_without_leaking(raw, msg):
     with pytest.raises(AppAuthError, match=msg) as exc:
         GitHubApp(APP_ID, raw)
     assert raw not in str(exc.value) or not raw
+
+
+def test_our_installation_is_found_after_the_first_hundred_accounts():
+    from urllib.parse import parse_qs, urlsplit
+    from runtime.github_app import select_installation
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"contents": "read", "metadata": "read"}} for n in range(1, 151)])
+    everyone = gh.installs
+
+    def paged(method, url, headers, body, timeout):
+        query = parse_qs(urlsplit(url).query)
+        size, page = int(query.get("per_page", ["30"])[0]), int(query.get("page", ["1"])[0])
+        gh.installs = everyone[(page - 1) * size:page * size]
+        return gh(method, url, headers, body, timeout)
+    app = GitHubApp(APP_ID, PEM, transport=paged)
+    assert select_installation(app, "142")["id"] == 142
+    report, client = verify_readonly(app, "142")
+    assert report.installations_visible == 150 and report.read_only_verified and client is not None
+    with pytest.raises(AppAuthError, match="exactly one"):
+        select_installation(app, None)
+
+
+def test_a_list_of_installations_is_whole_or_refused():
+    app, ends = GitHubApp(APP_ID, PEM, transport=None), [10_250]
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        return [{"id": i + 1} for i in range((n - 1) * 100, min(n * 100, ends[0]))]
+    app._call, app._jwt = page, lambda: "signed"         # signing each page is slow, and tested above
+    assert len(app.installations()) == 10_250
+    ends[0] = 10_000                                     # the last page is full
+    assert len(app.installations()) == 10_000
+    ends[0] = 100_000                                    # as many as it reads, and not one more
+    assert len(app.installations()) == 100_000
+    ends[0] = 100_001
+    with pytest.raises(AppAuthError, match="more installations"):
+        app.installations()
+
+
+def test_an_oversized_page_is_not_accepted_as_the_whole_list():
+    """A page larger than the requested 100 must not push the total past 100,000."""
+    app = GitHubApp(APP_ID, PEM, transport=None)
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        if n == 1000:
+            return [{"id": i + 1} for i in range(99_900, 100_050)]
+        if n == 1001:
+            return []
+        return [{"id": i + 1} for i in range((n - 1) * 100, n * 100)]
+    app._call, app._jwt = page, lambda: "signed"
+    with pytest.raises(AppAuthError, match="more installations"):
+        app.installations()
+    app._call = lambda method, path, *rest: [{"id": i + 1} for i in range(101 if path.endswith("&page=1") else 0)]
+    with pytest.raises(AppAuthError, match="more installations"):      # also long before that total
+        app.installations()
+
+
+def test_pages_that_moved_while_they_were_read_are_not_the_whole_list():
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
+    moved = lambda m, url, *rest: (200, b'[{"id": 100}]') if url.endswith("&page=2") else gh(m, url, *rest)
+    report, client = verify_readonly(GitHubApp(APP_ID, PEM, transport=moved), "7")
+    assert report.installations_visible is None and client is None and "changed while" in report.error
+
+
+def test_an_account_that_leaves_between_two_pages_hides_nobody():
+    """Number 101 moves to the first page after that was read: no number comes twice, and 101 is missing."""
+    app, there, reads = GitHubApp(APP_ID, PEM, transport=None), list(range(1, 151)), []
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        found = [{"id": i} for i in there[(n - 1) * 100:n * 100]]
+        reads.append(n)
+        if len(reads) == 1:
+            there.remove(50)
+        return found
+    app._call, app._jwt = page, lambda: "signed"
+    with pytest.raises(AppAuthError, match="changed while"):
+        app.installations()
+    assert [i["id"] for i in app.installations()] == there and reads == [1, 2] * 4
+
+
+@pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]",
+                                    b'[{"id": null}]', b'[{"id": "7"}]', b'[{"id": 0}]', b'[{"id": true}]'])
+def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
+    report, client = verify_readonly(GitHubApp(APP_ID, PEM, transport=lambda m, url, *rest:
+                                               (200, second) if url.endswith("&page=2") else gh(m, url, *rest)), "7")
+    assert report.installations_visible is None and report.repositories_visible is None and client is None and not report.read_only_verified
+
+
+def test_an_unread_list_of_installations_is_not_reported_as_none():
+    def report(answer):
+        gh = FakeGitHub(installs=[])
+        return verify_readonly(GitHubApp(APP_ID, PEM, transport=lambda m, url, *rest: answer if "/app/installations" in url else gh(m, url, *rest)))[0]
+    failed, empty = report((500, b"{}")), report((200, b"[]"))
+    assert failed.app_authenticated and failed.as_dict()["installations_visible"] is None
+    assert empty.as_dict()["installations_visible"] == 0

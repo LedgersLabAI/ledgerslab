@@ -33,6 +33,7 @@ administrator must confirm.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -226,7 +227,7 @@ def known_id(ref, state):
     return ref if ref in {x.get("id") for key in ("tasks", "agents", "projects") for x in state.get(key, [])} else None
 
 
-LOOK = re.compile(r"\b(?:colour (?:blue|#[0-9a-fA-F]{6})|theme (?:dark|light)|answering: (?:automatic|%s)|(?:%s) (?:on|off))\b"
+LOOK = re.compile(r"\b(?:colour (?:blue|#(?:[0-9a-fA-F]{3}){1,2})|theme (?:dark|light)|answering: (?:automatic|%s)|(?:%s) (?:on|off))\b"
                   % ("|".join(map(re.escape, COMPANIES.values())), "|".join(SWITCHES)))
 
 
@@ -370,7 +371,7 @@ class Brain:
         selected, last = (known_id(context.get(k), state) for k in ("selected", "last_subject"))
         if selected or last:
             transcript.append(f"On screen: selected={selected}, last subject={last}")
-        called = re.sub(r"[^\w'. -]", "", str(context.get("called") or ""))[:30].strip()
+        called = "".join(c for c in str(context.get("called") or "") if c in "'. -_" or unicodedata.category(c)[0] in "LMN")[:30].strip()
         if called:
             transcript.append(f"The administrator likes to be called: {called}")
         about = [f for f in context.get("about") or [] if isinstance(f, str)][:60]
@@ -431,6 +432,10 @@ class Brain:
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
                 ui = homeward(text, changes(move.get("do")) + opened(move.get("open"), state))
+                # On "Private" the model reads clients' tasks, and what you are called goes to every model later.
+                if model_choice() == "private" and any(c["do"] == "name" and not they_said(c["to"], text) for c in ui):
+                    ui = [c for c in ui if c["do"] != "name"]
+                    return {"reply": NOT_SAID + (" The rest is done." if any(c["do"] != "brief" for c in ui) else ""), "ui": ui}     # not its words: they can claim the name
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -526,9 +531,32 @@ def a_name(text: str) -> bool:
         c in "'. -" or unicodedata.category(c)[0] in "LM" for c in text)
 
 
+NOT_SAID = "I haven't changed what I call you: on Private I only take a name from your own message, so say or type it yourself."
+
+
+def they_said(name: str, said: str) -> bool:
+    """Whether ``name`` is whole words of the person's own message, spelt out ("J A Y") or not. Accents, spaces and
+    punctuation don't count. Other marks do, such as the vowel signs that tell two Hindi names apart."""
+    def words(x):
+        plain = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", str(x or "")).casefold())
+        plain = "".join(c for c in plain if not "\u0300" <= c <= "\u036f")
+        return "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in plain).split()
+    want, have = [], words(said)
+    for w, letters in itertools.groupby(words(name), lambda w: len(w) == 1):
+        want += ["".join(letters)] if w else letters
+
+    def at(i, want):     # each part is a word of theirs, or letters they spelt out one by one
+        if not want:
+            return True
+        k = i + len(want[0])
+        return (have[i:i + 1] == want[:1] and at(i + 1, want[1:])) or (
+            all(len(w) == 1 for w in have[i:k]) and "".join(have[i:k]) == want[0] and at(k, want[1:]))
+    return bool(want) and any(at(i, want) for i in range(len(have)))
+
+
 def changes(asked) -> list[dict]:
     """The changes to the page an answer asks for, each checked against a fixed
-    list. They only touch the administrator's own page and are never sent anywhere."""
+    list. They only touch the administrator's own page; the settings among them are told to a model later."""
     out = []
     for c in (asked if isinstance(asked, list) else [asked])[:MAX_CHANGES]:
         if not isinstance(c, dict):

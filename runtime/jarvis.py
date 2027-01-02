@@ -135,10 +135,12 @@ class PublicReader:
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers or {}), exc.read()
 
-    def get(self, path, auth=None):
-        """``auth``: the headers that authorise this one read, instead of the reader's own."""
+    def get(self, path, auth=None, kept=None):
+        """``auth``: the headers that authorise this one read, instead of the reader's own.
+        ``kept``: the answers and addresses it may use and add to, instead of the reader's own."""
+        cache, moved = (self._cache, self._moved) if kept is None else kept
         with self._lock:
-            cached = self._cache.get(path)
+            cached = cache.get(path)
             if (self.remaining is not None and self.remaining <= self.reserve
                     and (self.reset_at or 0) > self.clock() and cached is None):
                 raise LookupError("anonymous GitHub rate limit reserve reached")
@@ -146,7 +148,7 @@ class PublicReader:
                        "X-GitHub-Api-Version": "2022-11-28", **(self._headers() if auth is None else auth)}
             if cached:
                 headers["If-None-Match"] = cached[0]
-            url = self._moved.get(path, API + path)
+            url = moved.get(path, API + path)
         status, response_headers, raw = self._opener(url, headers)
         lower = {k.lower(): v for k, v in response_headers.items()}
         with self._lock:
@@ -162,12 +164,12 @@ class PublicReader:
                 raise LookupError(f"GitHub GET returned HTTP {status}")
             value = json.loads(raw) if raw else None
             final = lower.get("x-final-url") or url
-            if final != url and final.startswith(API + "/") and len(self._moved) < 1000:
-                self._moved[path] = final
+            if final != url and final.startswith(API + "/") and len(moved) < 1000:
+                moved[path] = final
             if lower.get("etag"):
-                self._cache[path] = (lower["etag"], value)
-                if len(self._cache) > 500:
-                    self._cache.pop(next(iter(self._cache)))
+                cache[path] = (lower["etag"], value)
+                if len(cache) > 500:
+                    cache.pop(next(iter(cache)))
             return value
 
 

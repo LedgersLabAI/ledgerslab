@@ -144,11 +144,12 @@ def test_an_answer_that_arrives_after_disconnecting_is_dropped(tmp_path, cached)
 def test_another_installation_never_reuses_the_old_ones_answers(tmp_path, monkeypatch):
     """Also after a 401, which drops the old token first."""
     r, _, _, _, _, _, _ = setup(tmp_path)
-    connection, sent, status = r._connections[CLIENT], [], [200]
+    connection, sent, status, urls = r._connections[CLIENT], [], [200], []
 
     def opener(url, headers):
         sent.append(headers.get("If-None-Match"))
-        return status[0], {"ETag": "v1"}, b'"client"'
+        urls.append(url)
+        return status[0], {"ETag": "v1", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"client"'
     connection._opener = opener
     r.get("/repos/acme/app/issues")
     status[0] = 401
@@ -158,6 +159,83 @@ def test_another_installation_never_reuses_the_old_ones_answers(tmp_path, monkey
     monkeypatch.setattr(connection, "where", lambda: (8, CLIENT))
     monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client("other"))
     assert r.get("/repos/acme/app/issues") == "client" and sent == [None, "v1", None]
+    first = "https://api.github.com/repos/acme/app/issues"
+    assert urls[0] == urls[2] == first != urls[1]                   # nor the address the old one was sent on to
+
+
+def test_a_late_answer_leaves_nothing_for_the_next_installation(tmp_path, monkeypatch):
+    r, _, _, _, _, _, _ = setup(tmp_path)
+    connection, sent, now = r._connections[CLIENT], [], [7]
+    monkeypatch.setattr(connection, "where", lambda: (now[0], CLIENT))
+    monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client(f"app-{iid}"))
+
+    def opener(url, headers):
+        sent.append((url, headers["Authorization"], headers.get("If-None-Match")))
+        if len(sent) == 1:                                          # while it is on its way, the next one connects and reads
+            now[0] = 8
+            assert r.get("/repos/acme/app/issues") == "client"
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
+    assert r.get("/repos/acme/app/issues") == "client"
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", "new")      # its own answer, not the late one
+
+
+@pytest.mark.parametrize("how", ["project", "installation"])
+def test_switched_off_and_on_again_is_a_new_connection(tmp_path, how):
+    r, m, _, _, _, _, _ = setup(tmp_path)
+    connection, sent = r._connections[CLIENT], []
+
+    def toggle():
+        if how == "project":
+            m.set_project(7, CLIENT, {"enabled": False}, "op")
+            m.set_project(7, CLIENT, {"enabled": True}, "op")
+        else:
+            m.registry.set_status(7, "suspended", "op")
+            m.registry.set_status(7, "active", "op")
+
+    def opener(url, headers):
+        sent.append((url, headers.get("If-None-Match")))
+        if len(sent) == 1:
+            toggle()
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
+    assert r.get("/repos/acme/app/issues") == "client"
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", None)
+    m.set_project(7, CLIENT, {"weekly_usd": 5}, "op")                 # another setting doesn't end it
+    r.get("/repos/acme/app/issues")
+    assert sent[-1][1] == "new"
+
+
+def test_a_late_answer_cant_be_used_while_it_is_being_refused(tmp_path, monkeypatch):
+    r, _, _, _, _, _, _ = setup(tmp_path)
+    connection, sent, now, late = r._connections[CLIENT], [], [7], []
+    monkeypatch.setattr(connection._missions._broker, "reader", lambda iid, name: Client(f"app-{iid}"))
+
+    def where():
+        if late:                                                    # the old read has its answer and looks again: the next one reads now
+            late.clear()
+            assert r.get("/repos/acme/app/issues") == "client"
+        return now[0], CLIENT
+    monkeypatch.setattr(connection, "where", where)
+
+    def opener(url, headers):
+        sent.append((url, headers["Authorization"], headers.get("If-None-Match")))
+        if len(sent) == 1:
+            now[0] = 8
+            assert r.get("/repos/acme/app/pulls") == "client"       # the next one is connected before the late answer is in
+            late.append(True)
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", None)
 
 
 def test_without_a_connection_or_the_app_the_hosts_token_is_used(tmp_path):
@@ -264,11 +342,19 @@ def test_a_read_keeps_the_token_it_was_given(tmp_path, monkeypatch):
     r, _, _, _, seen, _, _ = setup(tmp_path)
     real = PublicReader.get
 
-    def get(self, path, auth=None):
+    mine, sent = [], []
+
+    def get(self, path, auth=None, kept=None):
         self._minted = None
-        return real(self, path, auth)
+        mine.append((self._cache, self._moved))
+        self._cache, self._moved = {path: ("next", "the next one's")}, {path: "https://api.github.com/next"}    # connected again
+        sent.append((kept, self._cache))
+        return real(self, path, auth, kept)
     monkeypatch.setattr(PublicReader, "get", get)
     assert r.get("/repos/acme/app/issues") == "client" and seen[0][1] == "token app-1"
+    assert seen[0][0] == "https://api.github.com/repos/acme/app/issues"            # nor does it meet what the next one keeps
+    assert sent[0][0][0] is mine[0][0] and sent[0][0][1] is mine[0][1]
+    assert sent[0][1] == {"/repos/acme/app/issues": ("next", "the next one's")}
 
 
 def asked(tmp_path, choice, question="how is everything?", context=None, tasks=None, attachment=None, projects=("Ledger’s Lab", "Caliber")):
@@ -339,3 +425,55 @@ def test_every_setting_the_page_can_have_is_still_told():
     for who in ("automatic", *COMPANIES.values()):
         said = [f"colour {'blue' if who == 'GPT' else '#ff2d2d'}", "theme light", f"answering: {who}", *(f"{k} off" for k in SWITCHES)]
         assert page_look("; ".join(said[:3]) + "; " + ", ".join(said[3:])) == "; ".join(said)
+
+
+HIS = "Hopper"                  # one word of a client's title
+assert HIS in TITLE
+
+
+@pytest.mark.parametrize("asked_for, name, kept", [
+    (f"call me {HIS}", HIS, True), ("do it", HIS, False), ("do it", HIS.upper(), False), ("do it", f"{HIS} Jay", False),
+    ("do it", "Jay", False), ("call me J A Y", "Jay", True), ("call me J-A-Y please", "Jay", True), ("I'm Jay, Jay Ann", "Jay Ann", True),
+    ("call me jose", "Jos\u00e9", True), ("call me \u0935\u093f\u0926\u094d\u092f\u093e", "\u0935\u093f\u0926\u094d\u092f\u093e", True),
+    ("call me a nice person", "Anice", False), ("call me J A Y Smith", "Jay Smith", True), ("call me Jay. I know Smith", "Jay Smith", False),
+    ("call me M J Smith", "MJ Smith", True), ("call me MJ Smith", "M. J. Smith", True), ("call me MJ", "M J", True), ("call me O'Brien", "O'Brien", True),
+    ("I can now", "Ann", False),                                               # inside other words
+    ("do it", HIS[:3] + "\u0301" + HIS[3:], False), ("do it", HIS + "\u0301", False), ("do it", HIS + "\ufe0f", False),
+    ("do it", HIS[:3] + "\u3164" + HIS[3:], False), ("do it", HIS.replace("o", "\u043e"), False),        # looks the same
+    ("do it", " ".join(HIS), False), ("do it", "-".join(HIS), False), ("do it", ".".join(HIS), False),     # the page joins these
+    ("call me \u0915\u0930\u0923", "\u0915\u093f\u0930\u0923", False), ("call me \u0915\u093f\u0930\u0923", "\u0915\u0930\u0923", False),     # Karan is not Kiran
+    ("do it", "Zephyr", False)])                                               # from a pull request, say
+def test_on_private_only_your_own_words_become_your_name(tmp_path, asked_for, name, kept):
+    from runtime.jarvis_brain import NOT_SAID, a_name
+    from runtime.jarvis_commands import respond
+    assert a_name(name)                                                        # it would be taken otherwise
+    does = [{"act": "name", "to": name}, {"act": "theme", "to": "dark"}]
+    j, _, _ = brainy(tmp_path, {"answer": f"Done, I call you {name} now.", "do": does})
+    with choosing_models("private"):
+        answer = respond(j, asked_for)
+    assert answer["ui"] == ([{"do": "name", "to": name}] if kept else []) + [{"do": "theme", "to": "dark"}]
+    assert answer["reply"] == (f"Done, I call you {name} now." if kept else NOT_SAID + " The rest is done.")       # never says it did what it didn't
+    if not kept:
+        (tmp_path / "none").mkdir()
+        j, _, _ = brainy(tmp_path / "none", {"answer": "", "do": does[:1]})
+        with choosing_models("private"):
+            answer = respond(j, asked_for)
+        assert (answer["reply"], answer["ui"]) == (NOT_SAID, [])
+
+
+def test_a_model_that_sees_nothing_of_a_clients_may_write_your_name_its_own_way(tmp_path):
+    from runtime.jarvis_commands import respond
+    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": [{"act": "name", "to": "Vidya"}]})
+    with choosing_models("open"):
+        assert respond(j, "\u092e\u0947\u0930\u093e \u0928\u093e\u092e \u0935\u093f\u0926\u094d\u092f\u093e \u0939\u0948")["ui"] == [{"do": "name", "to": "Vidya"}]
+
+
+def test_a_name_keeps_its_vowel_signs_on_the_way_to_a_model(tmp_path):
+    name = "\u0935\u093f\u0926\u094d\u092f\u093e"
+    assert f"likes to be called: {name}" in str(asked(tmp_path, "open", context={"called": name + "<b>"}))
+
+
+def test_a_short_colour_is_one_of_the_pages_settings_too():
+    from runtime.jarvis_brain import page_look
+    assert page_look("colour #0af; theme dark") == "colour #0af; theme dark"
+    assert page_look("colour #0af1; theme dark") == page_look("colour #0a; theme dark") == "theme dark"
