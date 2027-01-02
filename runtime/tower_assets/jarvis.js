@@ -387,9 +387,9 @@
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
   const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
-    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour"};
+    performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour", admin: "Admin"};
   const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
-    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud"};
+    performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud", admin: "Budgets, people and switches"};
   // The order the arrows and a swipe go through them, as AJ approved it.
   const ORDER = ["needs-you", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
   let current = null;
@@ -617,27 +617,34 @@
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
   // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
   const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
+  // Every pull request on GitHub, linked to a task or not. Null when any project's couldn't be counted.
+  const pullTotals = () => {
+    const read = state.projects.filter((p) => (!project || p.name === project) && p.fetched_at);
+    return read.length && read.every((p) => p.pulls) ? {open: read.reduce((n, p) => n + p.pulls.open, 0), merged: read.flatMap((p) => p.pulls.merged)} : null;
+  };
+  // What part of a spend figure is a worst case for calls that never reported a cost.
+  const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");
   const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
-    const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
-    const pulls = prs().filter((p) => p.state === "open"), merged = prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400);
+    const all = tasks(), att = all.filter(needsYou), yours = pullsForYou(), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
+    const pulls = prs().filter((p) => p.state === "open"), totals = pullTotals(), merged = totals ? totals.merged.map(isoTs).filter((t) => t >= nowS() - 7 * 86400) : [];
     const row = (t) => ({text: `${t.number} ${t.title}`}), team = agents(), on = team.filter((a) => a.availability === "working");
     const reads = qaBoard ? qaBoard.projects.filter((v) => v.status === "connected" && !v.waiting) : [], checks = reads.flatMap((v) => v.pulls), person = checks.filter((p) => p.state === "person" || p.state === "unfinished"), now = checks.filter((p) => p.state === "reviewing"), fix = checks.filter((p) => p.state === "changes");
     const led = control && control.ledger, week = led && led.status === "connected" ? led.windows.week : null, cap = week && led.budgets.find((b) => b.window === "week" && b.scope === "overall");
-    const days = Array.from({length: 7}, (_, i) => merged.filter((p) => { const ago = Math.floor((nowS() - isoTs(p.merged)) / 86400); return ago === 6 - i; }).length), most = Math.max(1, ...days);
+    const days = Array.from({length: 7}, (_, i) => merged.filter((t) => Math.floor((nowS() - t) / 86400) === 6 - i).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
-    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised");
+    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised"), dark = unreadProjects();
     const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
-      {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
+      {page: "needs-you", name: "Needs you", big: count(att.length + yours.length), small: about(att.length + yours.length ? "waiting for your answer" : qaBoard ? "nothing waiting" : "no task waiting"), rows: [...att, ...yours].slice(0, 3).map(row), loud: att.length + yours.length ? 2 : 1},
       {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
       {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
       {page: "qa", name: "QA reviews", big: reads.length ? String(checks.length) : "Unknown", small: !reads.length ? "not read yet" : person.length ? `${person.length} for you to decide` : now.length ? `${now.length} being checked` : fix.length ? `${fix.length} need changes` : checks.length ? "none being checked" : "nothing to check", rows: [...person, ...now, ...fix].slice(0, 3).map((p) => ({text: `${p.number} ${(QA_STATE[p.state] || [p.state])[0].toLowerCase()}`})), loud: person.length ? 2 : 1},
-      {page: "prs", name: "Pull requests", big: count(pulls.length), small: about("open now"), rows: pulls.slice(0, 4).map(row), loud: 1},
-      {page: "replay", name: "History", big: count(merged.length), small: about("merged in 7 days"), bars: unread ? null : days.map((n) => n / most), loud: 0},
-      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
-      {page: "projects", name: "Projects", big: String(linked.length), small: unread && linked.length ? "can’t be read" : "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
+      {page: "prs", name: "Pull requests", big: totals ? count(totals.open) : "Unknown", small: about(totals ? `open now, ${pulls.length} linked to a task` : "couldn’t be counted"), rows: pulls.slice(0, 4).map(row), loud: 1},
+      {page: "replay", name: "History", big: totals ? count(merged.length) : "Unknown", small: about(totals ? "merged in 7 days" : "merges couldn’t be counted"), bars: unread || !totals ? null : days.map((n) => n / most), loud: 0},
+      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}${guessed(week)}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
+      {page: "projects", name: "Projects", big: String(linked.length - dark.length), small: dark.length ? `read from GitHub, ${dark.length} can’t be` : "read from GitHub", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
       {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
       {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
@@ -646,7 +653,7 @@
   }
   function renderHome() {
     if (!state) { Home.health(stateError ? "bad" : "", stateError ? "Can’t reach Quadrahelm" : "Connecting…"); return; }
-    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
+    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length + pullsForYou().length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
     if (!stateError && nothingRead()) Home.health("bad", ((state.sources || {}).why || {}).github || "GitHub can’t be read");
@@ -667,9 +674,20 @@
   $("leave").addEventListener("click", () => Home.focus(null));
 
   // ---- All screens, and the few things that apply to every one of them
+  // Admin inside Quadrahelm, so you can go on talking there. It is the same page as /admin, in a frame that nothing here reaches into
+  // or presses: its stop and money buttons answer only to your own click. It also works on its own, if this page doesn't.
+  PAGES.admin = {title: "Admin", nav: "controls", sub: "Talk to me here as anywhere. These buttons wait for your own click.", mount(root) {
+    root.classList.add("admin-page");
+    const frame = h("iframe", {class: "admin-frame", src: "/admin", title: "Admin controls"});
+    // Working in the frame counts as using the page. Escape does what it does here, unless Admin is asking something.
+    frame.addEventListener("load", () => { const doc = frame.contentDocument; if (!doc) return;
+      for (const kind of ["pointerdown", "keydown"]) doc.addEventListener(kind, noteUse, {capture: true, passive: true});
+      doc.addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.defaultPrevented && !doc.querySelector("dialog[open]")) document.body.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true})); }); });
+    root.append(frame); return {};
+  }};
   PAGES.more = {title: "All screens", sub: "Click one, or ask for it by name.", mount(root) {
     root.append($("tools"), h("div", {class: "qcards"}, ORDER.map((n) => h("a", {class: "qcard glass", href: link(n)}, h("b", {text: SCREENS[n]}), h("span", {text: ABOUT[n]}))),
-      ...[["/admin", "Admin", "Budgets, people and switches"], ["/tower", "Control Tower", "Engineering, read-only"]].map(([to, name, about]) => h("a", {class: "qcard glass", href: to}, h("b", {text: name}), h("span", {text: about})))));
+      ...[[link("admin"), SCREENS.admin, ABOUT.admin], ["/tower", "Control Tower", "Engineering, read-only"]].map(([to, name, about]) => h("a", {class: "qcard glass", href: to}, h("b", {text: name}), h("span", {text: about})))));
     return {};
   }};
   // ---- What I did: this visit's changes, newest first, each with its undo; then what the agents did
@@ -709,6 +727,9 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
+  // The ones no task card on "Needs you" already speaks for.
+  const pullsForYou = () => { const said = new Set(tasks().filter(needsYou).flatMap((t) => t.prs.map((p) => t.project + "#" + p.number)));
+    return awaiting(qaBoard).filter((p) => (!project || p.project === project) && !said.has(p.project + "#" + p.number)); };
   PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
@@ -990,15 +1011,16 @@
       const tab = r.q.get("tab") || "decisions";
       const head = h("div", {class: "toolbar"}), body = h("div", {class: "stack"});
       root.append(head, body);
+      if (!qaBoard) readHome();      // the pull requests come from QA's results
       return {
         update() {
           if (!needState(body)) return;
           const ts = tasks();
-          const decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
+          const pulls = pullsForYou(), decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
           const signals = (state.signals || []).filter((x) => !project || !x.project || x.project === project);
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
-          const tabs = {decisions: ["Decisions", decisions.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
+          const tabs = {decisions: ["Decisions", decisions.length + pulls.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
           head.replaceChildren(h("div", {class: "chips"}, Object.entries(tabs).map(([k, [label, n]]) =>
             h("a", {class: "chip" + (k === tab ? " on" : ""), href: link("needs-you", {tab: k})}, label, h("em", {text: n})))));
           body.replaceChildren();
@@ -1016,9 +1038,11 @@
             body.append(signals.length ? h("ul", {class: "items"}, signals.map(signalItem)) : stateBox("No stalls, failed runs, bottlenecks or repeated rejections noticed."));
             return;
           }
+          if (tab === "decisions" && pulls.length) body.append(panel("Pull requests for you", {more: ["Open", link("merge")]}, h("div", {class: "drows"}, pulls.map((p) =>
+            drillRow(recordHref("qa", p.project + "#" + p.number), p.title, `Pull request ${p.number} · ${p.project}`, badge(p.state === "passed" ? "passed QA" : "you decide", p.state === "passed" ? "good" : "warn"))))));
           const list = tab === "decisions" ? decisions : tab === "warnings" ? warnings : security;
           if (tab === "security") body.append(h("p", {class: "muted", text: "Items whose reason or reviewer findings mention security, secrets, credentials, permissions or vulnerabilities. Quadrahelm matches the text; it does not run its own security scan."}));
-          if (!list.length) { body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
+          if (!list.length) { if (tab !== "decisions" || !pulls.length) body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
           for (const t of list) body.append(decisionCard(t));
         },
       };
@@ -1115,7 +1139,7 @@
     const stat = (k, val) => h("div", {class: "stat-box"}, h("span", {text: k}), h("b", {class: "mono", text: val}));
     const card = h("article", {class: "glass agent-card " + a.availability},
       h("header", {}, v ? vav(v, 48) : null,
-        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: v ? vendorName(v) : a.label})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
+        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: (v ? vendorName(v) : a.label) + (a.peer.startsWith("unidentified-") ? ", unidentified" : "")})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
         badge(a.availability === "working" ? (FN[(a.current || {}).function] || "Working") : "Ready", a.availability === "working" ? "live" : "")),
       ((cur, ct) => cur && ct ? h("a", {class: "doing", href: taskHref(ct), title: "See what it is doing"}, `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title} →`)
         : h("p", {class: "doing", text: cur ? `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title}` : `Free to deploy · last active ${ago(a.last_active)}`}))(a.current, a.current && state.tasks.find((x) => x.id === a.current.task)),
@@ -1183,7 +1207,7 @@
                 h("button", {class: "btn", type: "button", text: "Progress report", on: {click: () => ask(`progress report from ${a.peer}`)}}),
                 h("a", {class: "btn", href: link("map", {agent: a.peer}), text: "Show its work on the map"}),
                 h("a", {class: "btn", href: link("journal", {agent: a.peer}), text: "Its journal records"}),
-                h("a", {class: "btn", href: "/admin", text: "Pause or limit in Control Centre"})))),
+                h("a", {class: "btn", href: link("admin"), text: "Pause or limit in Control Centre"})))),
           panel("Recent activity", {note: "evidence: signed journal"}, a.history.length ? h("ul", {class: "timeline"}, a.history.slice().reverse().slice(0, 20).map((x) =>
             h("li", {}, h("time", {text: stamp(x.ts)}), h("span", {class: x.action === "rejected" ? "rej" : x.action === "passed" ? "pass" : ""},
               `${x.action} ${x.function} on `, h("a", {href: taskHrefN(x.project, x.task), text: `#${x.task}`}), x.title ? ` ${x.title}` : "")))) : h("p", {class: "muted", text: "No recorded activity."})),
@@ -1304,7 +1328,7 @@
     mount(root, r) {
       let q = (r.q.get("q") || "").toLowerCase(), gone = false;
       const body = h("div", {class: "stack"});
-      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task). Review and merging happen on GitHub; merges to main stay with you."}));
+      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task); QA reviews lists every open one. Review and merging happen on GitHub; merges to main stay with you."}));
       function row(p) {
         const task = state.tasks.find((t) => t.project === p.project && t.prs.some((x) => x.number === p.number)), qa = qaRow(p.project + "#" + p.number);
         const yours = p.state === "open" && !p.draft && ((task && needsYou(task)) || (qa && ["passed", "advisory", "person"].includes(qa.state)));
@@ -1663,12 +1687,12 @@
     const week = !ok ? null : project ? {committed_usd: pRow ? pRow.committed_usd || 0 : 0} : led.windows.week;
     const capRow = ok ? led.budgets.find((b) => b.window === "week" && b.scope === (project ? "project:" + project : "overall")) : null;
     const since = nowS() - 7 * 86400;
-    const merged = state ? state.prs.filter(inProject).filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= since).length : null;
+    const totals = state && pullTotals(), merged = totals ? totals.merged.filter((t) => isoTs(t) >= since).length : null;
     const redone = state ? journal().filter((r) => (r.action === "rejected" || r.action === "failed") && (r.ts || 0) >= since).length : null;
     const tile = (label, value, note, href) => h(href ? "a" : "article", {class: "glass stat", href}, h("h3", {text: label}), h("div", {class: "big mono", text: value}), h("small", {text: note}));
     return h("div", {class: "card-grid"},
-      tile("This week", week ? usd(week.committed_usd) : "unknown", !week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`),
-      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "work not loaded yet" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
+      tile("This week", week ? usd(week.committed_usd) : "unknown", (!week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`) + guessed(week)),
+      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "merges couldn’t be counted" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
       tile("Failed or redone", redone == null ? "unknown" : String(redone), redone == null ? "work not loaded yet" : "rejected or failed attempts in 7 days, counted, never hidden", link("journal", {f: "rejected"})),
       tile("Key limit left", "unknown", "set at OpenRouter, unchanged; not read here"));
   }
@@ -1680,13 +1704,13 @@
       root.append(body);
       loadControl(true).then(draw);
       function draw() {
-        if (!control) { body.replaceChildren(stateBox(controlError || "The ledger is unavailable.", "", h("a", {class: "btn", href: "/admin", text: "Open Control Centre"}))); return; }
+        if (!control) { body.replaceChildren(stateBox(controlError || "The ledger is unavailable.", "", h("a", {class: "btn", href: link("admin"), text: "Open Control Centre"}))); return; }
         const led = control.ledger;
         if (led.status !== "connected") {
           body.replaceChildren(spendTiles(led), h("div", {class: "notice warn"}, "Spending is unknown: this host has not received the runtime ledger, so no figure is shown rather than a zero. ",
             "The hosted runners send it when telemetry ingest is configured (see docs/hosting.md)."),
             panel("Budgets", {}, h("p", {class: "muted", text: Object.keys((control.control.state || {}).budgets || {}).length ? "Budgets are configured; utilisation needs the ledger." : "No budgets configured. Provider limits still apply."}),
-              h("a", {class: "btn", href: "/admin", text: "Manage budgets in Control Centre"})));
+              h("a", {class: "btn", href: link("admin"), text: "Manage budgets in Control Centre"})));
           return;
         }
         const win = (name, w, key) => h("a", {class: "glass stat", href: link("calls", {w: key}), "aria-label": `${name}: ${usd(w.committed_usd)}. Show the calls`}, h("h3", {text: name}), h("div", {class: "big mono", text: usd(w.committed_usd)}),
@@ -1701,6 +1725,9 @@
           fill.style.width = Math.max(1, Math.min(100, Math.round(100 * (p.committed_usd || 0) / maxP))) + "%";
           return h("a", {class: "sp-row", href: link("calls", {project: p.project})}, h("b", {text: p.project}), h("span", {class: "sp-bar"}, fill), h("span", {class: "mono muted", text: `${usd(p.committed_usd)}${b ? " / " + usd(b.limit_usd) : ""} · ${p.calls} calls`})); })
           : [h("p", {class: "muted", text: "No project spend this week."})];
+        // Calls no project can be charged for, such as the assistant's own answers.
+        const loose = led.windows.week.calls - led.projects.reduce((n, p) => n + p.calls, 0);
+        if (loose > 0) byProject.push(h("div", {class: "sp-row"}, h("b", {text: "no project"}), h("span", {class: "sp-bar"}), h("span", {class: "mono muted", text: `${usd(Math.max(0, led.windows.week.committed_usd - led.projects.reduce((n, p) => n + (p.committed_usd || 0), 0)))} · ${plural(loose, "call")}`})));
         const byModel = led.models.length ? h("div", {class: "table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Model", "Spend", "Calls", "Error rate", "p50"].map((x) => h("th", {text: x})))),
             h("tbody", {}, led.models.map((m) => { const v = vendorOf({vendor: String(m.model).split("/")[0]});
               return h("tr", {}, h("td", {}, h("span", {class: "who-link"}, v ? vav(v, 24) : null, h("a", {class: "rec mono", href: link("calls", {model: m.model}), text: m.model}))), h("td", {"data-label": "Spend", class: "mono", text: usd(m.committed_usd)}), h("td", {"data-label": "Calls", text: m.calls}),
@@ -1709,7 +1736,7 @@
         body.replaceChildren(
           spendTiles(led),
           h("div", {class: "grid-2"}, panel("By project", {note: "this week"}, ...byProject), panel("By model", {note: "this week"}, byModel)),
-          panel("Budgets", {more: ["Change in Control Centre", "/admin"]}, led.budgets.length ? h("ul", {class: "items"}, led.budgets.map((b) => h("li", {}, h("div", {class: "item"},
+          panel("Budgets", {more: ["Change in Control Centre", link("admin")]}, led.budgets.length ? h("ul", {class: "items"}, led.budgets.map((b) => h("li", {}, h("div", {class: "item"},
             h("b", {text: `${b.scope} · ${b.window}`}), h("div", {class: "meter"}, h("i", {style: `width:${Math.min(100, Math.round((b.utilisation || 0) * 100))}%`})),
             h("small", {text: `${usd(b.committed_usd)} of ${usd(b.limit_usd)} · ${usd(b.remaining_usd)} left`}))))) : h("p", {class: "muted", text: "No budgets configured. Provider limits still apply."})),
           // Kept from before the redesign: every time window, with its detail.
@@ -1742,7 +1769,7 @@
               ["Paused scopes", paused.join(", ") || "none"],
               ["Per-task limit", s.limits && s.limits.per_task_usd != null ? usd(s.limits.per_task_usd) : "not set"]]) : h("p", {class: "muted", text: "Control state is unverifiable, so execution fails closed."}),
               h("div", {class: "btn-row", style: "margin-top:12px"}, h("button", {class: "btn danger", type: "button", text: "Emergency stop…", on: {click: () => ask("emergency stop")}}),
-                h("a", {class: "btn", href: "/admin", text: "Change controls in Control Centre"}))),
+                h("a", {class: "btn", href: link("admin"), text: "Change controls in Control Centre"}))),
             panel("Cancellation requests", {}, dl([["Outstanding", (control.cancellations || []).filter((c) => !c.acknowledged_at).length], ["Total", (control.cancellations || []).length]]))),
           panel("Audit trail", {note: "every control change, newest first"}, control.history.length ? h("ul", {class: "timeline"}, control.history.slice(0, 30).map((x) =>
             h("li", {}, h("time", {text: stamp(x.ts)}), h("span", {text: `v${x.version} · ${x.actor}: ${x.reason}${Object.keys(x.change || {}).length ? " · " + Object.keys(x.change).join(", ") : ""}`})))) : h("p", {class: "muted", text: "No changes recorded."})),
@@ -2101,7 +2128,7 @@
         }));
         const rest = ps.length - on.length;
         others.replaceChildren(...(!on.length ? ["Nothing connected. Connect GitHub to pick repositories."] : []),
-          ...(rest ? [`${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
+          ...(rest ? [`${on.length ? "" : " "}${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
         others.hidden = !rest && !!on.length;
       }
       function drawDetail() {
@@ -2859,6 +2886,7 @@
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
             row("Controls", s.controls === "confirmed" ? "ok" : "warn", s.controls || "unknown", why.controls || "Whether Control Centre changes reach the hosted runners."),
+            ...(why.storage ? [row("Storage", "warn", "at risk", why.storage)] : []),
             row("Writes", s.writes === "enabled" ? "ok" : "warn", s.writes || "unknown", why.writes || "Task creation, labels and replies on GitHub."),
             row("Assistant", state.capabilities.assistant ? "ok" : "warn", s.assistant || "unknown", why.assistant || "Free-form questions beyond the built-in commands."));
           caps.replaceChildren(dl([
@@ -2870,7 +2898,7 @@
             ["Configuration guide", ext("docs/jarvis.md", "https://github.com/LedgersLabAI/ledgerslab/blob/staging/docs/jarvis.md")],
           ]));
           session.replaceChildren(h("p", {class: "muted", text: state.operator ? "You can act: every change asks you to confirm and is checked on GitHub." : "You can look but not act."}),
-            h("div", {class: "btn-row"}, h("a", {class: "btn", href: "/admin", text: "Control Centre"}), h("a", {class: "btn", href: "/tower", text: "Classic tables"}),
+            h("div", {class: "btn-row"}, h("a", {class: "btn", href: link("admin"), text: "Control Centre"}), h("a", {class: "btn", href: "/tower", text: "Classic tables"}),
               h("button", {class: "btn", type: "button", text: "Replay the tour", on: {click: () => showTour(true)}}),
               h("button", {class: "btn", type: "button", text: "Sign out", on: {click: signOut}})));
         },
@@ -3078,7 +3106,7 @@
     return spoken;
   }
   const SECTION_ROUTES = {command: "dashboard", map: "map", workforce: "agents", tasks: "tasks", replay: "replay", missions: "missions", performance: "performance", learning: "learning", roadmap: "memory"};
-  const AWAY = {"/admin": "the Control Centre", "/tower": "the classic tables"};
+  const AWAY = {"/tower": "the classic tables"};
   function directive(d, spoken) {
     if (d.do === "view") { go(link("map")); setTimeout(() => setView(d.view), 60); }
     else if (d.do === "select") {
@@ -3091,6 +3119,7 @@
     else if (d.do === "open") window.open(d.url, "_blank", "noopener");
     else if (d.do === "navigate") window.location.assign(d.href);
     else if (d.do === "fullscreen") enterFullscreen();
+    else if (d.do === "home") move(d);
     else if (d.do === "signout") afterwards(spoken, signOut);
     else if (d.do === "away") { if (AWAY[d.to]) afterwards(spoken, () => window.location.assign(d.to)); }
     else if (d.do === "intro") afterwards(spoken, introNow);
@@ -3276,7 +3305,7 @@
   let recent = [];
   // open: an AI company may be shown it again later (jarvis_brain.may_replay). Yours are, unless you were on Private.
   const modelsNow = () => (chosenModels() || {id: prefs.models}).id;
-  function remember(who, text, open = who === "you" && ["all", "open"].includes(modelsNow())) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at, open: open === true}].slice(-10); }
+  function remember(who, text, open = who === "you" && ["all", "open"].includes(modelsNow()), question) { const at = Date.now(); recent = [...recent.filter((x) => at - x.at < 1800000), {who, text: String(text || "").slice(0, 400), at, open: open === true, question}].slice(-10); }
   let askTurn = 0, askedName = 0;
   // Your name and what is kept about you are answered here, from this device: no model is asked.
   async function aboutYou(p, said, opts) {
@@ -3312,7 +3341,8 @@
     if (text.length > 4000) { $("ask-text").value = text; $("ask-text").dispatchEvent(new Event("input")); say("jarvis", `That's ${text.length.toLocaleString()} characters, and I can take 4,000 at a time. Nothing was sent. It's back in the box for you to shorten.`, {err: true}); return; }
     if (!text) { $("ask-text").focus(); say("jarvis", "Type a question or instruction first, or press the microphone and speak."); return; }
     stopSpeaking();
-    say("you", text);
+    if (live) leaveOut(live);
+    const typed = say("you", text); if (live && !opts.voice) live.typed = {clip: live.clip, said: typed};
     const bare = text.replace(/^jarvis[,\s]*/i, "");
     if (opts.voice && conversation && !pending && Talk.order(bare)) { endConversation("Hands-free off. Tap the orb to ask again."); return; }
     // "Shall we start with the first one?": yes opens it. Opening a screen changes nothing.
@@ -3331,7 +3361,8 @@
     const personal = attached ? null : Talk.about(bare, Date.now() - askedName < 60000);
     if (personal) { askTurn++; pending = null; return aboutYou(personal, bare, opts); }
     askedName = 0;
-    const quick = attached || pending && (Talk.basic(bare) || {}).do !== "leave" ? null : atOnce(bare);
+    // While a question waits for your yes, only signing out and moving about are done at once: both drop the question.
+    const order = attached ? null : atOnce(bare), quick = pending && order && !["signout", "home", "place", "turn"].includes(order.do) ? null : order;
     if (quick) { if (pending) { pending = null; if (current && current.update) current.update(); } askTurn++; return doAtOnce(quick, bare, opts); }
     // You moved on without a yes or a no, so a later "yes" is never for the earlier proposal.
     if (pending) { pending = null; if (current && current.update) current.update(); }
@@ -3345,7 +3376,7 @@
     try {
       const file = attached; attached = null; renderAttachment();
       const context = {selected, last_subject: lastSubject, project, view: map ? map.view : "execution",
-        recent: recent.map(({who, text, open}) => ({who, text, open})), spoken: opts.voice ? "yes" : undefined, called: myName() || undefined, look: lookNow()};
+        recent: recent.map(({who, text, open, question}) => ({who, text, open, question})), spoken: opts.voice ? "yes" : undefined, called: myName() || undefined, look: lookNow()};
       remember("you", text);
       if (previous && previous.filter === project && Date.now() - previous.at < 120000) {
         context.activity_window = previous.window;
@@ -3357,7 +3388,7 @@
       if (turn !== askTurn) { Object.assign(busy, {busy: false, text: res.reply + (res.proposal ? " (Not proposed: you moved on. Ask again if you want it.)" : ""), at: Date.now()}); renderConvo(); return; }
       if (res.activity_window) lastActivity = {window: res.activity_window, project: res.activity_project,
         filter: project, at: Date.now()};
-      remember("it", res.reply, res.open);
+      remember("it", res.reply, res.open, res.question);
       const spoken = reply(res, busy);
       // Two-way conversation: once the answer has been spoken, listen again.
       if (opts.voice && conversation) { const done = await spoken; if (conversation && !pending && !(done && done.interrupted)) setTimeout(() => { if (conversation && !listening()) listenNow(); }, 350); }
@@ -3615,22 +3646,36 @@
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
       if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; }); r.stop(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = Promise.all([me.line, new Promise((done) => { clip.done = done; })]); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
     }, 50);
     return true;
   }
+  const GO_ON = 2500;      // how long an unfinished sentence waits for the rest, in ms of silence
   const BYE = "Bye. The microphone is off. Press Talk when you need me.";      // on screen too: aloud alone, it can look as if nothing was heard
+  // The unfinished sentence that was waiting, taken off the screen: it's said again with its end.
+  function restOf(me) {
+    const part = me.part; me.part = null; if (!part) return "";
+    for (const m of part.shown) if (messages.includes(m)) messages.splice(messages.indexOf(m), 1);
+    return part.text;
+  }
+  // You did something else before finishing it: it stays on screen, marked, and is never sent on its own later.
+  function leaveOut(me, more) {
+    const part = me.part; me.part = null; if (!part) return false;
+    Object.assign(part.shown[1], {busy: false, text: "You didn't finish that, so I left it out." + (more ? " " + more : "")}); renderConvo(); return true;
+  }
   async function heardClip(me, blob, clip) {
     if (live !== me) return;
     const n = ++me.clip; let text = "";
     if (!me.quiet && !speaking) voiceLabel("Working on it");
     try { text = (await api("/api/jarvis/voice/transcribe", blob, {timeout: 40000})).text || ""; }
-    catch (err) { if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
-    if (live !== me) return;
+    catch (err) { await clip.before; if (live === me) leaveOut(me); if (live === me && !me.quiet) { carryOn(); if (!speaking) { if (err.down) serverDown(); else say("jarvis", "Transcription failed: " + err.message, {err: true}); voiceLabel(restLabel()); } if (/limit|credit|key/i.test(err.message)) endLive(); } return; }
+    // Words are taken in the order they were said, however long each takes to read. Only "stop" and "bye" never wait.
     const what = Talk.order(text);
+    if (!what) await clip.before;
+    if (live !== me) return;
     if (me.quiet) {
       if (what === "off") return endLive(BYE);
       const rest = Talk.woken(text);
@@ -3644,11 +3689,17 @@
     me.heardAt = Date.now();
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
-      stopSpeaking(); askTurn++; pending = null; say("you", text);
+      stopSpeaking(); askTurn++; pending = null; leaveOut(me); say("you", text);
       if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
       me.quiet = true; me.ignored = 0; listenState(false); return;
     }
+    // You typed something after saying this: that is the later order, so these words are shown, above it, and not sent.
+    if (me.typed && n <= me.typed.clip) {
+      const at = messages.indexOf(me.typed.said); messages.splice(Math.max(0, at), 0, {who: "you", text, at: Date.now()}, {who: "jarvis", text: "You typed something else, so I left that out.", at: Date.now()}); renderConvo();
+      if (n === me.clip) carryOn(); if (!speaking) voiceLabel(restLabel()); return;
+    }
     stopSpeaking();
+    const before = restOf(me); if (before) text = before + " " + text;
     const last = messages[messages.length - 1], leaving = !pending && last && last.leave;
     if ((clip.over || clip.late) && Talk.unsure(text, lastSpoken) || leaving && mid && Talk.reply(text) === "yes") {
       askTurn++; if (pending) { pending = null; if (current && current.update) current.update(); }
@@ -3657,6 +3708,12 @@
     }
     // A yes counts only once the whole question has been heard.
     if (pending && mid && Talk.agrees(text)) { say("you", text); liveSay("To be sure I heard you: shall I go ahead?"); return; }
+    // Clearly unfinished, or cut by the length of one recording: give you time to go on, and take it all as one.
+    if (clip.cut || Talk.unfinished(text) && !Talk.reply(text) && !atOnce(text)) {
+      askTurn++; const part = me.part = {text, shown: [say("you", text), say("jarvis", "Go on", {busy: true})]}; voiceLabel("Go on"); clip.done();
+      for (let left = GO_ON, was = performance.now(); left > 0;) { await new Promise((r) => setTimeout(r, 50)); const now = performance.now(), passed = now - was; was = now; if (me.part !== part) return; if (!me.gate.loud && !me.gate.speech && me.reading < 2) left -= passed; }
+      restOf(me);
+    }
     ask(text, {voice: true});
   }
   function liveSay(text) { say("jarvis", text); remember("it", text); return speak(text, true); }
@@ -3669,7 +3726,7 @@
   window.addEventListener("pagehide", closeMic);
   function endLive(message) {
     const me = live; if (!me) return;
-    live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
+    if (leaveOut(me, message)) message = ""; live = null; clearInterval(me.timer); me.rec.ondataavailable = me.rec.onstop = null; if (me.rec.state !== "inactive") me.rec.stop();
     me.stream.getTracks().forEach((t) => { t.onended = null; t.stop(); }); me.node.disconnect(); micAnalyser = null; level = 0;
     conversation = false;
     if (holding) carryOn();

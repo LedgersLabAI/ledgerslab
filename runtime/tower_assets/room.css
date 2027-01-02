@@ -54,3 +54,6 @@ body { height: 100vh; height: 100dvh; overflow: hidden; background: radial-gradi
   .room .bar-right .close { margin-left: auto; } .room .hero-sources { grid-auto-flow: row; } .room table { max-width: 100%; }
 }
 .room .theme-btn { width: 40px; min-height: 40px; padding: 0 !important; } .room .work-section { margin-top: 26px; }
+/* Admin inside Quadrahelm's own window (theme.js marks it): the globe, the top bar and the window are already there. */
+.framed :is(.tb, #ball2d, #spot, .room .close, .room .theme-btn, .room .bar-title) { display: none; } .framed body, html.framed { background: none !important; }
+.framed .room { inset: 0; border: 0; border-radius: 0; box-shadow: none; background: none; }

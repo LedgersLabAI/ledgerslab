@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
+import io
 import json
 import math
 import os
@@ -298,6 +299,8 @@ class Tower:
             }
             task["status"] = _task_status(task, task["prs"], local, now)
             blockers = [f"Label: {label}" for label in sorted(set(task["labels"]) & HOLD)]
+            blockers += [f"Pull request #{pr['number']} is labelled {label}" for pr in task["prs"]
+                         if pr["state"] == "open" for label in sorted(set(pr["labels"]) & HOLD)]
             for dep in task["dependencies"]:
                 # Runtime gates on completed dependencies. An unobserved node
                 # is neither falsely shown as complete nor dropped.
@@ -514,6 +517,10 @@ def _cookie_value(header, name):
     return None
 
 
+CUSTOMER_QA_POSTS = ("/api/jarvis/qa/deploy", "/api/jarvis/qa/deployment", "/api/jarvis/qa/run-now", "/api/jarvis/qa/ask",
+                     "/api/jarvis/qa/confirm")
+
+
 def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, voice=None, bugs=None):
     """``hosting`` (hosted mode): {"session": SessionAuth, "auth": AdminAuth,
     "importer": LedgerImporter | None, "ingest_secret": bytes, "secure": bool,
@@ -528,6 +535,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     team = (hosting or {}).get("team")
     if team and team.get("workspaces"):
         team["workspaces"].app = lambda: getattr(getattr(jarvis, "missions", None), "app", None)
+    if team and team.get("workspaces") and jarvis is not None:
+        from .qa_customers import follow
+        follow(team["workspaces"], lambda: getattr(jarvis, "qa_deploy", None))
     public = {"/login", "/login.js", "/ball.js", "/login.css", "/admin.css", "/brand.css", "/theme.js", "/jarvis-mark.svg", "/healthz",
               "/auth/status"}
     assets = {
@@ -563,6 +573,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/theme.js": ("text/javascript; charset=utf-8", "theme.js"),
         "/team.js": ("text/javascript; charset=utf-8", "team.js"),
         "/team.css": ("text/css; charset=utf-8", "team.css"),
+        "/team-qa.js": ("text/javascript; charset=utf-8", "team-qa.js"),
+        "/team-qa.css": ("text/css; charset=utf-8", "team-qa.css"),
     }
     if jarvis is not None:
         # Quadrahelm on display glasses: read only, behind the same sign-in as everything else.
@@ -589,17 +601,29 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def log_message(self, fmt, *args):
             return
 
-        def _reply(self, status, content_type, body):
+        def _reply(self, status, content_type, body, cached=False, framed=False):
+            """``cached``: a file the browser may keep, asking each time whether it has
+            changed. Without the session that ask is refused, like any other request.
+            ``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
+            tag = None
+            if cached and status == 200:
+                tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+                # A proxy that compresses the answer marks the tag as weak (W/).
+                if tag in [t.strip().removeprefix("W/") for t in self.headers.get("If-None-Match", "").split(",")]:
+                    status, body = 304, b""
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            if status != 304:
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-cache" if tag else "no-store")
+            if tag:
+                self.send_header("ETag", tag)
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; base-uri 'none'; "
-                             "form-action 'none'; frame-ancestors 'none'")
+                             "form-action 'none'; frame-src 'self'; frame-ancestors " + ("'self'" if framed else "'none'"))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             self.wfile.write(body)
@@ -647,6 +671,23 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def do_GET(self):
             return self._watched(self._get)
 
+        def do_HEAD(self):
+            """The headers a page would have, for uptime checks. The API and the sign-in
+            steps have no such answer: reading one can stream, or use up a sign-in."""
+            if urlsplit(self.path).path.startswith(("/api/", "/auth/")):
+                self.close_connection = True
+                self.send_response(405)
+                self.send_header("Allow", "GET, POST")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            wire, self.wfile = self.wfile, io.BytesIO()
+            try:
+                self._watched(self._get)
+            finally:
+                answer, self.wfile = self.wfile.getvalue(), wire
+            wire.write(answer.partition(b"\r\n\r\n")[0] + b"\r\n\r\n")
+
         def do_POST(self):
             return self._watched(self._post)
 
@@ -660,6 +701,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             host = self.headers.get("Host", "").partition(":")[0].lower()
             return host in allowed_hosts and self.headers.get("Sec-Fetch-Site") not in (
                 "cross-site", "same-site")
+
+        def _page_visit(self, path):
+            """Someone following a link here from another site, such as chat or email: a
+            whole-tab visit to one of the pages. Pages hold no data of their own; the
+            API, every file and every POST still refuse other sites. The session cookie
+            is SameSite=Strict, so this request arrives signed out."""
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            return (host in allowed_hosts and self.command == "GET"
+                    and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                    and self.headers.get("Sec-Fetch-Dest") == "document"
+                    and assets.get(path, ("", ""))[1].endswith(".html"))
 
         def _person(self):
             """The person signed in with GitHub or Google (team sign-in), with their
@@ -770,8 +822,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if host not in allowed_hosts:
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/auth/status":
+                # The sign-in page asks this from our own site, so a session its visit came without is seen here.
+                known = self._trusted() and (self._signed_in() or self._member())
                 return self._json(200, {**{name: bool(team and team.get(name)) for name in ID_COLUMN},
-                                        "signup": bool(team and team.get("signup"))})
+                                        "signup": bool(team and team.get("signup")),
+                                        **({"signed_in": True} if known else {})})
             if parsed.path == "/auth/github/link":
                 return self._link_github()
             _, _, provider, *rest = parsed.path.split("/")
@@ -959,7 +1014,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 # The provider sends the person back cross-site: checked by host, a
                 # one-time state bound to this browser, and PKCE instead.
                 return self._provider_signin(parsed)
-            if not self._trusted():
+            if not self._trusted() and not self._page_visit(parsed.path):
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/healthz":
                 return self._json(200, {"ok": True})
@@ -992,7 +1047,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
-                return self._reply(200, kind, (ASSETS / file).read_bytes())
+                return self._reply(200, kind, (ASSETS / file).read_bytes(), cached=not file.endswith(".html"),
+                                   framed=parsed.path == "/admin")
             if parsed.path.startswith("/api/jarvis/"):
                 return self._jarvis_get(parsed)
             if parsed.path == "/api/overview":
@@ -1027,7 +1083,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._team_api("POST", path)
             if hosting is not None and path in ("/api/workspace", "/api/workspace/refresh"):
                 return self._workspace_api("POST", path)
-            if hosting is not None and not self._signed_in() and self._member():
+            if hosting is not None and path not in CUSTOMER_QA_POSTS and not self._signed_in() and self._member():
                 return self._json(403, {"error": "administrators only"})
             if path.startswith("/api/jarvis/"):
                 return self._jarvis_post(path)
@@ -1188,6 +1244,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                                           (query.get("repository") or [""])[0])
                     return qa.status()
                 return self._qa_deploy(read)
+            if parsed.path == "/api/jarvis/qa/deployments/live" and not self._operator():
+                from .qa_progress import recent, recent_steps
+                return self._qa_deploy(lambda qa: qa.live({"receiving": bool(hosting and hosting["ingest_secret"]), **recent(tower.path)},
+                                                          recent_steps(tower.path)))
+            if parsed.path == "/api/jarvis/github/repositories" and not self._operator() and self._my_qa() is not None:
+                return self._qa_deploy(lambda qa: qa.installations())
             if parsed.path in ("/api/jarvis/github/repositories", "/api/jarvis/projects/suggestions"):
                 # Connect GitHub and "Quadrahelm suggests": GitHub reads only, operator only.
                 if not self._operator():
@@ -1277,17 +1339,31 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.close_connection = True
             return None
 
+        def _my_qa(self):
+            """QA as this person may use it: all of it for the operator, only their own repositories'
+            for a signed-in member (runtime/qa_customers.py), nothing for anybody else. Worked out
+            again on every request, so access that ends, ends at once."""
+            mine = self._reach()
+            if mine is None:
+                return jarvis.qa_deploy if self._operator() else None
+            if not mine.workspace or jarvis.qa_deploy is None:
+                return None
+            from .qa_customers import CustomerQA
+            return CustomerQA(jarvis.qa_deploy, mine.workspace, mine.repositories,
+                              lambda: team["workspaces"].may_run(mine.workspace))
+
         def _qa_deploy(self, act):
-            """Operator only: what it reads names repositories, and what it sends spends money."""
+            """What it reads names repositories, and what it sends spends money: see ``_my_qa``."""
             from .github_app import AppAuthError
             from .jarvis_missions import TenantError
             from .qa_deploy import DeployError
-            if not self._operator():
-                return self._json(401, {"error": "administrator sign-in required"})
-            if jarvis.qa_deploy is None:
+            qa = self._my_qa()
+            if qa is None and not self._operator():
+                return self._json(401, {"error": "sign in required"})
+            if qa is None:
                 return self._json(404, {"error": "connecting repositories is switched off on this host"})
             try:
-                return self._json(200, act(jarvis.qa_deploy))
+                return self._json(200, act(qa))
             except DeployError as exc:
                 return self._json(exc.status, {"error": str(exc)})
             except TenantError:
@@ -1359,7 +1435,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._json(404, {"error": "Quadrahelm not configured"})
             if not self._trusted() or self.headers.get("X-Requested-With") != "ledgerslab-admin":
                 return self._json(403, {"error": "untrusted request origin"})
-            if hosting is not None and not self._signed_in():
+            if hosting is not None and not self._signed_in() and not (path in CUSTOMER_QA_POSTS and self._member()):
                 return self._json(401, {"error": "sign in required"})
             if path.startswith("/api/jarvis/voice/") and not self._operator():
                 return self._json(401, {"error": "administrator sign-in required for voice"})
@@ -1408,6 +1484,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 except Exception as exc:
                     return self._json(getattr(exc, "status", 502), {"error": str(exc)[:200]})
                 return self._reply(200, "audio/mpeg", audio)
+            if path in ("/api/jarvis/qa/ask", "/api/jarvis/qa/confirm"):
+                # A customer's words, about QA on their own repositories only. The operator has /api/jarvis/command.
+                from . import jarvis_qa
+                qa = None if self._operator() else self._my_qa()
+                if qa is None:
+                    return self._json(403, {"error": "this is for customers' accounts"})
+                if path.endswith("ask"):
+                    return self._json(200, jarvis_qa.customer_asks(jarvis, qa, body.get("text"), body.get("recent"), self._caller()))
+                try:
+                    return self._json(200, jarvis.execute(str(body.get("token") or ""), owner=self._caller(), customer_qa=qa))
+                except PermissionError as exc:
+                    return self._json(403, {"ok": False, "error": str(exc)})
             if path in ("/api/jarvis/qa/deploy", "/api/jarvis/qa/deployment", "/api/jarvis/qa/run-now"):
                 actor = "administrator via Quadrahelm"
                 if path.endswith("deploy"):

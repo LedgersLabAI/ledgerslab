@@ -37,7 +37,7 @@ jobs:
   plan:
     if: vars.LEDGERSLAB_ELASTIC == 'on' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30       # the project's own tests run once before anyone is paid
     environment: ledgerslab-paid-dispatch
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -49,10 +49,25 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
+      - name: Prepare reviewed test dependencies
+        id: test-image
+        run: |
+          context="$RUNNER_TEMP/test-image-context"
+          mkdir -p "$context/wheels"
+          python -m pip download --require-hashes --only-binary=:all: -r .github/pilot-requirements.txt -d "$context/wheels"
+          cp .github/pilot-requirements.txt "$context/requirements.txt"
+          docker build --network=none --iidfile "$RUNNER_TEMP/test-image" -f - "$context" <<'EOF'
+          FROM python:3.12-bookworm@sha256:d1f53c761efb83cc3c238a8ee02e85384c7482f2b282fcbc817e5a38e3d55cd7
+          COPY requirements.txt /tmp/requirements.txt
+          COPY wheels /tmp/wheels/
+          RUN python -m pip install --require-hashes --no-index --find-links=/tmp/wheels -r /tmp/requirements.txt
+          EOF
+          printf 'id=%s\n' "$(cat "$RUNNER_TEMP/test-image")" >> "$GITHUB_OUTPUT"
       - name: Plan the team
         id: plan
         env:
           ISSUE: ${{ inputs.issue }}
+          LEDGERSLAB_TEST_IMAGE: ${{ steps.test-image.outputs.id }}
           LEDGERSLAB_ELASTIC: ${{ vars.LEDGERSLAB_ELASTIC }}
           LEDGERSLAB_GHA_MAX_JOBS: ${{ vars.LEDGERSLAB_GHA_MAX_JOBS }}
           LEDGERSLAB_AGENTS_PROVIDER: ${{ vars.LEDGERSLAB_AGENTS_PROVIDER }}

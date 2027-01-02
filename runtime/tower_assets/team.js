@@ -41,16 +41,19 @@ function show(w) {
     row.append(name, state);
     return row;
   }));
-  $("repositories-note").textContent = yours ? (w.agents ? "Connected. Agents are turned on for your workspace." : "Connected. Agents are turned off for your workspace, so nothing runs on them.")
+  $("repositories-note").textContent = yours ? (w.agents ? "Connected. Agents are turned on for your workspace." : "Connected. Agents are turned off for your workspace, so you can't start one just now.")
     : found ? "Another workspace already uses these. Ask whoever set it up" + (w.install_url ? ", or choose others on GitHub." : ".")
     : connected && !w.install_url ? "None yet."
     : connected ? "None yet. Choose them on GitHub, then come back to this page."
     : "They appear here once you've chosen them.";
 }
 
+// Agents appear once there is something to run them on, and stay after that, so QA can always be stopped.
+function agents(w) { if (w.repositories.some((r) => r.yours)) window.QuadrahelmTeamQa.show(); else window.QuadrahelmTeamQa.showIfDeployed(); }
+
 async function load() {
   const {data, error} = await call("/api/workspace");
-  if (data) show(data); else if (error) say(error);
+  if (data) { show(data); agents(data); } else if (error) say(error);
   return data;
 }
 
@@ -58,7 +61,7 @@ async function check(quietly) {
   if (asking) return;
   asking = true; askedAt = Date.now(); $("check").disabled = true; $("check").textContent = "Checking…";
   const {data, error, status} = await call("/api/workspace/refresh", true);
-  if (data) { say(""); show(data); }
+  if (data) { say(""); show(data); agents(data); }
   else if (error) { await load(); if (!(quietly && status === 429)) say(error); }
   asking = false; $("check").disabled = false; $("check").textContent = "Check again";
 }

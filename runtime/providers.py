@@ -562,6 +562,9 @@ def choosing_models(choice, company=None):
         _COMPANY_CHOICE.reset(named)
 
 
+COMPANY_CREDIT = "company_credit"       # the Layer: the pinned company's account is out of credit
+
+
 class AJLayerProvider(Provider):
     """AJ's own LLM Layer (github.com/AJ78607860/AJ-LLM-Layer), ``POST /v1/complete``.
 
@@ -686,6 +689,8 @@ class AJLayerProvider(Provider):
             data = json.loads(body)
             if data["error"] == "app_limit":
                 error.limit = "layer_app_week"       # every model here is paid under it
+            elif data["error"] == "quota" and self.pin:
+                error.limit = COMPANY_CREDIT         # this company's own account; the others still answer
             tries = [t["outcome"] for t in data["attempts"]]
             free = data["error"] in self.UNBILLED and all(
                 t in self.UNBILLED or t.startswith("skipped:") for t in tries)

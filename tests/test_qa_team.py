@@ -273,7 +273,24 @@ def test_a_part_says_which_criterion_it_found_unmet_and_when_it_gave_no_reason()
     text = "\n".join(qa_team._part_lines("1", unmet))
     assert "- Logs are kept: not met. deleted in a.py" in text and "- `R1-F1` still open: still there" in text
     bare = "\n".join(qa_team._part_lines("1", qa.Review(**base, previous=[], criteria=[])))
-    assert "gave no specific reason" in bare
+    assert "gave no reason that blocks" in bare
+    small = {"severity": "minor", "file": "a.py", "line": 1, "problem": "a typo", "fix": "x"}
+    only = "\n".join(qa_team._part_lines("1", qa.Review(**{**base, "findings": [small]}, previous=[], criteria=[])))
+    assert "a typo" in only and "gave no reason that blocks" in only
+
+
+def test_what_is_posted_for_a_part_is_inert_and_fits():
+    bug = {"severity": "major", "file": "runtime/m0.py", "line": 7, "fix": "f" * 3000,
+           "problem": "see https://evil.example/a and www.evil.example ![x](https://evil.example/p.png) " + "p" * 3000}
+
+    def reply(text):
+        part = part_of(text)
+        return "" if part == "2" else answer("changes", findings=[{**bug, "line": i} for i in range(1, 30)])
+    gh, ctx = setup(three(reply=reply))
+    qa.step(ctx, pr())
+    body = part_notes(gh)["1"]
+    assert "evil.example" in body and not re.search(r"://|www\.|!\[|\]\(", body)
+    assert all(len(b) <= qa.MAX_COMMENT for b in gh.bodies())
 
 
 def test_a_later_pass_goes_on_from_the_parts_already_read():

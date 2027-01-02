@@ -122,6 +122,7 @@ button work. Filters and searches are kept in the address (for example
 | `#/log` | What it changed for you, with undo, then what the agents did |
 | `#/tour` | The first-visit tour |
 | `#/map`, `#/replay`, `#/performance` | Live map, Time Machine and outcomes |
+| `#/admin` | The Control Centre: kill switch, models, people, spending and budgets, with Quadrahelm still listening beside it |
 | `#/controls`, `#/missions`, `#/memory`, `#/settings` | Control Centre switches and audit trail, missions, collective memory, data sources and preferences |
 | `#/command` | The full conversation with Quadrahelm |
 
@@ -183,6 +184,9 @@ Only issues with both the `agent-task` and `ready` labels are picked up.
 - **What it remembers about you.** “Remember that …” keeps up to 60 short facts, your name, how it sounds and your colour, and “forget …” removes one (`runtime/personal.py`, `/api/jarvis/me`). They follow your sign-in to any device and are filed under a hash of your Google email or GitHub account, never the address itself. Everyone who uses the administrator password shares one memory. Facts go to the model with your questions, as things you said, not as instructions. Passwords, keys and card numbers are refused, and a memory unused for a year is deleted.
 - **Asking for changes.** The model can act on the page as well as answer: change its colours, light or dark, who answers, your name and the switches in Settings, or play the briefing. “Undo that” puts the last change back. These touch only your own page. Anything that spends, merges, deploys or deletes is still a proposal you confirm.
 - **Settings by voice.** Every button in Settings has its words, and they work without the model. “Sign out” ends your session in this browser once it has said so; say anything else first and you stay signed in. If it hears “sign out” just as it says those words itself, it asks “Shall I sign you out?” and waits for a plain yes. “Turn off the daily briefing”, “read every reply aloud”, “no intro”, “turn on the wake word” (your browser asks first), “match my system”, “play the intro”, “replay the tour”, “open the Control Centre” and “show me the classic tables” do the same as their buttons.
+- **Home, however you put it.** “Go to home screen” closes what's open without the model, also while a question waits for your yes, and drops that question. An answer or a command from the model to such an order can only go home. “Don't go home” and questions about home don't.
+- **It waits when you clearly haven't finished.** A sentence that stops on a word such as “my”, “and” or “the”, or on a comma, shows “Go on” and waits for two and a half seconds of silence, then takes both parts as one, in the order you said them. So does one cut by the twenty seconds a recording may last. If you type or close the microphone instead, the unfinished words stay on screen, marked, and are not sent.
+- **Talking on Admin.** “Open Admin” shows the Control Centre as a screen of Quadrahelm (`#/admin`, a frame of `/admin`), so the microphone and the conversation carry on. Nothing you say presses a button inside it: its stop, people and money controls take your own click. The emergency stop by voice, with its yes, works there as on every screen.
 - **Colours.** “Make it red” (or yellow, green and so on) recolours the page and the globe at once; text keeps its contrast, and colours with a meaning, such as red for a failure, stay. “Go back to blue” returns to normal (`look.js`).
 - **Who answers.** On automatic, the LLM Layer picks the model for each answer and the reply shows which one it was. Name a company or a model (“use Claude”, “switch to Grok”) and it is used until you say “go back to automatic”. If that company can't answer, the reply says so instead of quietly using another.
 - **What it couldn't do.** When a request has no built-in ability, one row is kept for 90 days in the Control Tower's own store: the time, a short general name for the ability, and whether it worked, failed or was refused. Your words, names and figures are never in it.
@@ -343,11 +347,11 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 | `LEDGERSLAB_JARVIS_DB` | setting | Event history file; defaults next to the ledger. On a host without a persistent disk history restarts empty and refills from GitHub |
 | `LEDGERSLAB_APP_ID`, `LEDGERSLAB_APP_PRIVATE_KEY` | setting, secret | The Ledger’s Lab GitHub App, for Missions. Without them the Missions section says the App is not configured |
 | `LEDGERSLAB_APP_SLUG` | setting | Optional. The App’s URL name, for the *Connect a repository* link |
-| `LEDGERSLAB_TENANT_ROOT` | setting | Where connections and missions are stored (default `.ledgerslab`). On Render’s free plan use `/tmp/tenants`; it is lost on redeploy |
+| `LEDGERSLAB_TENANT_ROOT` | setting | Where connections and missions are stored. Hosted mode defaults to a `tenants` folder beside the ledger; other commands default to `.ledgerslab`. Keep it on the ledger’s disk: anywhere else, such as `/tmp`, is lost at the next release, and Settings says so |
 | `JARVIS_MISSIONS=off` | setting | Hide Missions |
 | `Quadrahelm=off` | setting | Serve the classic Tower instead |
 
-The classic tables remain at `/tower`; the Control Centre stays at `/admin`.
+The classic tables remain at `/tower`. The Control Centre opens inside Quadrahelm at `#/admin`, and stays at `/admin` by itself, so its switches work even if Quadrahelm's page doesn't. `/admin` may be framed only by this same site; no other page may be framed at all.
 
 ## On display glasses
 
