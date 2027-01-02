@@ -271,6 +271,13 @@ class TenantRegistry:
             raise TenantError("repository is not authorised by exactly one connected installation")
         return rows[0][0]
 
+    def last_ended(self, iid: int) -> int:
+        """Which record last ended access for this installation or a repository of it; 0 when none did."""
+        with self._lock:
+            row = self.db.execute("SELECT max(seq) FROM tenant_audit WHERE installation_id=? AND action IN "
+                                  "('status_revoked', 'status_suspended', 'repositories_removed')", (iid,)).fetchone()
+        return row[0] or 0
+
     def _revoked_at(self, iid: int) -> float:
         with self._lock:
             row = self.db.execute("SELECT max(ts) FROM tenant_audit WHERE installation_id=? AND "

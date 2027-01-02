@@ -434,8 +434,7 @@ class Brain:
                 # On "Private" the model reads clients' tasks, and what you are called goes to every model later.
                 if model_choice() == "private" and any(c["do"] == "name" and not they_said(c["to"], text) for c in ui):
                     ui = [c for c in ui if c["do"] != "name"]
-                    said = "" if empty_value(move["answer"]) or blank(reply[:1200]) else reply[:1000] + " "
-                    return {"reply": said + NOT_SAID, "ui": ui}
+                    return {"reply": NOT_SAID + (" The rest is done." if any(c["do"] != "brief" for c in ui) else ""), "ui": ui}     # not its words: they can claim the name
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -535,12 +534,12 @@ NOT_SAID = "I haven't changed what I call you: on Private I only take a name fro
 
 
 def they_said(name: str, said: str) -> bool:
-    """Whether ``name`` is whole words of the person's own message, spelt out ("J A Y") or not. Only its letters
-    and digits count: a page or a prompt may drop an accent, a space or a character that shows nothing."""
+    """Whether ``name`` is whole words of the person's own message, spelt out ("J A Y") or not. Accents, spaces and
+    punctuation don't count. Other marks do, such as the vowel signs that tell two Hindi names apart."""
     def words(x):
         plain = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", str(x or "")).casefold())
-        plain = "".join(c for c in plain if unicodedata.category(c)[0] != "M")
-        return "".join(c if unicodedata.category(c)[0] in "LN" else " " for c in plain).split()
+        plain = "".join(c for c in plain if not "\u0300" <= c <= "\u036f")
+        return "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in plain).split()
     want, have = "".join(words(name)), words(said)
     return bool(want) and any("".join(have[i:k]) == want for i in range(len(have)) for k in range(i + 1, min(len(have), i + 30) + 1))
 

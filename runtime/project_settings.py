@@ -127,6 +127,13 @@ class ProjectSettings:
                                                    json.dumps(after, sort_keys=True)))
         return self.get(name)
 
+    def switched(self, repository: str) -> int:
+        """Which change last switched the project on or off; 0 when none did."""
+        with self._lock:
+            row = self.db.execute("SELECT max(seq) FROM project_history WHERE repository=? AND json_extract(before, '$.enabled') "
+                                  "<> json_extract(after, '$.enabled')", (_repo(repository),)).fetchone()
+        return row[0] or 0
+
     def history(self, repository: str) -> list[dict]:
         with self._lock:
             rows = self.db.execute("SELECT ts, actor, before, after FROM project_history "

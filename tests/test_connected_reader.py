@@ -183,6 +183,35 @@ def test_a_late_answer_leaves_nothing_for_the_next_installation(tmp_path, monkey
     assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", "token app-8", "new")      # its own answer, not the late one
 
 
+@pytest.mark.parametrize("how", ["project", "installation"])
+def test_switched_off_and_on_again_is_a_new_connection(tmp_path, how):
+    r, m, _, _, _, _, _ = setup(tmp_path)
+    connection, sent = r._connections[CLIENT], []
+
+    def toggle():
+        if how == "project":
+            m.set_project(7, CLIENT, {"enabled": False}, "op")
+            m.set_project(7, CLIENT, {"enabled": True}, "op")
+        else:
+            m.registry.set_status(7, "suspended", "op")
+            m.registry.set_status(7, "active", "op")
+
+    def opener(url, headers):
+        sent.append((url, headers.get("If-None-Match")))
+        if len(sent) == 1:
+            toggle()
+            return 200, {"ETag": "old", "X-Final-Url": "https://api.github.com/repositories/5/issues"}, b'"late"'
+        return 200, {"ETag": "new"}, b'"client"'
+    connection._opener = opener
+    with pytest.raises(LookupError, match="changed"):
+        r.get("/repos/acme/app/issues")
+    assert r.get("/repos/acme/app/issues") == "client"
+    assert sent[-1] == ("https://api.github.com/repos/acme/app/issues", None)
+    m.set_project(7, CLIENT, {"weekly_usd": 5}, "op")                 # another setting doesn't end it
+    r.get("/repos/acme/app/issues")
+    assert sent[-1][1] == "new"
+
+
 def test_a_late_answer_cant_be_used_while_it_is_being_refused(tmp_path, monkeypatch):
     r, _, _, _, _, _, _ = setup(tmp_path)
     connection, sent, now, late = r._connections[CLIENT], [], [7], []
@@ -410,17 +439,18 @@ assert HIS in TITLE
     ("do it", HIS[:3] + "\u0301" + HIS[3:], False), ("do it", HIS + "\u0301", False), ("do it", HIS + "\ufe0f", False),
     ("do it", HIS[:3] + "\u3164" + HIS[3:], False), ("do it", HIS.replace("o", "\u043e"), False),        # looks the same
     ("do it", " ".join(HIS), False), ("do it", "-".join(HIS), False), ("do it", ".".join(HIS), False),     # the page joins these
+    ("call me \u0915\u0930\u0923", "\u0915\u093f\u0930\u0923", False), ("call me \u0915\u093f\u0930\u0923", "\u0915\u0930\u0923", False),     # Karan is not Kiran
     ("do it", "Zephyr", False)])                                               # from a pull request, say
 def test_on_private_only_your_own_words_become_your_name(tmp_path, asked_for, name, kept):
     from runtime.jarvis_brain import NOT_SAID, a_name
     from runtime.jarvis_commands import respond
     assert a_name(name)                                                        # it would be taken otherwise
     does = [{"act": "name", "to": name}, {"act": "theme", "to": "dark"}]
-    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": does})
+    j, _, _ = brainy(tmp_path, {"answer": f"Done, I call you {name} now.", "do": does})
     with choosing_models("private"):
         answer = respond(j, asked_for)
     assert answer["ui"] == ([{"do": "name", "to": name}] if kept else []) + [{"do": "theme", "to": "dark"}]
-    assert answer["reply"] == ("Done." if kept else "Done. " + NOT_SAID)       # never says it did what it didn't
+    assert answer["reply"] == (f"Done, I call you {name} now." if kept else NOT_SAID + " The rest is done.")       # never says it did what it didn't
     if not kept:
         (tmp_path / "none").mkdir()
         j, _, _ = brainy(tmp_path / "none", {"answer": "", "do": does[:1]})

@@ -287,7 +287,7 @@ class Verification:
     installation_write_permissions: list = field(default_factory=list)
     readonly_token_issued: bool = False
     token_permission_levels: dict = field(default_factory=dict)
-    repositories_visible: int = 0
+    repositories_visible: int | None = None      # unknown until they were read
     target_repository_configured: bool = False
     target_repository_visible: bool | None = None
     repository_read_ok: bool = False
