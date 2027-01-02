@@ -184,6 +184,22 @@ def test_a_fixer_whose_company_is_out_of_credit_hands_over_to_another(call_first
     assert qa.run(c)[0]["status"] == "fix error"
 
 
+def test_a_fixer_that_cannot_start_lets_the_next_company_try():
+    def down():
+        error = ProviderError("ajllm HTTP 503 (not_configured)")
+        error.status, error.possibly_billed = 503, False
+        return error
+    gh = GH([pr()])
+    c = ctx(gh, [Model("anthropic"), Model("openai", [CHANGES]), Model("x-ai")], fixer_kw={"boom": down()})
+    qa.run(c)
+    fixers = []
+    for _ in range(2):
+        assert qa.run(c)[0]["status"].startswith("deferred: the fixer could not start")
+        fixers.append(c.made["fixer_vendor"])
+    assert set(fixers) == {"anthropic", "x-ai"}
+    assert qa.run(c)[0]["status"] == "waiting for the budget" and qa.fixer_left(c, gh.prs[7])
+
+
 def test_the_layers_own_limits_still_stop_every_vendor():
     error = empty_account()
     error.limit = "layer_app_week"

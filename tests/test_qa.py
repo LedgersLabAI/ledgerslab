@@ -845,13 +845,18 @@ def test_a_fixer_refused_before_any_call_is_deferred_and_recovers():
         c = ctx(gh, [anthropic, Model("openai", [CHANGES])])
         c.make_agent = lambda provider, ws: Refusing(provider, ws)
         qa.run(c)
-        for _ in range(3):
+        for hour in range(3):
+            c.clock = lambda hour=hour: 1000.0 + hour * qa.PAYMENT_WAIT_S
             assert qa.run(c)[0]["status"].startswith("deferred: the fixer could not start")
+            said = len(gh.all_bodies())
+            assert qa.run(c)[0]["status"] == "waiting for the budget"      # not again in five minutes (#466)
+            assert len(gh.all_bodies()) == said
         # Each attempt resolved its reservation at zero: nothing counts, nothing is lost.
         assert paid(gh) == ["review", "fix", "fix", "fix"]
         assert all(r["counted_usd"] == 0.0 and r["reserve"] for r in qa.records(gh, 7, LOGIN, SECRET)
                    if r["kind"] == "fix")
         anthropic.error = None                        # credit is topped up
+        c.clock = lambda: 1000.0 + 3 * qa.PAYMENT_WAIT_S
         assert qa.run(c)[0]["status"] == "fix pushed"
 
 

@@ -558,6 +558,7 @@ NO_CREDIT = "OpenRouter says that a spending limit on QA's key or workspace is u
 LAYER_WEEK = "the AJ LLM Layer says that this app's weekly limit there is used up, or too little is left for one call"
 KEY_WIDE = {"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget"}
 PAYMENT_WAIT_S = 3600       # a vendor whose call was refused payment is asked again for the same head after this
+NOT_STARTED = "could not start"     # a fix refused or unanswered before anything was spent
 
 
 def pick(providers: list, excluded: set, prefer: str | None = None):
@@ -1846,7 +1847,8 @@ def step(ctx: Context, pr: dict) -> dict:
         if rounds >= ctx.max_rounds:
             return _stop(ctx, n, head, "a person decides", f"{rounds} rounds of fixes did not reach "
                          "`qa:pass`. The checklist above stands.", "rounds")
-        failed = _failed_fixers(ctx, tried)
+        # ``tried`` leaves out those that never started; without them QA said so every five minutes (#466).
+        failed = _failed_fixers(ctx, [r for r in history if r.get("kind") == "fix" and r.get("from_head") == head])
         return _fix(ctx, pr, last, rounds, failed, history)
     ci = ci_state(ctx.gh, head, ctx.required_check, ctx.check_app)
     if ci in ("pending", "missing"):
@@ -2058,14 +2060,15 @@ def _fixer_excluded(last: dict, history: list, failed: set, qa_fixes: bool = Fal
 
 
 def _refused_lately(ctx: Context, r: dict) -> bool:
-    return r.get("reason") == "payment" and ctx.clock() - (r.get("at") or 0) < PAYMENT_WAIT_S
+    """Its vendor was refused payment, or could not start a fix: asked again for this head only later."""
+    return r.get("reason") in ("payment", NOT_STARTED) and ctx.clock() - (r.get("at") or 0) < PAYMENT_WAIT_S
 
 
 def _failed_fixers(ctx: Context, tried: list) -> set:
     """Who may not try this head's fix again. One cut short by a stop switch says nothing
     against its vendor; one refused payment lets the others go first for a while."""
     return {f.get("fixer_vendor") for f in tried if not f.get("ok")
-            and (_refused_lately(ctx, f) if f.get("reason") == "payment" else not f.get("stopped"))}
+            and (_refused_lately(ctx, f) if f.get("reason") in ("payment", NOT_STARTED) else not f.get("stopped"))}
 
 
 def _silent(ctx: Context, here: list) -> set:
@@ -2324,10 +2327,11 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             # already posted, is resolved at zero so it cannot eat the limit.
             if spend.nonce:
                 ctx.say(n, note_comment("fix not started", f"the fixer (`{provider.vendor}`) could not start "
-                                        f"({type(exc).__name__}). Nothing was spent; a later pass tries again.",
+                                        f"({type(exc).__name__}). Nothing was spent. Another company may "
+                                        "try; this one is asked again in an hour.",
                                         ctx.secret, {**base_record, "pushed": None, **charged(), "ok": False,
                                                      "started": False, "stopped": True,
-                                                     "reason": "could not start"}))
+                                                     "reason": NOT_STARTED}))
             raise Deferred(f"the fixer could not start ({type(exc).__name__})") from None
         if not incurred():
             _return_slot(ctx, n, spend, sent=False)
