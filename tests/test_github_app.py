@@ -149,10 +149,21 @@ def test_a_list_of_installations_is_whole_or_refused():
     def page(method, path, auth, *rest):
         n = int(path.split("&page=")[1])
         return [{"id": i} for i in range((n - 1) * 100, min(n * 100, ends[0]))]
-    app._call = page
+    app._call, app._jwt = page, lambda: "signed"         # signing each page is slow, and tested above
     assert len(app.installations()) == 10_250
     ends[0] = 10_000                                     # the last page is full
     assert len(app.installations()) == 10_000
-    ends[0] = 10 ** 9
+    ends[0] = 100_000                                    # as many as it reads, and not one more
+    assert len(app.installations()) == 100_000
+    ends[0] = 100_001
     with pytest.raises(AppAuthError, match="more installations"):
         app.installations()
+
+
+def test_an_unread_list_of_installations_is_not_reported_as_none():
+    def report(answer):
+        gh = FakeGitHub(installs=[])
+        return verify_readonly(GitHubApp(APP_ID, PEM, transport=lambda m, url, *rest: answer if "/app/installations" in url else gh(m, url, *rest)))[0]
+    failed, empty = report((500, b"{}")), report((200, b"[]"))
+    assert failed.app_authenticated and failed.as_dict()["installations_visible"] is None
+    assert empty.as_dict()["installations_visible"] == 0

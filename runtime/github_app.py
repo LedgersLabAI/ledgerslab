@@ -162,12 +162,12 @@ class GitHubApp:
         out, page = [], 1
         while True:
             batch = self._call("GET", f"/app/installations?per_page=100&page={page}", self._jwt())
+            if batch and page > 1000:      # never a part of the list as if it were all of it
+                raise AppAuthError("GitHub listed more installations than can be read")
             out.extend(batch)
             if len(batch) < 100:
                 return out
             page += 1
-            if page > 1000:      # never a part of the list as if it were all of it
-                raise AppAuthError("GitHub listed more installations than can be read")
 
     def installation_repositories(self, installation: dict) -> list[dict]:
         """Repositories the customer authorised for one installation, read
@@ -277,7 +277,7 @@ class InstallationClient:
 class Verification:
     private_key_format: str | None = None
     app_authenticated: bool = False
-    installations_visible: int = 0
+    installations_visible: int | None = None      # unknown until the whole list was read
     installation_id_configured: bool = False
     installation_matches_config: bool | None = None
     installation_permission_levels: dict = field(default_factory=dict)

@@ -520,15 +520,15 @@ def a_name(text: str) -> bool:
 
 
 def a_clients(name: str, state, said: str) -> bool:
-    """Whether ``name`` is words out of a client's task that the person didn't say. What you are called goes
+    """Whether any word of ``name`` is out of a client's task and the person didn't say it. What you are called goes
     to every model later, so an answer on "Private" can't carry a client's words there."""
     def plain(x):        # one spelling for what looks the same; a vowel sign or an accent is part of its word
         folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", str(x or "")).casefold())
-        return " " + " ".join("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded).split()) + " "
-    want = plain(name)
+        return set("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded).split())
+    unsaid = plain(name) - plain(said)
     written = (x for key in ("tasks", "attention", "signals") for t in state.get(key, []) if t.get("project") not in (None, OWN)
                for x in (t.get("title"), t.get("text"), (t.get("attention") or {}).get("reason"), *(t.get("blockers") or [])))
-    return want not in plain(said) and any(want in plain(x) for x in written)
+    return any(unsaid & plain(x) for x in written)
 
 
 def changes(asked) -> list[dict]:
