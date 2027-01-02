@@ -967,7 +967,19 @@ def cmd_tower(args) -> int:
         tower = Tower(args.state, projects, reader, required_checks=checks, focus_issues=focus,
                       budget_policy=policy, historical_usage=history,
                       refresh_seconds=45 if token else 90)
-        jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token))
+        env = dict(os.environ)
+        if args.hosted:
+            from .hosting import not_on_ledger_disk, tenant_root
+            env["LEDGERSLAB_TENANT_ROOT"] = tenant_root(args.state, env)
+        jarvis, voice = _jarvis(args.state, tower, reader, reader_kind, centre, bool(token), env)
+        if args.hosted:
+            lost = not_on_ledger_disk(args.state, {name: env.get(name) for name in (
+                "LEDGERSLAB_TENANT_ROOT", "LEDGERSLAB_CONTROL_DB")})
+            if lost:
+                _emit({"warning": "these settings point away from the ledger's disk, so their files "
+                                  "may be lost at the next release", "settings": lost})
+            if jarvis is not None:
+                jarvis.forgets = lost
         from .bugs import bug_log_from_env
         serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
@@ -993,7 +1005,7 @@ def _public_hosts():
     return ",".join(names) or None
 
 
-def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
+def _jarvis(state_path, tower, reader, reader_kind, centre, has_token, env=os.environ):
     """Quadrahelm over the Tower. Writes need LEDGERSLAB_JARVIS_TOKEN (or the
     control publish token): a fine-grained token with Issues read and write
     on Ledger's Lab only. Voice needs ELEVENLABS_API_KEY. All optional."""
@@ -1020,7 +1032,7 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token):
     jarvis.brain = Brain(urllib_transport)  # used only when a language model is configured
     from .jarvis_missions import from_env as missions_from_env
     try:
-        jarvis.missions = missions_from_env(jarvis.events)
+        jarvis.missions = missions_from_env(jarvis.events, env)
         if jarvis.missions is not None:
             jarvis.missions.ledger = state_path      # runs pushed by the mission runner
         if hasattr(reader, "use"):
