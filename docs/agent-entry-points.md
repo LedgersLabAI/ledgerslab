@@ -107,6 +107,7 @@ Nothing here can approve, release or send a payment: no such action exists in th
 | `runtime.elastic_cli` | Nothing: it ends at once | `LOCAL` |
 | `runtime.qa_turn` | Lets an older QA run step aside | `FREE` |
 | `runtime.sim` | A rehearsal | `LOCAL` |
+| `runtime.trust.shadow` | Adds up what the new rules would have decided | `LOCAL` |
 | `runtime.trust.verify` | Checks an exported record of decisions, offline | `LOCAL` |
 | `runtime.workforce` | A rehearsal | `LOCAL` |
 | `serve` | Takes GitHub's webhooks | `SIGNED` |
@@ -273,6 +274,7 @@ git push, `process` another program, `file` a file, `database` an opened databas
 | `tenancy.py` `TenantRegistry.disconnect` | file 1 | **Deletes a customer's private folder**, only when asked to purge | `PERSON` |
 | `tenancy.py` `tenant_dir` | file 1 | A customer's private folder | `LOCAL` |
 | `tenancy.py` `registry_from_env` | file 1 | The state folder | `LOCAL` |
+| `trust/shadow.py` `main` | database 1 | Reads a ledger | `LOCAL` |
 | `tower.py` `Tower._read_ledger` | database 1 | Reads the spend ledger | `LOCAL` |
 | `tower.py` `make_handler.Handler._post` | request 2 | Passes a POST to the team or workspace pages | `PERSON` |
 | `tower_assets/logos/quadrahelm/make.py` `(module)` | file 1 | Writes the logo files; run by hand | `LOCAL` |

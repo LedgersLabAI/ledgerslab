@@ -18,6 +18,7 @@ CLASSES = {
     "github.read": R, "issue.create": V, "issue.comment": V, "issue.close": V, "label.add": V, "label.remove": V,
     "hold.clear": C, "pull_request.open": V, "pull_request.review": V,
     "pull_request.merge_staging": C, "pull_request.merge": H,                  # only a person merges into main (QH-3)
+    "pull_request.approve": H,
     "commit_status.set": V, "status_comment.edit": V, "reviewer.request": V,
     # money for models
     "model.call": C,
@@ -49,8 +50,10 @@ QUADRAHELM = {"create_task": "issue.create", "comment": "issue.comment", "add_la
 UNKNOWN = "unknown.action"
 
 
-def github(method: str, path: str) -> str:
+def github(method: str, path: str, body=None) -> str:
     """The name of one request to a repository. ``path`` starts after the repository."""
+    if method == "POST" and path.endswith("/reviews") and (body or {}).get("event") not in ("COMMENT", None):
+        return "pull_request.approve"            # or a request for changes: a verdict
     if method in ("GET", "HEAD"):
         return "github.read"
     return next((name for verb, pattern, name in GITHUB if verb == method and re.fullmatch(pattern, path)), UNKNOWN)

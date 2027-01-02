@@ -2240,6 +2240,10 @@ def main(argv=None) -> int:
     if getattr(args, "max_steps", 0) is None:
         from .agent_definition import current
         args.max_steps = current().harness[args.limit]
+    if args.cmd in ("dispatch", "run", "missions", "qa", "qa-deployed") and args.state != ":memory:":
+        from .trust.shadow import beside
+        with beside(args.cmd, lambda: _store(args)):       # compares the new rules, decides nothing (#303)
+            return args.fn(args)
     return args.fn(args)
 
 

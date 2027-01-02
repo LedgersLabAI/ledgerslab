@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from .providers import Transport, urllib_transport
+from .trust.shadow import saw
 
 API = "https://api.github.com"
 READ_LEVELS = {"read", "none"}
@@ -400,6 +401,27 @@ class WriteClient(InstallationClient):
         return "WriteClient(<redacted>)"
 
     def write(self, method: str, rel: str, body: dict):
+        try:
+            self._allow(method, rel, body)
+        except AppAuthError as exc:
+            if exc.status is None:       # refused here, not a failed read
+                saw(self.repo, method, rel, body, allowed=False)
+            raise
+        saw(self.repo, method, rel, body, allowed=True)
+        headers = {"Authorization": f"token {self._write_token()}",
+                   "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-runtime",
+                   "Content-Type": "application/json"}
+        status, raw = self.transport(method, API + self.base + rel, headers,
+                                     json.dumps(body).encode(), 30.0)
+        if status >= 400:
+            said = " ".join((raw or b"").decode("utf-8", "replace").split())[:160]
+            raise AppAuthError(f"GitHub {method} returned HTTP {status}" + (f": {said}" if said else ""),
+                               status)
+        return json.loads(raw) if raw else {}
+
+    def _allow(self, method: str, rel: str, body: dict) -> None:
+        """Today's gate: raises unless this write is on the list and within its limits."""
         if not any(m == method and pat.match(rel) for m, pat in self.ALLOWED):
             raise AppAuthError(f"write not allowed: {method} {rel.split('/')[1]}")
         if method == "DELETE" and re.search(r"/labels/(qa%3A|review%3A|cto%3A|needs-aj$)", rel) and not self.qa_publisher:
@@ -446,17 +468,6 @@ class WriteClient(InstallationClient):
                          and re.fullmatch(r"[0-9a-f]{40}", str(body.get("sha")))))):
             # Staging, or a task branch placed at a competition's signed winner.
             raise AppAuthError("agents may only create the staging branch or a task branch")
-        headers = {"Authorization": f"token {self._write_token()}",
-                   "Accept": "application/vnd.github+json",
-                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "ledgerslab-runtime",
-                   "Content-Type": "application/json"}
-        status, raw = self.transport(method, API + self.base + rel, headers,
-                                     json.dumps(body).encode(), 30.0)
-        if status >= 400:
-            said = " ".join((raw or b"").decode("utf-8", "replace").split())[:160]
-            raise AppAuthError(f"GitHub {method} returned HTTP {status}" + (f": {said}" if said else ""),
-                               status)
-        return json.loads(raw) if raw else {}
 
     def _write_token(self) -> str:
         """The token writes are sent with. A client may hold a separate,
