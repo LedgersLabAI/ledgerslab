@@ -268,7 +268,7 @@
       S.left = performance.now(); S.front = []; app.music("end"); if (!keepTalking) app.quiet(S.ready);
       beside.forEach((x) => { x.inert = false; }); if (app.leaving) app.leaving();
       S.home = app.globeSpot && app.globeSpot(); for (const p of S.panels) { p.home = app.panelSpot && app.panelSpot(p.id, p.box); p.from = p.at; }
-      root.classList.remove("naming"); title.classList.remove("on"); cap.classList.remove("on"); root.classList.add("leaving"); root.setAttribute("aria-hidden", "true");
+      root.classList.remove("naming"); title.classList.remove("on"); cap.classList.remove("on"); root.classList.add("leaving"); if (root.contains(document.activeElement)) document.activeElement.blur(); root.setAttribute("aria-hidden", "true");
       setTimeout(() => close(true), SETTLE);
     }
     function close(keepTalking) {

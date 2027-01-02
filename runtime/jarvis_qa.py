@@ -350,7 +350,7 @@ def _stopped(jarvis, ui) -> str:
     """Why nothing can be started or resumed now. It opens the page where that changes."""
     if not jarvis.stop_switch()["on"]:
         return ""
-    ui("navigate", href="/admin")
+    ui("section", section="admin")
     return "The kill switch is on, so QA can't start. I've opened the Control Centre: press Resume development there, then ask me again."
 
 

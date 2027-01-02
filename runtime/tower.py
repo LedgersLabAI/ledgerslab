@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
+import io
 import json
 import math
 import os
@@ -298,6 +299,8 @@ class Tower:
             }
             task["status"] = _task_status(task, task["prs"], local, now)
             blockers = [f"Label: {label}" for label in sorted(set(task["labels"]) & HOLD)]
+            blockers += [f"Pull request #{pr['number']} is labelled {label}" for pr in task["prs"]
+                         if pr["state"] == "open" for label in sorted(set(pr["labels"]) & HOLD)]
             for dep in task["dependencies"]:
                 # Runtime gates on completed dependencies. An unobserved node
                 # is neither falsely shown as complete nor dropped.
@@ -589,12 +592,23 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def log_message(self, fmt, *args):
             return
 
-        def _reply(self, status, content_type, body, framed=False):
-            """``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
+        def _reply(self, status, content_type, body, cached=False, framed=False):
+            """``cached``: a file the browser may keep, asking each time whether it has
+            changed. Without the session that ask is refused, like any other request.
+            ``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
+            tag = None
+            if cached and status == 200:
+                tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+                # A proxy that compresses the answer marks the tag as weak (W/).
+                if tag in [t.strip().removeprefix("W/") for t in self.headers.get("If-None-Match", "").split(",")]:
+                    status, body = 304, b""
             self.send_response(status)
             self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            if status != 304:
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-cache" if tag else "no-store")
+            if tag:
+                self.send_header("ETag", tag)
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; base-uri 'none'; "
@@ -648,6 +662,23 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def do_GET(self):
             return self._watched(self._get)
 
+        def do_HEAD(self):
+            """The headers a page would have, for uptime checks. The API and the sign-in
+            steps have no such answer: reading one can stream, or use up a sign-in."""
+            if urlsplit(self.path).path.startswith(("/api/", "/auth/")):
+                self.close_connection = True
+                self.send_response(405)
+                self.send_header("Allow", "GET, POST")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            wire, self.wfile = self.wfile, io.BytesIO()
+            try:
+                self._watched(self._get)
+            finally:
+                answer, self.wfile = self.wfile.getvalue(), wire
+            wire.write(answer.partition(b"\r\n\r\n")[0] + b"\r\n\r\n")
+
         def do_POST(self):
             return self._watched(self._post)
 
@@ -661,6 +692,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             host = self.headers.get("Host", "").partition(":")[0].lower()
             return host in allowed_hosts and self.headers.get("Sec-Fetch-Site") not in (
                 "cross-site", "same-site")
+
+        def _page_visit(self, path):
+            """Someone following a link here from another site, such as chat or email: a
+            whole-tab visit to one of the pages. Pages hold no data of their own; the
+            API, every file and every POST still refuse other sites. The session cookie
+            is SameSite=Strict, so this request arrives signed out."""
+            host = self.headers.get("Host", "").partition(":")[0].lower()
+            return (host in allowed_hosts and self.command == "GET"
+                    and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                    and self.headers.get("Sec-Fetch-Dest") == "document"
+                    and assets.get(path, ("", ""))[1].endswith(".html"))
 
         def _person(self):
             """The person signed in with GitHub or Google (team sign-in), with their
@@ -771,8 +813,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if host not in allowed_hosts:
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/auth/status":
+                # The sign-in page asks this from our own site, so a session its visit came without is seen here.
+                known = self._trusted() and (self._signed_in() or self._member())
                 return self._json(200, {**{name: bool(team and team.get(name)) for name in ID_COLUMN},
-                                        "signup": bool(team and team.get("signup"))})
+                                        "signup": bool(team and team.get("signup")),
+                                        **({"signed_in": True} if known else {})})
             if parsed.path == "/auth/github/link":
                 return self._link_github()
             _, _, provider, *rest = parsed.path.split("/")
@@ -960,7 +1005,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 # The provider sends the person back cross-site: checked by host, a
                 # one-time state bound to this browser, and PKCE instead.
                 return self._provider_signin(parsed)
-            if not self._trusted():
+            if not self._trusted() and not self._page_visit(parsed.path):
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/healthz":
                 return self._json(200, {"ok": True})
@@ -993,7 +1038,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return None
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
-                return self._reply(200, kind, (ASSETS / file).read_bytes(), framed=parsed.path == "/admin")
+                return self._reply(200, kind, (ASSETS / file).read_bytes(), cached=not file.endswith(".html"),
+                                   framed=parsed.path == "/admin")
             if parsed.path.startswith("/api/jarvis/"):
                 return self._jarvis_get(parsed)
             if parsed.path == "/api/overview":

@@ -617,27 +617,34 @@
   const running = (t) => isOpen(t) && (t.phase || {}).state === "working";
   // Projects whose issues and pull requests have never been read. With none read, every count of them is unknown, not zero.
   const unreadProjects = () => state.projects.filter((p) => (!project || p.name === project) && p.status !== "not authorised" && !p.fetched_at);
+  // Every pull request on GitHub, linked to a task or not. Null when any project's couldn't be counted.
+  const pullTotals = () => {
+    const read = state.projects.filter((p) => (!project || p.name === project) && p.fetched_at);
+    return read.length && read.every((p) => p.pulls) ? {open: read.reduce((n, p) => n + p.pulls.open, 0), merged: read.flatMap((p) => p.pulls.merged)} : null;
+  };
+  // What part of a spend figure is a worst case for calls that never reported a cost.
+  const guessed = (w) => (w && w.estimated_usd >= .005 ? `, ${usd(w.estimated_usd)} of it estimated` : "");
   const nothingRead = () => !state.projects.some((p) => (!project || p.name === project) && p.fetched_at);
   function minis() {
-    const all = tasks(), att = all.filter(needsYou), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
-    const pulls = prs().filter((p) => p.state === "open"), merged = prs().filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= nowS() - 7 * 86400);
+    const all = tasks(), att = all.filter(needsYou), yours = pullsForYou(), stuck = all.filter(TASK_FILTERS.blocked[1]), busy = all.filter(running), open = all.filter(isOpen);
+    const pulls = prs().filter((p) => p.state === "open"), totals = pullTotals(), merged = totals ? totals.merged.map(isoTs).filter((t) => t >= nowS() - 7 * 86400) : [];
     const row = (t) => ({text: `${t.number} ${t.title}`}), team = agents(), on = team.filter((a) => a.availability === "working");
     const reads = qaBoard ? qaBoard.projects.filter((v) => v.status === "connected" && !v.waiting) : [], checks = reads.flatMap((v) => v.pulls), person = checks.filter((p) => p.state === "person" || p.state === "unfinished"), now = checks.filter((p) => p.state === "reviewing"), fix = checks.filter((p) => p.state === "changes");
     const led = control && control.ledger, week = led && led.status === "connected" ? led.windows.week : null, cap = week && led.budgets.find((b) => b.window === "week" && b.scope === "overall");
-    const days = Array.from({length: 7}, (_, i) => merged.filter((p) => { const ago = Math.floor((nowS() - isoTs(p.merged)) / 86400); return ago === 6 - i; }).length), most = Math.max(1, ...days);
+    const days = Array.from({length: 7}, (_, i) => merged.filter((t) => Math.floor((nowS() - t) / 86400) === 6 - i).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
-    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised");
+    const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised"), dark = unreadProjects();
     const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
-      {page: "needs-you", name: "Needs you", big: count(att.length), small: about(att.length ? "waiting for your answer" : "nothing waiting"), rows: att.slice(0, 3).map(row), loud: att.length ? 2 : 1},
+      {page: "needs-you", name: "Needs you", big: count(att.length + yours.length), small: about(att.length + yours.length ? "waiting for your answer" : qaBoard ? "nothing waiting" : "no task waiting"), rows: [...att, ...yours].slice(0, 3).map(row), loud: att.length + yours.length ? 2 : 1},
       {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
         rows: on.length ? on.map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.current ? (FN[a.current.function] || "working").toLowerCase() + " #" + a.current.number : "working"}`})) : [...team].sort((x, y) => y.completed - x.completed).slice(0, 1).map((a) => ({logo: LOGO[vendorOf(a)], text: `${who(a)}, ${a.completed} passed`}))},
       {page: "tasks", name: "Work", big: count(open.length), small: about(`open, ${stuck.length ? stuck.length + " blocked" : busy.length ? busy.length + " running" : "none blocked"}`), rows: (stuck.length ? stuck : open).slice(0, 3).map(row), loud: 1},
       {page: "qa", name: "QA reviews", big: reads.length ? String(checks.length) : "Unknown", small: !reads.length ? "not read yet" : person.length ? `${person.length} for you to decide` : now.length ? `${now.length} being checked` : fix.length ? `${fix.length} need changes` : checks.length ? "none being checked" : "nothing to check", rows: [...person, ...now, ...fix].slice(0, 3).map((p) => ({text: `${p.number} ${(QA_STATE[p.state] || [p.state])[0].toLowerCase()}`})), loud: person.length ? 2 : 1},
-      {page: "prs", name: "Pull requests", big: count(pulls.length), small: about("open now"), rows: pulls.slice(0, 4).map(row), loud: 1},
-      {page: "replay", name: "History", big: count(merged.length), small: about("merged in 7 days"), bars: unread ? null : days.map((n) => n / most), loud: 0},
-      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
-      {page: "projects", name: "Projects", big: String(linked.length), small: unread && linked.length ? "can’t be read" : "connected", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
+      {page: "prs", name: "Pull requests", big: totals ? count(totals.open) : "Unknown", small: about(totals ? `open now, ${pulls.length} linked to a task` : "couldn’t be counted"), rows: pulls.slice(0, 4).map(row), loud: 1},
+      {page: "replay", name: "History", big: totals ? count(merged.length) : "Unknown", small: about(totals ? "merged in 7 days" : "merges couldn’t be counted"), bars: unread || !totals ? null : days.map((n) => n / most), loud: 0},
+      {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}${guessed(week)}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
+      {page: "projects", name: "Projects", big: String(linked.length - dark.length), small: dark.length ? `read from GitHub, ${dark.length} can’t be` : "read from GitHub", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
       {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
       {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
@@ -646,7 +653,7 @@
   }
   function renderHome() {
     if (!state) { Home.health(stateError ? "bad" : "", stateError ? "Can’t reach Quadrahelm" : "Connecting…"); return; }
-    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length;
+    const list = minis(), stopped = list.some((m) => m.loud === 3), n = tasks().filter(needsYou).length + pullsForYou().length;
     Home.show(list);
     // Old news is said first: everything else on the screen depends on it.
     if (!stateError && nothingRead()) Home.health("bad", ((state.sources || {}).why || {}).github || "GitHub can’t be read");
@@ -720,6 +727,9 @@
   const GOES = {staging: ["staging, not live", ""], live: ["the live version", "warn"], other: ["its own base branch", ""]};
   const awaiting = (d) => (d ? d.projects.flatMap((v) => v.pulls.map((p) => ({...p, project: v.project}))) : []).filter((p) => ["passed", "advisory", "person"].includes(p.state) && !p.draft)
     .sort((a, b) => (b.state === "passed") - (a.state === "passed") || (b.merge === "ready") - (a.merge === "ready"));
+  // The ones no task card on "Needs you" already speaks for.
+  const pullsForYou = () => { const said = new Set(tasks().filter(needsYou).flatMap((t) => t.prs.map((p) => t.project + "#" + p.number)));
+    return awaiting(qaBoard).filter((p) => (!project || p.project === project) && !said.has(p.project + "#" + p.number)); };
   PAGES.merge = {title: "Ready to merge", sub: "A merge can only be reversed with a new change, so I always ask first.", mount(root) {
     const body = h("div", {class: "stack"}, stateBox("Reading GitHub…")); let gone = false; root.append(body);
     const line = (name, [text, tone]) => h("div", {class: "sg-row"}, h("b", {text: name}), badge(text, tone));
@@ -1001,15 +1011,16 @@
       const tab = r.q.get("tab") || "decisions";
       const head = h("div", {class: "toolbar"}), body = h("div", {class: "stack"});
       root.append(head, body);
+      if (!qaBoard) readHome();      // the pull requests come from QA's results
       return {
         update() {
           if (!needState(body)) return;
           const ts = tasks();
-          const decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
+          const pulls = pullsForYou(), decisions = ts.filter(decision), warnings = ts.filter((t) => needsYou(t) && !decision(t));
           const signals = (state.signals || []).filter((x) => !project || !x.project || x.project === project);
           const security = ts.filter((t) => needsYou(t) && SECURITY.test(securityText(t)));
           const proposals = state.proposals || [];
-          const tabs = {decisions: ["Decisions", decisions.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
+          const tabs = {decisions: ["Decisions", decisions.length + pulls.length], warnings: ["Warnings", warnings.length], security: ["Security", security.length], signals: ["Signals", signals.length], proposed: ["Proposed", proposals.length]};
           head.replaceChildren(h("div", {class: "chips"}, Object.entries(tabs).map(([k, [label, n]]) =>
             h("a", {class: "chip" + (k === tab ? " on" : ""), href: link("needs-you", {tab: k})}, label, h("em", {text: n})))));
           body.replaceChildren();
@@ -1027,9 +1038,11 @@
             body.append(signals.length ? h("ul", {class: "items"}, signals.map(signalItem)) : stateBox("No stalls, failed runs, bottlenecks or repeated rejections noticed."));
             return;
           }
+          if (tab === "decisions" && pulls.length) body.append(panel("Pull requests for you", {more: ["Open", link("merge")]}, h("div", {class: "drows"}, pulls.map((p) =>
+            drillRow(recordHref("qa", p.project + "#" + p.number), p.title, `Pull request ${p.number} · ${p.project}`, badge(p.state === "passed" ? "passed QA" : "you decide", p.state === "passed" ? "good" : "warn"))))));
           const list = tab === "decisions" ? decisions : tab === "warnings" ? warnings : security;
           if (tab === "security") body.append(h("p", {class: "muted", text: "Items whose reason or reviewer findings mention security, secrets, credentials, permissions or vulnerabilities. Quadrahelm matches the text; it does not run its own security scan."}));
-          if (!list.length) { body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
+          if (!list.length) { if (tab !== "decisions" || !pulls.length) body.append(stateBox(tab === "decisions" ? "No decisions are waiting for you." : tab === "warnings" ? "No warnings." : "No security concerns are reported in the current tasks.")); return; }
           for (const t of list) body.append(decisionCard(t));
         },
       };
@@ -1126,7 +1139,7 @@
     const stat = (k, val) => h("div", {class: "stat-box"}, h("span", {text: k}), h("b", {class: "mono", text: val}));
     const card = h("article", {class: "glass agent-card " + a.availability},
       h("header", {}, v ? vav(v, 48) : null,
-        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: v ? vendorName(v) : a.label})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
+        h("div", {class: "who"}, h("h3", {}, h("a", {href: agentHref(a.peer), text: (v ? vendorName(v) : a.label) + (a.peer.startsWith("unidentified-") ? ", unidentified" : "")})), h("span", {class: "muted", text: v ? `${COMPANY[v]} · ${a.peer}` : a.peer})),
         badge(a.availability === "working" ? (FN[(a.current || {}).function] || "Working") : "Ready", a.availability === "working" ? "live" : "")),
       ((cur, ct) => cur && ct ? h("a", {class: "doing", href: taskHref(ct), title: "See what it is doing"}, `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title} →`)
         : h("p", {class: "doing", text: cur ? `#${cur.number} · ${(FN[cur.function] || cur.function).toLowerCase()} · ${cur.title}` : `Free to deploy · last active ${ago(a.last_active)}`}))(a.current, a.current && state.tasks.find((x) => x.id === a.current.task)),
@@ -1315,7 +1328,7 @@
     mount(root, r) {
       let q = (r.q.get("q") || "").toLowerCase(), gone = false;
       const body = h("div", {class: "stack"});
-      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task). Review and merging happen on GitHub; merges to main stay with you."}));
+      root.append(h("div", {class: "toolbar"}, searchBox("Search by number, title or branch…", q, (v) => { q = v; draw(); })), body, h("p", {class: "muted", text: "Pull requests Quadrahelm links to a task (up to two per task); QA reviews lists every open one. Review and merging happen on GitHub; merges to main stay with you."}));
       function row(p) {
         const task = state.tasks.find((t) => t.project === p.project && t.prs.some((x) => x.number === p.number)), qa = qaRow(p.project + "#" + p.number);
         const yours = p.state === "open" && !p.draft && ((task && needsYou(task)) || (qa && ["passed", "advisory", "person"].includes(qa.state)));
@@ -1674,12 +1687,12 @@
     const week = !ok ? null : project ? {committed_usd: pRow ? pRow.committed_usd || 0 : 0} : led.windows.week;
     const capRow = ok ? led.budgets.find((b) => b.window === "week" && b.scope === (project ? "project:" + project : "overall")) : null;
     const since = nowS() - 7 * 86400;
-    const merged = state ? state.prs.filter(inProject).filter((p) => p.state === "merged" && (isoTs(p.merged) || 0) >= since).length : null;
+    const totals = state && pullTotals(), merged = totals ? totals.merged.filter((t) => isoTs(t) >= since).length : null;
     const redone = state ? journal().filter((r) => (r.action === "rejected" || r.action === "failed") && (r.ts || 0) >= since).length : null;
     const tile = (label, value, note, href) => h(href ? "a" : "article", {class: "glass stat", href}, h("h3", {text: label}), h("div", {class: "big mono", text: value}), h("small", {text: note}));
     return h("div", {class: "card-grid"},
-      tile("This week", week ? usd(week.committed_usd) : "unknown", !week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`),
-      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "work not loaded yet" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
+      tile("This week", week ? usd(week.committed_usd) : "unknown", (!week ? "this host has not received the ledger" : capRow ? `of ${usd(capRow.limit_usd)} ${project ? "for " + project : "overall"}` : `no weekly budget set${project ? " for " + project : ""}`) + guessed(week)),
+      tile("Per merged change", week && merged ? usd(week.committed_usd / merged) : "unknown", merged == null ? "merges couldn’t be counted" : merged ? `${plural(merged, "change")} merged in 7 days` : "no change merged in 7 days"),
       tile("Failed or redone", redone == null ? "unknown" : String(redone), redone == null ? "work not loaded yet" : "rejected or failed attempts in 7 days, counted, never hidden", link("journal", {f: "rejected"})),
       tile("Key limit left", "unknown", "set at OpenRouter, unchanged; not read here"));
   }
@@ -1712,6 +1725,9 @@
           fill.style.width = Math.max(1, Math.min(100, Math.round(100 * (p.committed_usd || 0) / maxP))) + "%";
           return h("a", {class: "sp-row", href: link("calls", {project: p.project})}, h("b", {text: p.project}), h("span", {class: "sp-bar"}, fill), h("span", {class: "mono muted", text: `${usd(p.committed_usd)}${b ? " / " + usd(b.limit_usd) : ""} · ${p.calls} calls`})); })
           : [h("p", {class: "muted", text: "No project spend this week."})];
+        // Calls no project can be charged for, such as the assistant's own answers.
+        const loose = led.windows.week.calls - led.projects.reduce((n, p) => n + p.calls, 0);
+        if (loose > 0) byProject.push(h("div", {class: "sp-row"}, h("b", {text: "no project"}), h("span", {class: "sp-bar"}), h("span", {class: "mono muted", text: `${usd(Math.max(0, led.windows.week.committed_usd - led.projects.reduce((n, p) => n + (p.committed_usd || 0), 0)))} · ${plural(loose, "call")}`})));
         const byModel = led.models.length ? h("div", {class: "table-wrap"}, h("table", {class: "data responsive"}, h("thead", {}, h("tr", {}, ["Model", "Spend", "Calls", "Error rate", "p50"].map((x) => h("th", {text: x})))),
             h("tbody", {}, led.models.map((m) => { const v = vendorOf({vendor: String(m.model).split("/")[0]});
               return h("tr", {}, h("td", {}, h("span", {class: "who-link"}, v ? vav(v, 24) : null, h("a", {class: "rec mono", href: link("calls", {model: m.model}), text: m.model}))), h("td", {"data-label": "Spend", class: "mono", text: usd(m.committed_usd)}), h("td", {"data-label": "Calls", text: m.calls}),
@@ -2112,7 +2128,7 @@
         }));
         const rest = ps.length - on.length;
         others.replaceChildren(...(!on.length ? ["Nothing connected. Connect GitHub to pick repositories."] : []),
-          ...(rest ? [`${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
+          ...(rest ? [`${on.length ? "" : " "}${plural(rest, "repository", "repositories")} shared on GitHub but not connected. `, h("a", {href: link("connect-github"), text: "Connect " + (rest === 1 ? "it" : "them")})] : []));
         others.hidden = !rest && !!on.length;
       }
       function drawDetail() {
@@ -2870,6 +2886,7 @@
             row("Runs", actions.length && actions.every((v) => v === "connected") ? "ok" : "warn", actions.length ? (actions.every((v) => v === actions[0]) ? actions[0] : Object.entries(s.actions).map(([k, v]) => `${k}: ${v}`).join(", ")) : "unknown", "GitHub Actions jobs per project."),
             row("Ledger", s.ledger === "connected" ? "ok" : "warn", s.ledger || "unknown", why.ledger || "Spending and model usage from the runtime."),
             row("Controls", s.controls === "confirmed" ? "ok" : "warn", s.controls || "unknown", why.controls || "Whether Control Centre changes reach the hosted runners."),
+            ...(why.storage ? [row("Storage", "warn", "at risk", why.storage)] : []),
             row("Writes", s.writes === "enabled" ? "ok" : "warn", s.writes || "unknown", why.writes || "Task creation, labels and replies on GitHub."),
             row("Assistant", state.capabilities.assistant ? "ok" : "warn", s.assistant || "unknown", why.assistant || "Free-form questions beyond the built-in commands."));
           caps.replaceChildren(dl([

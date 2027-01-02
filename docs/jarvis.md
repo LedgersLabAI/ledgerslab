@@ -347,7 +347,7 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
 | `LEDGERSLAB_JARVIS_DB` | setting | Event history file; defaults next to the ledger. On a host without a persistent disk history restarts empty and refills from GitHub |
 | `LEDGERSLAB_APP_ID`, `LEDGERSLAB_APP_PRIVATE_KEY` | setting, secret | The Ledger’s Lab GitHub App, for Missions. Without them the Missions section says the App is not configured |
 | `LEDGERSLAB_APP_SLUG` | setting | Optional. The App’s URL name, for the *Connect a repository* link |
-| `LEDGERSLAB_TENANT_ROOT` | setting | Where connections and missions are stored (default `.ledgerslab`). On Render’s free plan use `/tmp/tenants`; it is lost on redeploy |
+| `LEDGERSLAB_TENANT_ROOT` | setting | Where connections and missions are stored. Hosted mode defaults to a `tenants` folder beside the ledger; other commands default to `.ledgerslab`. Keep it on the ledger’s disk: anywhere else, such as `/tmp`, is lost at the next release, and Settings says so |
 | `JARVIS_MISSIONS=off` | setting | Hide Missions |
 | `Quadrahelm=off` | setting | Serve the classic Tower instead |
 
