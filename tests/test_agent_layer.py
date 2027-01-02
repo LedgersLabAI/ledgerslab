@@ -237,7 +237,7 @@ def test_big_teams_say_why_when_the_layer_is_down(tmp_path, command, answer, rea
         for name, value in {**ENV, "LEDGERSLAB_PAID_CALLS": "enabled"}.items():
             m.setenv(name, value)
         m.setattr("runtime.providers.no_redirect_transport", layer)
-        m.setattr(elastic_cli, "setup", lambda env: SimpleNamespace(
+        m.setattr(elastic_cli, "setup", lambda env, **kw: SimpleNamespace(
             policy=BudgetPolicy(weekly_usd=300.0, agents_weekly_usd=50.0)))
         for name, value in {"_dispatch": ("run", 1), "_issue": {"number": 1}, "_signed_plan": signed,
                             "_live": None, "_reserve": 1.0}.items():

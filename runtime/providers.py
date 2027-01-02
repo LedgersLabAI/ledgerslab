@@ -563,6 +563,8 @@ def choosing_models(choice, company=None):
 
 
 COMPANY_CREDIT = "company_credit"       # the Layer: the pinned company's account is out of credit
+# How long a maker whose account can't pay is left alone before it is asked first again.
+MAKER_REST_S = 600.0
 
 
 class AJLayerProvider(Provider):
@@ -615,6 +617,10 @@ class AJLayerProvider(Provider):
             raise ValueError("a resold model is named vendor/model, by the pinned vendor")
         self.tier, self.reseller, self.effort = tier, reseller, effort
         self.pin, self.model_pin, self.encoded = pin, model_pin, encoded
+        # (reseller, its name for the same model, effort): asked when the maker's own account
+        # can't pay. ``_maker_rests`` is when the maker is asked first again.
+        self.spare: tuple[str, str, str | None] | None = None
+        self._maker_rests = 0.0
         parts = urlsplit((base_url or "").strip())
         if parts.scheme != "https" or not parts.hostname or parts.query or parts.fragment:
             raise ValueError("AJ_LLM_LAYER_URL must be an https:// address")
@@ -656,22 +662,41 @@ class AJLayerProvider(Provider):
         return f"https://{self.host}{self.base_path}{path}"
 
     def _request(self, system, messages, max_tokens):
+        """One call. When the maker's own account refused it before any model was asked, the
+        same model is asked for once more, from the company that resells it. Nothing was
+        billed for the refusal, so the call's one reservation still covers it."""
+        own = (self.reseller, self.model_pin, self.effort)
+        if self.spare and time.monotonic() < self._maker_rests:
+            return self._ask_layer(system, messages, max_tokens, self.spare)
+        try:
+            return self._ask_layer(system, messages, max_tokens, own)
+        except ProviderError as exc:
+            if not self.spare or not getattr(exc, "maker_cannot_pay", False):
+                raise
+            log.warning("%s: its maker's account can't be used on the AJ LLM Layer now; asking %s for it",
+                        self.model, self.spare[0])
+        self._maker_rests = time.monotonic() + MAKER_REST_S
+        return self._ask_layer(system, messages, max_tokens, self.spare)
+
+    def _ask_layer(self, system, messages, max_tokens, route):
+        # The route is this thread's own: another thread's call may be on the other one.
+        self._last.route = reseller, model_pin, effort = route
         self._last.cost, self._last.vendor, self._last.call_id = None, None, None
         self._last.answered = None
         payload = {"system": system, "messages": messages, "tier": self.tier,
                    "data_class": self.data_class, "purpose": self.purpose,
                    "max_tokens": max_tokens,
                    "timeout_seconds": max(1.0, min(self.timeout - 2.0, 600.0))}
-        if self.effort:
-            payload["effort"] = self.effort
+        if effort:
+            payload["effort"] = effort
         if self.person_chooses:
             payload.update(next(c["sends"] for c in MODEL_CHOICES if c["id"] == model_choice()))
             if company_choice() and not self.pin:
                 payload["providers"] = [company_choice()]
         if self.pin:
-            payload["providers"] = [self.reseller or self.LAYER_NAMES.get(self.pin, self.pin)]
-            if self.model_pin:
-                payload["model"] = self.model_pin
+            payload["providers"] = [reseller or self.LAYER_NAMES.get(self.pin, self.pin)]
+            if model_pin:
+                payload["model"] = model_pin
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
         if self.encoded:
             headers["X-AJ-Body-Encoding"] = "base64"
@@ -691,6 +716,7 @@ class AJLayerProvider(Provider):
                 error.limit = "layer_app_week"       # every model here is paid under it
             elif data["error"] == "quota" and self.pin:
                 error.limit = COMPANY_CREDIT         # this company's own account; the others still answer
+                error.reseller = getattr(self._last, "route", (self.reseller,))[0]   # or the reseller's
             tries = [t["outcome"] for t in data["attempts"]]
             free = data["error"] in self.UNBILLED and all(
                 t in self.UNBILLED or t.startswith("skipped:") for t in tries)
@@ -698,6 +724,7 @@ class AJLayerProvider(Provider):
             return
         if free:
             error.possibly_billed = False
+            error.maker_cannot_pay = data["error"] in ("quota", "auth", "not_configured")
 
     def _encode(self, body):
         # The edge in front of the Layer refuses bodies that hold SQL or shell
@@ -705,6 +732,7 @@ class AJLayerProvider(Provider):
         return base64.b64encode(body) if self.encoded else body
 
     def _parse(self, data):
+        reseller, model_pin, _ = getattr(self._last, "route", None) or (self.reseller, self.model_pin, None)
         call_id = data.get("call_id")
         if isinstance(call_id, str) and re.fullmatch(r"call_[a-f0-9]{24}", call_id):
             self._last.call_id = call_id
@@ -717,7 +745,7 @@ class AJLayerProvider(Provider):
         vendor = data.get("provider")
         if isinstance(vendor, str) and re.fullmatch(r"[a-z0-9_-]{1,40}", vendor):
             # A resold model counts as its maker's only when the reply names that exact model.
-            resold = self.reseller and vendor == self.reseller and data.get("model") == self.model_pin
+            resold = reseller and vendor == reseller and data.get("model") == model_pin
             self._last.vendor = self.pin if resold else self.VENDOR_NAMES.get(vendor, vendor)
             model, how = data.get("model"), data.get("selection")
             self._last.answered = {
@@ -730,8 +758,8 @@ class AJLayerProvider(Provider):
             # from another vendor, or from an unnamed one, is never used.
             refused = ProviderError(f"the Layer answered from {self._last.vendor or 'an unnamed provider'}, "
                                     f"not the pinned {self.pin}")
-        elif self.model_pin and data.get("model") != self.model_pin:
-            refused = ProviderError(f"the Layer answered from another model, not the pinned {self.model_pin}")
+        elif model_pin and data.get("model") != model_pin:
+            refused = ProviderError(f"the Layer answered from another model, not the pinned {model_pin}")
         elif self.person_chooses and company_choice() and vendor != company_choice():
             refused = ProviderError(f"{ANOTHER_COMPANY} {self._last.vendor or 'an unnamed provider'}")
         if refused is not None:

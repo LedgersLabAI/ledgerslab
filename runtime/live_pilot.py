@@ -1318,7 +1318,8 @@ def advance_pilot(gh, load_providers, store, login, project, number, digest, aut
                                   "failure": "BudgetRefused", "budget": refused})
             result = Result(ERROR, summary="BudgetRefused")
         except Exception as exc:
-            runner.events.append({"stage": handoff.stage, "status": "error", "failure": type(exc).__name__})
+            runner.events.append({"stage": handoff.stage, "status": "error", "failure": type(exc).__name__,
+                                  "vendor": peer.vendor})       # or its record says only "no signed result"
             result = Result(ERROR, summary=type(exc).__name__)
         if result.outcome != PASS:
             out["stage_failed"] = handoff.stage

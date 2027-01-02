@@ -529,7 +529,9 @@ merge comment names the tasks whose lessons were used.
 
 Findings that read like standing policy (dependencies, installing packages,
 skipping or disabling tests or CI, workflows, permissions, secrets, tokens,
-budgets, "always", "never", "for all future" rules) are not recorded. This
+budgets, "always", "never", "for all future" rules) are not recorded. When the
+team's own reviewer sent a change back, only the sentences that read like that
+are left out, and the rest of the finding is kept. This
 filter is defence in depth only, since wording can evade it; the human
 confirmation is the control. Duplicate lessons are recorded once.
 

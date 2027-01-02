@@ -2380,7 +2380,8 @@ def refused_payment(exc) -> bool:
 
 def payer(exc) -> str:
     from .providers import COMPANY_CREDIT
-    return "its own company" if getattr(exc, "limit", "") == COMPANY_CREDIT else "OpenRouter"
+    resold = getattr(exc, "reseller", None)
+    return "its own company" if getattr(exc, "limit", "") == COMPANY_CREDIT and not resold else "OpenRouter"
 
 
 def no_credit(exc) -> bool:

@@ -722,6 +722,8 @@ def _commands(monkeypatch, hub, *, work=None, week=100.0, on_call=None, **policy
     monkeypatch.setattr(cli, "setup", lambda env: ctx)
     if work:
         monkeypatch.setattr(cli, "_agent_fn", lambda *a, **k: work)
+    start = cli.setup
+    monkeypatch.setattr(cli, "setup", lambda env, **kw: start(env))    # merge says it runs no tests
     return cli, ctx
 
 

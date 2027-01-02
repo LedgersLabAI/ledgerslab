@@ -15,6 +15,8 @@ Before anything is spent, free requests to the Layer check that:
 - each model is on sale there, with a key and a price. The maker is asked first,
   then OpenRouter inside the Layer. A model with neither is left out and named.
 
+A model both of them sell is bought from OpenRouter while its maker's account can't pay.
+
 Private repositories never come through here (``qa_repos.layer_providers``): their
 code goes only to the companies AJ approved for it.
 """
@@ -77,10 +79,12 @@ def for_turns(provider):
     one turn to the next, so at medium effort it can pay to work out the same fix on every
     turn: in the fix of #451 (1 Jan 2027) about three quarters of what it was billed for
     as output never appeared in a reply. Reviewers keep their effort."""
-    if not isinstance(provider, AJLayerProvider) or provider.effort in (None, "low"):
+    if not isinstance(provider, AJLayerProvider) or {provider.effort, *(provider.spare or ())[2:]} <= {None, "low"}:
         return provider
     calm = copy.copy(provider)
     calm.effort = "low"
+    if calm.spare:
+        calm.spare = (*calm.spare[:2], "low")
     return calm
 
 
@@ -166,10 +170,12 @@ def check_limit(data: dict, weekly_usd: float | None) -> None:
                          f"(${weekly_usd:g})")
 
 
-def on_sale(probe: AJLayerProvider, model: str) -> tuple[str, str, tuple[float, float]] | None:
-    """(company, its name for the model, price per million tokens) from the
-    maker, else from OpenRouter inside the Layer. None: neither can sell it now."""
+def on_sale(probe: AJLayerProvider, model: str) -> list[tuple[str, str, tuple[float, float]]]:
+    """(company, its name for the model, price per million tokens): the maker first, then
+    OpenRouter inside the Layer. The Layer calls a model ready while its maker's account is
+    out of credit, so the second is kept for when the first can't pay. Empty: nobody sells it now."""
     vendor, _, name = model.partition("/")
+    found = []
     for company, asked in ((AJLayerProvider.LAYER_NAMES.get(vendor, vendor), name), ("openrouter", model)):
         query = urlencode({"provider": company, "search": asked, "ready": "true", "limit": 1000})
         for row in _get(probe, f"/v1/supermarket?{query}").get("models") or []:
@@ -177,8 +183,9 @@ def on_sale(probe: AJLayerProvider, model: str) -> tuple[str, str, tuple[float, 
                 continue
             price = _amount(row.get("input_per_m")), _amount(row.get("output_per_m"))
             if row.get("ready") is True and None not in price:
-                return company, asked, price
-    return None
+                found.append((company, asked, price))
+                break
+    return found
 
 
 def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS, purpose: str = "",
@@ -200,10 +207,12 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
     watch, team = Watch(probe), Team([])
     for model in models:
         found = on_sale(probe, model)
-        if found is None:
+        if not found:
             team.left_out.append(model)
             continue
-        company, asked, price = found
+        company, asked, _ = found[0]
+        # Either may answer, so the dearer one is reserved.
+        price = [max(each[2][i] for each in found) for i in (0, 1)]
         budget.prices[(AJLayerProvider.name, model)] = (
             PINNED_ATTEMPTS * price[0],
             PINNED_ATTEMPTS * price[1] * OUTPUT_ROOM.get(model.partition("/")[0], 1))
@@ -216,6 +225,8 @@ def layer_team(env, budget, transport=None, *, sleep=None, setting: str = MODELS
             reseller=company if company == "openrouter" else None, timeout=CALL_TIMEOUT_S,
             effort=MAKER_EFFORT.get(company, EFFORT) if medium else None, **kw)
         provider.watch = watch
+        if len(found) > 1:
+            provider.spare = (found[1][0], found[1][1], EFFORT if medium else None)
         team.providers.append(provider)
     if len(team.providers) < least:
         raise ValueError(f"the AJ LLM Layer can sell too few of {setting} now. Not available: "

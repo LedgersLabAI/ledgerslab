@@ -2213,6 +2213,12 @@ def main(argv=None) -> int:
     def _elastic(a):
         if a.elastic_cmd in ("plan", "status", "simulate"):
             return __import__("runtime.elastic", fromlist=["cli"]).cli(a)
+        from .autonomous import SettingsError, apply, settings
+        try:
+            apply(settings())   # the single LEDGERSLAB control, as the agent pipeline reads it
+        except SettingsError as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            return 2
         return __import__("runtime.elastic_cli", fromlist=["cli"]).cli(a)
     s.set_defaults(fn=_elastic)
     for name, fn in (("stop", cmd_stop), ("resume", cmd_resume)):

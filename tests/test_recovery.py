@@ -620,6 +620,13 @@ def test_a_budget_refusal_is_costed_signed_and_paused_and_resumes_at_the_same_st
     handoff = Handover(signed)
     assert handoff.stage == "review:1" and handoff.attempts["review:1"] == []
     assert handoff.spent_usd >= signed[-1]["usd"] and handoff.head
+    # A stage that crashes says so, not "no signed result", which hid an empty account (#356).
+    def crashes(*_):
+        raise RuntimeError("the details stay out of the record")
+    monkeypatch.setattr(PilotRunner, "_run_stage", crashes)
+    assert advance()["stage_failed"] == "review:1"
+    last = Journal(gh, 7, task_digest(REPO, api.issues[7]), LOGIN, SECRET).read()[-1]
+    assert (last["action"], last["reason"]) == ("failed", "a runtime error")
     # Once the budget allows it, the same stage resumes and the task merges.
     monkeypatch.setattr(PilotRunner, "_run_stage", real)
     out = advance()
