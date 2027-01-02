@@ -13,6 +13,7 @@ commands that the customer writes, beside keys that aren't theirs.
 """
 from __future__ import annotations
 
+import logging
 import re
 from functools import partial
 
@@ -263,8 +264,8 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             else:
                 qa.barred.discard((name, rec["issued_at"]))
             asked[key] = now
-        except Exception:  # noqa: BLE001, S112  one repository's trouble never hides another's
-            continue
+        except Exception as exc:  # noqa: BLE001  one repository's trouble never hides another's
+            logging.getLogger("ledgerslab").warning("who administers a customer's repository couldn't be checked: %s", type(exc).__name__)
     for key in set(asked) - live:
         del asked[key]
     return stopped

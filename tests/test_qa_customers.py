@@ -490,6 +490,28 @@ def test_a_pause_that_cannot_be_sent_never_wakes_qa_and_is_sent_later(world, own
     assert state(world) == "paused" and len(woken) == 1 and not world.host.barred
 
 
+def test_a_pause_that_failed_is_sent_at_the_next_look(world, owned):  # noqa: F811
+    """Within the hour, so it is that pause being tried again and not the next hourly question."""
+    owned.level["sam"] = "none"
+    publish, woken = world.host.channel.publish, []
+    world.host.channel.wake = woken.append
+
+    def refuse(rec):
+        raise OSError
+    world.host.channel.publish = refuse
+    world.host.tick()
+    world.host.channel.publish = publish
+    world.at += qd.WATCH_S
+    world.host.tick()
+    assert state(world) == "paused" and woken == []
+
+
+def test_a_check_that_fails_is_logged_without_the_repositorys_name(world, owned, monkeypatch, caplog):  # noqa: F811
+    monkeypatch.setattr(world.host, "administers", lambda *a: {}["missing"])
+    world.host.tick()
+    assert "couldn't be checked: KeyError" in caplog.text and REPO not in caplog.text
+
+
 def test_a_customers_order_from_before_people_were_named_stops_until_they_deploy_again(world, owned):  # noqa: F811
     now, key = world.host.records(fresh=True)[REPO], world.channel._key
 

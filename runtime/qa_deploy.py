@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -670,8 +671,8 @@ class QADeployments:
         for check in list(self.before_look):
             try:
                 check()
-            except Exception:  # noqa: BLE001, S112  tried again at the next look
-                continue
+            except Exception as exc:  # noqa: BLE001  tried again at the next look
+                logging.getLogger("ledgerslab").warning("a check before QA's look failed: %s", type(exc).__name__)
         try:
             found = self.due()
             if not found:
