@@ -1,4 +1,5 @@
 """Before a builder is paid, the project's own tests must pass on the unchanged checkout (#354)."""
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -19,7 +20,7 @@ from runtime.live_pilot import RED_LABEL, STAGING, PilotRunner, advance_pilot, f
 from runtime.projects import OWN_TESTS, dispatch_project
 from runtime.qa import PLAIN_PYTEST
 from runtime.store import Store
-from runtime.workspace import NeedsPerson, Workspace, WorkspaceError, is_safeguard
+from runtime.workspace import WITHHELD_ENV, NeedsPerson, Workspace, WorkspaceError, is_safeguard
 from tests.test_caliber_agent import REPO, remote  # noqa: F401
 from tests.test_live_pilot import AUTHOR, LOGIN, PROJECT, SECRET
 from tests.test_recovery import Scripted, _staging, team
@@ -258,6 +259,7 @@ def test_a_big_team_runs_tests_only_in_the_container(remote, monkeypatch, tmp_pa
     assert "only in the isolated container" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(os.environ.get(WITHHELD_ENV) == "1", reason="held-out files are withheld from agents")
 @pytest.mark.parametrize("role", [BUILD, VERIFY])
 def test_no_agent_of_a_big_team_can_read_a_held_out_task(remote, monkeypatch, tmp_path, role):  # noqa: F811
     plan, given = Plan(remote, monkeypatch, tmp_path, "pass"), {}
