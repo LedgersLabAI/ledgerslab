@@ -47,6 +47,10 @@ EVERY = 24 * 3600
 RETRY = 3600
 LATE = 36 * 3600                 # a daily backup, and half a day to put a failure right
 KEEP_DAYS, KEEP_WEEKS = 7, 4
+# A backup still holds what a person has deleted since, so none is kept for good. Checked once a
+# day, so one is gone by its 28th day, and by its 35th from the host's own 7-day disk snapshots.
+# The page that lets people delete conversations quotes the 35: see docs/backups.md.
+KEEP_FOR = 27 * 24 * 3600
 CHUNK = 1024 * 1024
 MAX_MANIFEST = 4 * CHUNK
 
@@ -247,7 +251,7 @@ def restore_if_asked(state_path, controls=None, adopt=False) -> str | None:
     has none, and not even then with ``adopt``: the signed record on GitHub is newer.
 
     The backup is unpacked and checked first, so one that fails changes nothing. What it
-    replaces is moved, never deleted, to ``before-restore-<time>``. A restart part-way
+    replaces is moved to ``before-restore-<time>``, and kept as long as a backup is. A restart part-way
     through does it again and ends the same."""
     home = folder_of(state_path)
     store = home / FOLDER
@@ -470,12 +474,20 @@ def held(store: Path) -> list[Path]:
     return sorted((p for p in store.glob("quadrahelm-*.tar.gz") if NAME.fullmatch(p.name)), reverse=True)
 
 
-def prune(store: Path) -> None:
-    """Keep the newest backup of each of the last 7 days and 4 weeks that have one."""
+def prune(store: Path, now: float) -> None:
+    """Keep the newest backup of each of the last 7 days and 4 weeks that have one, and nothing
+    older than ``KEEP_FOR``, except that the newest backup of all always stays: when backups
+    have stopped working, it is the only one. What a restore set aside ages in the same way."""
+    for path in [*store.glob("before-restore-*"), *store.glob("controls-in-backup-*.db")]:
+        made = re.search(r"-(\d+)(?:\.db)?$", path.name)
+        if made and now - int(made[1]) > KEEP_FOR:
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
     days, weeks, keep = set(), set(), set()
     for path in held(store):
         at = datetime.strptime(NAME.fullmatch(path.name)[1], "%Y%m%dT%H%M%SZ")
         day, week = at.date(), at.isocalendar()[:2]
+        if keep and now - at.replace(tzinfo=timezone.utc).timestamp() > KEEP_FOR:
+            continue
         if day not in days and len(days) < KEEP_DAYS:
             days.add(day)
             keep.add(path)
@@ -523,13 +535,13 @@ class Backups:
                     archive.unlink(missing_ok=True)      # one that can't be restored is not a backup
                     raise
                 status |= {"at": now, "name": archive.name, "size": archive.stat().st_size, **proof}
-                prune(self.store)
             except Exception as exc:
                 status["error"] = str(exc) if isinstance(exc, BackupError) else type(exc).__name__
                 log.warning("backup failed: %s", status["error"])
             else:
                 status["elsewhere"] = self._elsewhere(archive, now, status.get("elsewhere"))
             self._save(status)
+            prune(self.store, now)                       # after a failure too: old ones still go in time
             return status
 
     def _elsewhere(self, archive, now, before) -> dict:

@@ -1024,7 +1024,7 @@ def _backups(state_path, env):
         return None
     home = folder_of(state_path)
     backups = Backups(state_path, env, outside=[
-        name for name in ("LEDGERSLAB_TENANT_ROOT", "LEDGERSLAB_CONTROL_DB")
+        name for name in ("LEDGERSLAB_TENANT_ROOT", "LEDGERSLAB_CONTROL_DB", "LEDGERSLAB_JARVIS_DB")
         if env.get(name) and home not in Path(env[name]).resolve().parents])
     backups.start()
     return backups
@@ -1060,7 +1060,8 @@ def cmd_backup(args) -> int:
             _emit({"restore": args.name, "next": "restart the service: the backup is put in place before "
                    "anything opens, and the files it replaces are kept in backups/before-restore-*",
                    "then check": "anyone removed since this backup has their access back: see People in the "
-                   "Control Centre. Kill switches, budgets and other controls stay as they are now."})
+                   "Control Centre. Anything deleted since is back too, such as conversations and memories. "
+                   "Kill switches, budgets and other controls stay as they are now."})
     except backup.BackupError as exc:
         _emit({"error": str(exc)})
         return 1

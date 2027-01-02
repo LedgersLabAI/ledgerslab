@@ -386,11 +386,30 @@ def test_old_backups_go_but_each_week_keeps_one(tmp_path):
         (tmp_path / f"quadrahelm-{stamp}.tar.gz").touch()
     newest = bk.held(tmp_path)[0]
     (tmp_path / "quadrahelm-mine.tar.gz").touch()              # not one of ours: never removed
-    bk.prune(tmp_path)
+    bk.prune(tmp_path, NOW)
     left = bk.held(tmp_path)
     days = {p.name[11:19] for p in left}
     assert left[0] == newest and len(days) == len(left) and 9 <= len(left) <= 10
+    assert all(NOW - bk.KEEP_FOR <= bk.datetime.strptime(p.name[11:27] + "+0000", "%Y%m%dT%H%M%SZ%z").timestamp()
+               for p in left)
     assert (tmp_path / "quadrahelm-mine.tar.gz").exists()
+
+
+def test_what_people_deleted_is_gone_from_every_copy_here_in_time(state, monkeypatch):
+    """Backups and what a restore set aside hold deleted words. They go after a failed backup too,
+    but the last good backup of all is never removed."""
+    home, store = Path(state).parent, Path(state).parent / "backups"
+    ask(state)
+    bk.restore_if_asked(state, str(home / "control.db"))
+    later = bk.make(state, NOW + DAY)
+    aside, = store.glob("before-restore-*")
+    made = int(aside.name.rpartition("-")[2])
+    (store / f"controls-in-backup-{made}.db").touch()
+    bk.prune(store, made + bk.KEEP_FOR - 1)
+    assert aside.exists()
+    monkeypatch.setattr(bk, "make", lambda *a: (_ for _ in ()).throw(bk.BackupError("no room")))
+    bk.Backups(state, {}, lambda: max(made, NOW) + bk.KEEP_FOR + 2 * DAY).run()
+    assert sorted(p.name for p in store.iterdir()) == sorted([later.name, "restore-done.json", "status.json"])
 
 
 def test_one_a_day_across_restarts_and_every_hour_after_a_failure(state, monkeypatch):

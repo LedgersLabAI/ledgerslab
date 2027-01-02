@@ -32,6 +32,20 @@ Up to a day of changes is lost in a restore.
 `LEDGERSLAB_WATCHDOG_TOWER_URL` (such as `https://app.ledgerslab.ai`) on the [watchdog](watchdog.md). It reads `/healthz`, which
 gives the times of the last backups without sign-in, and nothing about what is in them.
 
+## How long deleted things stay in a backup
+
+**Up to 35 days.** A conversation, memory or person deleted in Quadrahelm stays in the backups made before that:
+
+- On the host, none is kept past its 28th day. What a restore set aside goes then too.
+- Render's snapshots of the disk hold those backups for up to 7 days more.
+- Elsewhere, the bucket's rule deletes copies after 34 days (below), which the store may take a day to do.
+
+One exception: the newest backup is kept until there is a newer one, so the time is longer if backups have stopped working.
+That is reported as a problem.
+
+Backups on the host are as readable as the live databases beside them: Render encrypts the disk, and only the service's own
+account can open the files. Copies sent elsewhere are encrypted before they leave.
+
 Backups are off when the ledger is in a temporary folder, as on staging.
 
 ## Restoring
@@ -45,18 +59,20 @@ python -m runtime --state /var/data/ledger.db backup restore quadrahelm-20270102
 ```
 
 Then restart the service. The backup is checked once more and put in place before anything opens. If it fails that check,
-nothing changes. What it replaces is moved to `backups/before-restore-<time>`, never deleted: remove it by hand once you are
-satisfied. If the restart is cut short, the next one finishes the restore.
+nothing changes. What it replaces is moved to `backups/before-restore-<time>` and removed after 27 days. If the restart is cut short, the next one finishes the restore.
 
 After a restore:
 
 - **Check People.** Anyone removed since the backup has their access back.
+- **Deleted things are back.** Conversations, memories and anything else that people deleted since the backup return. Tell them,
+  and delete those again.
 - **Controls stay as they are now.** Old controls are never put over newer ones, because that could switch off a kill switch.
   Those from the backup are kept as `backups/controls-in-backup-<time>.db`.
 - Spending since the backup is missing from the ledger, so budgets count less than was spent.
 
 **On a new disk**, with the storage settings below in place: `backup list`, then `backup fetch <name>` for the newest name
-under `elsewhere`, then `backup restore` as above.
+under `elsewhere`, then `backup restore` as above. Do both the same day if the copy is more than 27 days old, or the daily
+tidy-up removes it.
 
 `backup run` makes a backup at once, for example before a risky change.
 
@@ -66,7 +82,7 @@ Any S3-compatible storage works. An administrator does this; no code does.
 
 1. Make a private bucket used for nothing else, away from Render.
 2. Protect the copies in the bucket's own settings: a lock that stops anyone deleting a copy for 30 days, and a rule that
-   deletes copies after 35. Quadrahelm never deletes one.
+   deletes copies after 34. Quadrahelm never deletes one.
 3. Make a key that can read and write objects in that bucket only.
 4. Make the backup key: 32 or more random characters. **Save it in a password manager before anything else. Without it the
    copies can't be opened, by anyone.**
