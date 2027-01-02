@@ -247,7 +247,7 @@ def test_home_says_unknown_when_github_was_never_read(page):
     page.reload()
     page.wait_for_function("() => document.getElementById('health').textContent.includes('GitHub can’t be read')")
     figures = dict(page.evaluate("() => [...document.querySelectorAll('#minis .mini')].map((x) => [x.querySelector('h2').textContent, x.querySelector('b').textContent])"))
-    for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Behind the scenes"):
+    for name in ("Needs you", "Agents", "Work", "Pull requests", "History", "Deploy", "Live"):
         assert figures[name] == "Unknown", figures
     page.wait_for_function("() => document.getElementById('it').textContent.startsWith('Good to see you')")
     greeting = page.inner_text("#it")

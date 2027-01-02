@@ -227,5 +227,5 @@ def test_the_music_is_made_from_notes_and_never_clips(mood, tempo):
 def test_the_arrows_go_through_every_screen_once():
     screens = re.findall(r'[{ ]"?([a-z-]+)"?: "', re.search(r"const SCREENS = (\{.*?\});", APP, re.S).group(1))
     order = json.loads(re.search(r"const ORDER = (\[[^\]]+\])", APP).group(1))
-    # Admin holds the kill switch: you ask for it by name, and never land on it by turning pages. AJ approved the order of the other 28.
-    assert sorted([*order, "admin"]) == sorted(set(screens)) and len(set(order)) == len(order) == 28
+    # Admin holds the kill switch: you ask for it by name, and never land on it by turning pages. AJ approved the order of the first 28, and Live on 2 January 2027.
+    assert sorted([*order, "admin"]) == sorted(set(screens)) and len(set(order)) == len(order) == 29

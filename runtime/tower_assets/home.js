@@ -4,7 +4,7 @@
 (() => {
   "use strict";
   // Where each panel sits. Wide: two columns each side of the globe; narrower: one; phone: only what matters now.
-  const WIDE = [["agents", "replay", "deploy"], ["learning", "needs-you", "tasks"], ["ledger", "qa", "prs"], ["projects", "controls", "behind"]];
+  const WIDE = [["agents", "replay", "deploy"], ["learning", "needs-you", "tasks"], ["ledger", "qa", "prs"], ["projects", "controls", "live"]];
   const NARROW = [["needs-you", "tasks", "agents"], ["qa", "prs", "ledger"]];
   // Every panel's place, worked out from the space there is, so that nothing can cover anything else.
   // names: the panels there are, in order; loud: {name: 0 quiet, 1 worth a look, 2 needs you, 3 stopped};

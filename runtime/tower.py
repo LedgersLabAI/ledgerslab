@@ -554,6 +554,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/stage.css": ("text/css; charset=utf-8", "stage.css"),
         "/stage-music.js": ("text/javascript; charset=utf-8", "stage-music.js"),
         "/home.css": ("text/css; charset=utf-8", "home.css"),
+        "/live.css": ("text/css; charset=utf-8", "live.css"),
+        "/live.js": ("text/javascript; charset=utf-8", "live.js"),
         "/home.js": ("text/javascript; charset=utf-8", "home.js"),
         "/ball.js": ("text/javascript; charset=utf-8", "ball.js"),
         "/look.js": ("text/javascript; charset=utf-8", "look.js"),
@@ -1164,11 +1166,12 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 state = jarvis.state()
                 state["operator"] = self._operator()
                 # What QA is doing now. It names repositories, which may be private: operator only, like /api/jarvis/qa.
-                from .qa_progress import recent, recent_steps
+                from .qa_progress import recent, recent_steps, recent_teams
                 heard = {"receiving": bool(hosting and hosting.get("importer"))}
                 hidden = {"status": "sign_in"}
                 state["qa_progress"] = {**heard, **(recent(tower.path) if state["operator"] else hidden)}
                 state["qa_events"] = {**heard, **(recent_steps(tower.path) if state["operator"] else hidden)}
+                state["team_progress"] = {**heard, **(recent_teams(tower.path) if state["operator"] else hidden)}
                 # Display name only (for the greeting); never a credential.
                 state["operator_name"] = ((os.environ.get("JARVIS_OPERATOR_NAME") or "")[:40] or None) if state["operator"] else None
                 state["voice"] = voice.status() if voice else {"provider": "browser"}

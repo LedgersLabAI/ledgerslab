@@ -170,6 +170,8 @@ jobs:
           LEDGERSLAB_CONTROL_REQUIRED: ${{ vars.LEDGERSLAB_CONTROL_REQUIRED }}
           LEDGERSLAB_CONTROL_KEY: ${{ secrets.LEDGERSLAB_CONTROL_KEY }}
           LEDGERSLAB_STOP: ${{ vars.LEDGERSLAB_STOP }}
+          LEDGERSLAB_TOWER_INGEST_URL: ${{ vars.LEDGERSLAB_TOWER_INGEST_URL }}
+          LEDGERSLAB_TOWER_INGEST_SECRET: ${{ secrets.LEDGERSLAB_TOWER_INGEST_SECRET }}
           LEDGERSLAB_PAID_CALLS: enabled
         run: |
           case "$SIDS" in ''|*[!s0-9,]*) echo "bad sub-task list"; exit 2 ;; esac

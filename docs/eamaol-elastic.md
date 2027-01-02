@@ -69,6 +69,8 @@ Every worker runs `worker_loop`: claim, work while heartbeating, record, repeat.
 
 Tested with fakes only (`tests/test_elastic_run.py`, zero paid calls): a 25-item task over 20 matrix jobs through all four roles into one pull request on a real git repository; 20 pool workers on one queue; a crashed worker's lease taken over and its late result refused; a stop mid-run with no further model call and no push; budget exhaustion mid-run with no pull request; per-claim spending limits; unknown charges; every gate; signature tampering, duplicates and self-review at the merge job; lane packing; and the workflow staying off.
 
+- **Seen live.** With Quadrahelm’s two reporting settings in reach of the job, each job says which AI has which part, signed like QA’s reports (`watched` in `runtime/elastic_cli.py`, `runtime/qa_progress.py`). Quadrahelm’s [Live screen](jarvis.md#live) shows them as one task. It decides nothing, and without the settings it says nothing.
+
 ## Many machines (part 3: `runtime/elastic_db.py`)
 
 The worker pool above shares one SQLite file, so its workers run on one machine. Set `LEDGERSLAB_ELASTIC_DB_URL` to a Postgres database and the queue, its stop switches and a weekly spending ledger move there, so workers on any number of machines pull from one queue. Unset, nothing changes: the local SQLite file is used exactly as before.

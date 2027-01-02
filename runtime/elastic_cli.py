@@ -23,8 +23,9 @@ import signal
 import sys
 import time
 
+from . import qa_progress
 from .elastic_db import open_queue, open_store
-from .elastic import (BUILD, DONE, MIN_AGENT_RESERVE_USD, ROLES, Cancelled, ElasticQueue, GithubMatrixRunner,
+from .elastic import (BUILD, DONE, MIN_AGENT_RESERVE_USD, PASS, REDTEAM, REJECT, REVIEW, ROLES, VERIFY, Cancelled, ElasticQueue, GithubMatrixRunner,
                       WorkerPoolRunner, size_team, worker_loop)
 from .elastic_run import (ElasticRefused, RepositoryStopped, assignments, check_assignment, check_budget,
                           check_issue, finish, import_results, make_agent_fn, plan_from_record, plan_record, require_enabled,
@@ -34,6 +35,7 @@ from .store import Store
 
 PLAN_DOMAIN_JOB = 0  # the planning record is signed as "job 0"
 MIN_VENDORS = 4
+LANE_S = 55 * 60      # what the workflow gives one job (.github/workflows/elastic.yml)
 
 
 def _out(data: dict, path: str | None = None) -> None:
@@ -327,6 +329,40 @@ def _agent_fn(ctx: Context, queue: ElasticQueue, issue: dict, providers, env=os.
                          run_agent=run_agent, push=push, journal=journal.write, live=live)
 
 
+# What each role does, as Quadrahelm's Live screen words it, and how a part of it ended.
+DOING = {BUILD: ("Build", "Writing and testing the code"), REVIEW: ("Review", "Reading the change"),
+         REDTEAM: ("Red team", "Attacking it"), VERIFY: ("Final check", "Checking it once more")}
+ENDED = {PASS: "part_done", REJECT: "changes"}
+
+
+def _told(fn, *args, **kw):
+    """Telling Quadrahelm never stops, delays or changes the work."""
+    try:
+        return fn(*args, **kw)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Live report: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return None
+
+
+def watched(fn, repo: str, number: int):
+    """``fn``, telling Quadrahelm which AI has which part of the task (runtime/qa_progress.py).
+    It decides nothing: what ``fn`` returns or raises is passed on unchanged, even if telling fails."""
+    def work(claim, beat):
+        lane = _told(qa_progress.lane, repo, number, claim.sid)
+        shown = lane and _told(lane.__enter__)
+        if shown:
+            _told(qa_progress.update, *DOING[claim.role], vendor=claim.vendor)
+        result = None
+        try:
+            result = fn(claim, beat)
+            return result
+        finally:
+            if shown:
+                _told(shown.end, ENDED.get((result or {}).get("outcome"), "not_finished"))
+                _told(lane.__exit__, None, None, None)
+    return work
+
+
 def _reserve(plan) -> float:
     """Each claim's allowance: the sub-task's share split over its four roles.
     A rebuild after a rejection must fit in what is left, or it waits."""
@@ -432,10 +468,13 @@ def lane(args, env=os.environ) -> int:
     queue = ElasticQueue(store, models=[model for _, model in team])
     fn = _agent_fn(ctx, queue, issue, providers, env, live=live)
     sids = [s for s in args.sids.split(",") if s]
-    report = run_lane(queue, plan, sids, fn, team, budget=budget, reserve_usd=reserve,
-                      reserve=_weekly_gate(ctx, store, env, live=live), halted=Shutdown())
-    _out({"signed": sign_results(ctx.secret, plan.task, args.job, report["results"], signed.mac),
-          "rounds": report["rounds"]}, args.out)
+    with qa_progress.reporting(env, run_timeout=LANE_S, team=str(args.job)):
+        qa_progress.update("Working on the task")
+        report = run_lane(queue, plan, sids, watched(fn, ctx.gh.repo, signed.number), team, budget=budget,
+                          reserve_usd=reserve, reserve=_weekly_gate(ctx, store, env, live=live), halted=Shutdown())
+        # Written before the last progress report is waited for: the results matter more.
+        _out({"signed": sign_results(ctx.secret, plan.task, args.job, report["results"], signed.mac),
+              "rounds": report["rounds"]}, args.out)
     return 0
 
 

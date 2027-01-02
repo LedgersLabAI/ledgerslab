@@ -64,11 +64,15 @@ Panels float round the globe: what needs you, agents, work, spending, QA, what w
 
 ## A screen
 
-- Title, "4 of 28" with arrows, then Close. Most screens have nothing under the title; where the design has a line there, it is one line. The order of the screens is the list in `ORDER` in `jarvis.js`. On a phone the line is left out, and a swipe turns the page.
+- Title, "4 of 29" with arrows, then Close. Most screens have nothing under the title; where the design has a line there, it is one line. The order of the screens is the list in `ORDER` in `jarvis.js`. On a phone the line is left out, and a swipe turns the page.
 - Related screens share a row of tabs directly under the title. Needs you, New task and Ready to merge have none.
 - What matters first: what needs you, then what is happening, then the history.
 - Deeper pages show a trail back at the top.
 - Empty, loading and "couldn't read" each say so in a sentence. An empty box is a fault.
+
+## Live
+
+The one screen that isn’t in the window when there is room: the scene itself becomes the screen, so it stays dark in both themes. The real globe stands in the middle, jobs are on the left, AIs on an arc on the right, and a thread in each AI’s own colour joins them round the globe, meeting it at a tangent, never ending at its edge. A thread grows when work starts, and flashes and fades when it ends. No thread is ever decoration: each is one AI on one job. With “reduce motion” they stand still. Under 1,001px wide it is a list in the usual window.
 
 ## Sound and speech
 

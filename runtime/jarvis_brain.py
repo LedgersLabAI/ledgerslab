@@ -53,7 +53,7 @@ MAX_TOKENS = 2000
 MAX_OBSERVATION = 6000
 MAX_PROMPT = 24000
 MAX_TURNS, MAX_TURN_CHARS = 10, 400
-PAGES = ("needs-you", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "calls", "behind", "you", "map", "replay",
+PAGES = ("needs-you", "live", "merge", "newtask", "agents", "tasks", "prs", "qa", "runs", "journal", "ledger", "calls", "behind", "you", "map", "replay",
          "performance", "learning", "memory", "missions", "projects", "controls", "settings", "admin")
 COMPANIES = {"anthropic": "Claude", "openai": "GPT", "xai": "Grok", "gemini": "Gemini", "deepseek": "DeepSeek",
              "mistral": "Mistral", "qwen": "Qwen", "moonshot": "Kimi", "zai": "GLM", "meta": "Llama"}
@@ -99,7 +99,8 @@ You work in steps. Reply with exactly ONE JSON object and nothing else:
   {"command": TEXT}               to propose an action
   {"answer": TEXT}                to reply to the administrator
   {"answer": TEXT, "open": PAGE}  the same, and open the page that goes with it. Always do this when \
-asked to see or show something, and when a page helps. PAGE is one of: PAGELIST, or "task N"
+asked to see or show something, and when a page helps. Open "live" when asked what you or the \
+agents are working on now, or to see work as it happens. PAGE is one of: PAGELIST, or "task N"
   {"answer": TEXT, "do": [CHANGE, ...]}  the same, and change the administrator's own page. These \
 happen at once, need no confirmation and can be undone, so just do them and say so in a few words. \
 "open" can go with it. CHANGE is one of:

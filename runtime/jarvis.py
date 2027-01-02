@@ -541,6 +541,10 @@ class Jarvis:
                 self.configured.setdefault({"x-ai": "xai"}.get(vendor, vendor), model)
         self._journal_cache: dict[tuple, tuple] = {}
         self._jobs: list = []
+        self._partial = set()           # projects where some running job could not be read
+        self._ended_partial = set()     # projects where some finished job could not be read: no count depends on it
+        self._history_cache = {}        # project: (read again at, runs, whether all were read)
+        self._run_cache = {}            # (project, run): (updated_at, jobs) of runs that ended
         self._pulls_cache: dict[str, tuple] = {}
         self.forgets: list[str] = []  # settings whose files a release may delete, set by the host
         self._state = None
@@ -659,24 +663,82 @@ class Jarvis:
                 out[task["number"]] = cached[1]
         return out
 
-    def _actions(self, project):
-        """In-progress and recent workflow jobs that run the agents."""
+    # The workflows whose jobs name a task of this repository, and the rest that do agents' work. A number in
+    # the name of one of those is a mission's or a team's own, so it never stands for a task here.
+    TASK_WORKFLOWS = ("ledgerslab", "caliber-agent", "project-dispatch")
+    OTHER_WORKFLOWS = ("missions", "qa-deployments", "elastic", "self-improve", "bench", "lessons")
+    # Those whose end is told only by GitHub, so a whole day of them is read. QA and tasks keep their own records.
+    HISTORY_WORKFLOWS, HISTORY_S, DAY_S = ("missions", "elastic", "self-improve", "bench", "lessons"), 300, 86400
+
+    def _every(self, project, path, name, size=100, pages=10):
+        """Every page of a GitHub list. More than ``pages`` of them is not a whole answer, so it is an error."""
+        found = []
+        for page in range(1, pages + 1):
+            batch = self._repo_get(project, path + (f"&page={page}" if page > 1 else "")).get(name, [])
+            found += batch
+            if len(batch) < size:
+                return found
+        raise RuntimeError(f"more than {pages} pages of {name}")
+
+    def _run_jobs(self, project, run):
+        """One workflow run's jobs. A run that has ended is read once for each time it changed."""
+        key, seen = (project, run["id"]), run.get("updated_at")
+        cached = self._run_cache.get(key)
+        if cached and seen and cached[0] == seen:
+            return cached[1]
+        found = self._every(project, f"/actions/runs/{run['id']}/jobs?per_page=100", "jobs")
+        if run.get("status") == "completed":
+            self._run_cache[key] = (seen, found)
+            while len(self._run_cache) > 300:
+                self._run_cache.pop(next(iter(self._run_cache)))
+        return found
+
+    def _history(self, project):
+        """The last day's finished runs of ``HISTORY_WORKFLOWS``, and whether all of them were read."""
+        now = self.clock()
+        cached = self._history_cache.get(project)
+        if cached and now < cached[0]:
+            return cached[1], cached[2]
+        runs, whole = [], True
+        # By when a run was made: one that ended within the day can have started, or waited, well before it.
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 2 * self.DAY_S))
         try:
-            runs = self._repo_get(project, "/actions/runs?per_page=20").get("workflow_runs", [])
+            for flow in self._every(project, "/actions/workflows?per_page=100", "workflows"):
+                if flow.get("name") in self.HISTORY_WORKFLOWS:
+                    runs += self._every(project, f"/actions/workflows/{flow['id']}/runs?status=completed&created=%3E%3D{since}&per_page=100", "workflow_runs")
+        except Exception as exc:  # noqa: BLE001  said on the page; what is running is read by itself
+            log.warning("finished jobs of %s not all read: %s", project, type(exc).__name__)
+            whole = False
+        self._history_cache[project] = (now + (self.HISTORY_S if whole else 60), runs, whole)
+        return runs, whole
+
+    def _actions(self, project):
+        """In-progress and recent workflow jobs that run the agents. What is running now is asked for by
+        itself: a long job would otherwise drop out of the newest runs while many shorter ones start."""
+        try:
+            runs = (self._repo_get(project, "/actions/runs?per_page=20").get("workflow_runs", [])
+                    + self._every(project, "/actions/runs?status=in_progress&per_page=100", "workflow_runs"))
         except Exception:
             return None
-        jobs = []
-        for run in runs:
-            if run.get("name") not in ("ledgerslab", "caliber-agent", "project-dispatch"):
+        past, whole = self._history(project)
+        jobs, missed, ended_missed = [], False, not whole
+        for run in {run.get("id"): run for run in past + runs}.values():
+            if run.get("name") not in self.TASK_WORKFLOWS + self.OTHER_WORKFLOWS:
                 continue
-            recent = (self.clock() - (_iso(run.get("updated_at")) or 0)) < 3 * 3600
+            keep = self.DAY_S if run.get("name") in self.HISTORY_WORKFLOWS else 3 * 3600
+            recent = (self.clock() - (_iso(run.get("updated_at")) or 0)) < keep
             if run.get("status") != "completed" or recent:
                 try:
-                    batch = self._repo_get(project, f"/actions/runs/{run['id']}/jobs?per_page=50")
+                    batch = self._run_jobs(project, run)
                 except Exception:
+                    if run.get("status") == "completed":
+                        ended_missed = True
+                    else:
+                        missed = True
                     continue
-                for job in batch.get("jobs", []):
-                    match = JOB_ISSUE.search(job.get("name") or "")
+                for job in batch:
+                    match = JOB_ISSUE.search(job.get("name") or "") if run["name"] in self.TASK_WORKFLOWS else None
+                    now = next((s for s in job.get("steps") or [] if s.get("status") == "in_progress"), None)
                     jobs.append({
                         "id": job.get("id"), "run": run.get("id"), "workflow": _safe(run.get("name"), 60),
                         "name": _safe(job.get("name"), 120), "status": job.get("status"),
@@ -684,7 +746,10 @@ class Jarvis:
                         "completed": _iso(job.get("completed_at")),
                         "issue": int(match[1]) if match else None,
                         "url": _safe(job.get("html_url"), 300), "event": _safe(run.get("event"), 40),
+                        "step": _safe(now.get("name"), 80) if now else None,
                     })
+        (self._partial.add if missed else self._partial.discard)(project)
+        (self._ended_partial.add if ended_missed else self._ended_partial.discard)(project)
         return jobs
 
     PULLS_S, PULLS_DAYS, PULLS_PAGES = 300, 7, 10
@@ -774,6 +839,8 @@ class Jarvis:
                 "id": f"project:{name}", "name": name, "repository": view.get("repository"),
                 "status": view.get("status"), "fetched_at": view.get("fetched_at"),
                 "actions": "connected" if project_jobs is not None else "unavailable",
+                "actions_partial": name in self._partial,       # some running job could not be read: a count may be too low
+                "finished_partial": name in self._ended_partial,    # some finished job could not be read: only the history is short
                 "counts": dict(Counter(t["status"] for t in view.get("tasks", []))),
             })
             for t in view.get("tasks", []):
@@ -907,10 +974,20 @@ class Jarvis:
         for project, project_jobs in jobs.items():
             for j in project_jobs or []:
                 runs.append({**{k: j.get(k) for k in ("id", "run", "workflow", "name", "status", "conclusion",
-                                                      "started", "completed", "issue", "url", "event")},
+                                                      "started", "completed", "issue", "url", "event", "step")},
                              "project": project})
         runs.sort(key=lambda j: j["started"] or j["completed"] or 0, reverse=True)
-        return runs[:limit]
+        # What has not ended is never cut off, and takes no room from what has. Nor do the many jobs of
+        # tasks and QA take it from the few whose end is told nowhere else.
+        room, out = Counter(), []
+        for j in runs:
+            if j["status"] == "completed":
+                kind = j["workflow"] in Jarvis.HISTORY_WORKFLOWS
+                room[kind] += 1
+                if room[kind] > limit:
+                    continue
+            out.append(j)
+        return out
 
     def _agent_stub(self, record):
         return {"id": f"agent:{record['peer']}", "peer": record["peer"], "vendor": record["vendor"],
@@ -1550,7 +1627,7 @@ class Jarvis:
                                    "(agent-task, ready), so the queue may not pick it up. Check it on "
                                    "GitHub rather than asking me again."}
             self._log_action(action, "done", number)
-            return {"ok": True, "number": number, "url": check.get("html_url"),
+            return {"ok": True, "number": number, "project": action.get("project"), "url": check.get("html_url"),
                     "message": f"Created task #{number}, labelled {', '.join(sorted(labels))}. "
                                "The autonomous queue picks it up on its next wake."}
         if kind == "comment":

@@ -152,14 +152,21 @@
   const HOME = /^(?:(?:close|hide|leave) (?:it|this|that|everything|(?:the|this) (?:screen|page|window)) and )?(?:(?:go|navigate|take me|bring me|get me|send me|head|return|come|jump|switch|move)(?: back| over)?(?: to)?|back(?: to)?|open(?: up)?|show(?: me)?|see|view)? ?(?:the |my |your )?(?:home ?(?:screen|page|view)?|(?:main|start|front) ?(?:screen|page|view))$/;
   // "Don't go to admin, go to home screen", "home screen, not the admin page": only the home half is the order.
   const ADMIN = "(?:the )?(?:admin|control cent(?:re|er))(?: (?:page|screen|panel))?", NOT_ADMIN = new RegExp(`^(?:not|don't|do not|never)(?: (?:go|open|show|take me))?(?: me)?(?: to)? ${ADMIN} |^(?:close|leave|exit|quit) ${ADMIN} (?:and )?|(?: and)? (?:not|instead of|rather than|from|out of)(?: to)? ${ADMIN}$`, "g");
+  // "Show me what's happening live", "can I see it live", "what are you working on now?": the Live screen. Anything
+  // longer, such as "what's happening live with Caliber?", goes to the conversation, which can open it too.
+  const SEE = "(?:(?:can|could|may|let) (?:i|me|we|us) |i want to |i'd like to )?(?:(?:see|show(?: me| us)?|watch|view|open(?: up)?|bring up|pull up|take me to|go(?: to)?) )?", NOW = "(?: right now| now| at the moment| live)";
+  const LIVE = new RegExp(`^(?:${SEE}(?:(?:it|this|that|them|everything|anything|the) )?live(?: (?:screen|page|view|work|jobs?|tasks?))?|${SEE}(?:what(?:'s| is)|whats|anything|everything)(?: that's| that is)? (?:happening|going on|running)${NOW}+`
+    + `|(?:${SEE})?what(?:'re| are)? (?:(?:you|they|the agents|your agents|my agents)(?: are)? )(?:working on|doing|up to)${NOW}*)$`);
+  const POLITE = new RegExp("^(?:(?:hey|no|" + NAME + "|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i want you to|i need to|i'd like to|i said|just|can we|could we) )+");
   function place(text, screens) {
-    const t = plain(text).replace(new RegExp("^(?:(?:hey|no|" + NAME + "|ok|okay|please|now|so|and|can you|could you|would you|will you|let's|lets|i want to|i want you to|i need to|i'd like to|i said|just|can we|could we) )+"), "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, "");
+    const t = plain(text).replace(POLITE, "").replace(/(?: (?:please|now|for me|again|thanks|thank you))+$/, ""), timed = plain(text).replace(POLITE, "").replace(/(?: (?:please|for me|again|thanks|thank you))+$/, "");      // "now" is part of what Live is asked
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?next(?: (?:one|screen|page))?$/.test(t)) return {do: "turn", by: 1, say: "Here's the next one."};
     if (/^(?:(?:go|move|take me|skip) )?(?:to )?(?:the )?(?:previous|last)(?: (?:one|screen|page))$|^previous$/.test(t)) return {do: "turn", by: -1, say: "Here's the one before."};
     if (HOME.test(t.replace(NOT_ADMIN, "")) || shuts(t, screens)) return {do: "home", say: "Here's everything."};
     if (/^(?:close(?: (?:it|(?:this|that)(?: one)?))?|(?:go )?(?:back )?home|go back|back|(?:take me|go) (?:back )?to (?:the )?(?:home|start|main|globe)(?: ?screen| page)?|(?:show me )?everything(?: again)?|(?:leave|end|stop|exit) focus)$/.test(t)) return {do: "home", say: "Here's everything."};
     if (/^(?:(?:switch|change|go|turn)(?: it| this)? (?:to |on )?|use |make it |turn on )(?:the )?(light|dark)(?: mode| theme)?$|^(?:light|dark) (?:mode|theme)$/.test(t)) return {do: "theme", to: t.match(/light|dark/)[0], say: `Done. It's in ${t.match(/light|dark/)[0]} mode now.`};
     if (/^(?:(?:match|follow|use|(?:switch|change|go)(?: it)?(?: back)? to) (?:my |the )?(?:system|device)(?:'s)?(?: (?:theme|mode|appearance|settings?))?)$/.test(t)) return {do: "theme", to: "system", say: "Done. Light or dark now follows your device."};
+    if (screens.live && LIVE.test(timed)) return {do: "place", to: "live", say: "Here's what's happening live."};
     const m = t.match(/^(focus on|open(?: up)?|show(?: me)?|go to|take me to|bring up|pull up|see|view)(?: the| my| our)? (.+?)(?: (?:screen|page|panel|window))?$/); if (!m) return null;
     const named = m[2].replace(/^(?:the|my|our) /, ""), to = Object.keys(screens).find((k) => plain(screens[k]) === named || k === named || (ALSO[k] && new RegExp(`^(?:${ALSO[k]})$`).test(named)));
     if (!to) return null;
