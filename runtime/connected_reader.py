@@ -35,7 +35,7 @@ class _Connection(PublicReader):
     def __repr__(self):
         return f"_Connection({self.repository})"
 
-    def where(self) -> tuple:
+    def where(self) -> tuple[int, str, int, int]:
         """The connection: the one active installation that made it, the name it is under, and what
         last switched it on or off, so the same repository switched off and on again is a new one."""
         from .tenancy import TenantError

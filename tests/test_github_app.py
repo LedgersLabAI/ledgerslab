@@ -186,6 +186,23 @@ def test_pages_that_moved_while_they_were_read_are_not_the_whole_list():
     assert report.installations_visible is None and client is None and "changed while" in report.error
 
 
+def test_an_account_that_leaves_between_two_pages_hides_nobody():
+    """Number 101 moves to the first page after that was read: no number comes twice, and 101 is missing."""
+    app, there, reads = GitHubApp(APP_ID, PEM, transport=None), list(range(1, 151)), []
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        found = [{"id": i} for i in there[(n - 1) * 100:n * 100]]
+        reads.append(n)
+        if len(reads) == 1:
+            there.remove(50)
+        return found
+    app._call, app._jwt = page, lambda: "signed"
+    with pytest.raises(AppAuthError, match="changed while"):
+        app.installations()
+    assert [i["id"] for i in app.installations()] == there and reads == [1, 2] * 4
+
+
 @pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]",
                                     b'[{"id": null}]', b'[{"id": "7"}]', b'[{"id": 0}]', b'[{"id": true}]'])
 def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):

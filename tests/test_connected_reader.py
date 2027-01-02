@@ -435,7 +435,8 @@ assert HIS in TITLE
     (f"call me {HIS}", HIS, True), ("do it", HIS, False), ("do it", HIS.upper(), False), ("do it", f"{HIS} Jay", False),
     ("do it", "Jay", False), ("call me J A Y", "Jay", True), ("call me J-A-Y please", "Jay", True), ("I'm Jay, Jay Ann", "Jay Ann", True),
     ("call me jose", "Jos\u00e9", True), ("call me \u0935\u093f\u0926\u094d\u092f\u093e", "\u0935\u093f\u0926\u094d\u092f\u093e", True),
-    ("call me a nice person", "Anice", False), ("call me MJ", "M J", True), ("call me O'Brien", "O'Brien", True),
+    ("call me a nice person", "Anice", False), ("call me J A Y Smith", "Jay Smith", True), ("call me Jay. I know Smith", "Jay Smith", False),
+    ("call me M J Smith", "MJ Smith", True), ("call me MJ Smith", "M. J. Smith", True), ("call me MJ", "M J", True), ("call me O'Brien", "O'Brien", True),
     ("I can now", "Ann", False),                                               # inside other words
     ("do it", HIS[:3] + "\u0301" + HIS[3:], False), ("do it", HIS + "\u0301", False), ("do it", HIS + "\ufe0f", False),
     ("do it", HIS[:3] + "\u3164" + HIS[3:], False), ("do it", HIS.replace("o", "\u043e"), False),        # looks the same

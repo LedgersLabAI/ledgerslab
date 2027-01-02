@@ -33,6 +33,7 @@ administrator must confirm.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -540,11 +541,17 @@ def they_said(name: str, said: str) -> bool:
         plain = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", str(x or "")).casefold())
         plain = "".join(c for c in plain if not "\u0300" <= c <= "\u036f")
         return "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in plain).split()
-    want, have = words(name), words(said)
-    if all(len(w) == 1 for w in want):
-        want = ["".join(want)]
-    runs = [have[i:k] for i in range(len(have)) for k in range(i + 1, min(len(have), i + 30) + 1)]
-    return bool(want[0]) and (want in runs or any(["".join(r)] == want for r in runs if all(len(w) == 1 for w in r)))
+    want, have = [], words(said)
+    for w, letters in itertools.groupby(words(name), lambda w: len(w) == 1):
+        want += ["".join(letters)] if w else letters
+
+    def at(i, want):     # each part is a word of theirs, or letters they spelt out one by one
+        if not want:
+            return True
+        k = i + len(want[0])
+        return (have[i:i + 1] == want[:1] and at(i + 1, want[1:])) or (
+            all(len(w) == 1 for w in have[i:k]) and "".join(have[i:k]) == want[0] and at(k, want[1:]))
+    return bool(want) and any(at(i, want) for i in range(len(have)))
 
 
 def changes(asked) -> list[dict]:

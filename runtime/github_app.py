@@ -159,6 +159,15 @@ class GitHubApp:
         return self._call("GET", f"/app/installations/{int(installation_id)}", self._jwt())
 
     def all_installations(self) -> list[dict]:
+        """The whole list. With more than one page it is read twice: an account that installs or leaves in
+        between moves the pages, and ours could be missing, which would disconnect it."""
+        out = self._installation_pages()
+        ids = [i["id"] for i in out]
+        if len(set(ids)) != len(ids) or (len(out) >= 100 and [i["id"] for i in self._installation_pages()] != ids):
+            raise AppAuthError("GitHub's list of installations changed while it was read; try again")
+        return out
+
+    def _installation_pages(self) -> list[dict]:
         out, page = [], 1
         while True:
             batch = self._call("GET", f"/app/installations?per_page=100&page={page}", self._jwt())
@@ -169,8 +178,6 @@ class GitHubApp:
                 raise AppAuthError("GitHub listed more installations than can be read")
             out.extend(batch)
             if len(batch) < 100:
-                if len({i["id"] for i in out}) != len(out):     # the pages moved while they were read, so one can be missing
-                    raise AppAuthError("GitHub's list of installations changed while it was read; try again")
                 return out
             page += 1
 
