@@ -190,3 +190,5 @@ body.arriving .tb, body.arriving #foot, body.arriving #talkbox, body.arriving #m
 .qa-runs h3 { margin: 18px 0 4px; font: 600 15px/1.3 "Space Grotesk", sans-serif; } #view h2.qa-results { margin: 8px 0 0; font: 600 18px/1.3 "Space Grotesk", sans-serif; color: var(--ink); letter-spacing: 0; text-transform: none; }
 .qa-event { color: var(--ink); } .qa-event .what { flex: 1; min-width: 0; } .qa-event b, .qa-event small { display: block; overflow-wrap: anywhere; } .qa-event small { color: var(--muted); font-size: 12.5px; } .feed-row.qa-event .t { width: 96px; color: var(--muted); font-size: 12.5px; }
 .qa-event:hover { text-decoration: none; background: var(--hover); } #view .qa-runs .btn, #view .qa-feed .btn { min-height: 40px; margin-top: 12px; }
+/* Admin, in a frame that fills the window */
+#view:has(> .admin-page) { padding: 0; overflow: hidden; } #view > .admin-page { height: 100%; } .admin-frame { display: block; width: 100%; height: 100%; border: 0; color-scheme: normal; }
