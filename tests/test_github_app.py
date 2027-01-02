@@ -160,6 +160,22 @@ def test_a_list_of_installations_is_whole_or_refused():
         app.installations()
 
 
+def test_an_oversized_page_is_not_accepted_as_the_whole_list():
+    """A page larger than the requested 100 must not push the total past 100,000."""
+    app = GitHubApp(APP_ID, PEM, transport=None)
+
+    def page(method, path, auth, *rest):
+        n = int(path.split("&page=")[1])
+        if n == 1000:
+            return [{"id": i} for i in range(99_900, 100_050)]
+        if n == 1001:
+            return []
+        return [{"id": i} for i in range((n - 1) * 100, n * 100)]
+    app._call, app._jwt = page, lambda: "signed"
+    with pytest.raises(AppAuthError, match="more installations"):
+        app.installations()
+
+
 @pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]"])
 def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):
     gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
