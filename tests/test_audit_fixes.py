@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from runtime import hosting
+from runtime.tenancy import TenantRegistry
 from runtime.tower import make_handler
 from tests.test_jarvis import make_jarvis
 
@@ -33,20 +34,58 @@ def test_a_setting_on_another_disk_is_named(tmp_path, monkeypatch):
 
 def test_a_ledger_in_a_temporary_folder_is_noticed(tmp_path, monkeypatch):
     monkeypatch.setattr(hosting.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
-    assert hosting.in_temporary_folder(tmp_path / "tmp" / "ledger.db")
-    assert hosting.in_temporary_folder(tmp_path / "tmp" / "deep" / "ledger.db")
-    assert not hosting.in_temporary_folder(tmp_path / "data" / "ledger.db")
+    for place in (tmp_path / "tmp", tmp_path / "tmp" / "deep", "/var/tmp/x", "/dev/shm"):
+        assert hosting.in_temporary_folder(Path(place) / "ledger.db")
+    assert not hosting.in_temporary_folder("/var/data/ledger.db")
 
 
-def test_connections_left_in_the_old_folder_are_noticed(tmp_path):
+def connections(folder, *ids):
+    folder.mkdir(parents=True, exist_ok=True)
+    registry = TenantRegistry(str(folder / "tenants.db"))
+    for number in ids:
+        registry.connect(number, "someone", "User")
+    return folder
+
+
+def test_connections_left_in_the_old_folder_are_noticed_until_they_are_moved(tmp_path):
     state, old = str(tmp_path / "data" / "ledger.db"), tmp_path / ".ledgerslab"
     assert hosting.left_behind(state, {}, old) is None
-    old.mkdir()
-    (old / "tenants.db").touch()
-    assert hosting.left_behind(state, {}, old) == str(old.resolve())
-    assert hosting.left_behind(state, {"LEDGERSLAB_TENANT_ROOT": str(old)}, old) is None
-    (tmp_path / "data" / "tenants").mkdir(parents=True)
+    connections(old)
+    assert hosting.left_behind(state, {}, old) is None           # it holds none
+    connections(old, 7)
+    assert hosting.left_behind(state, {}, old) == str(old)
+    assert hosting.left_behind(state, {"LEDGERSLAB_TENANT_ROOT": str(tmp_path / "new")}, old) is None
+    connections(tmp_path / "data" / "tenants")                   # the first start makes an empty one
+    assert hosting.left_behind(state, {}, old) == str(old)
+    connections(tmp_path / "data" / "tenants", 7)
     assert hosting.left_behind(state, {}, old) is None
+
+
+def test_a_folder_that_cannot_be_looked_at_never_stops_the_host(tmp_path, monkeypatch):
+    def refuse(self, *a, **k):
+        raise PermissionError(13, "Permission denied")
+    state, old = str(tmp_path / "data" / "ledger.db"), tmp_path / ".ledgerslab"
+    monkeypatch.setattr(Path, "is_file", refuse)
+    monkeypatch.setattr(Path, "exists", refuse)
+    assert hosting.left_behind(state, {}, old) == str(old)
+    assert hosting.not_on_ledger_disk(state, {"A": str(tmp_path / "a")}) == []
+
+
+@pytest.mark.parametrize("at_risk", [True, False])
+def test_a_hosted_start_logs_what_a_release_may_lose(tmp_path, monkeypatch, capsys, at_risk):
+    from runtime import __main__ as cli, tower
+    monkeypatch.chdir(tmp_path)
+    for name, value in {"LEDGERSLAB_CONTROL_DB": str(tmp_path / "control.db"), "LEDGERSLAB_ADMIN_TOKEN": "example-only-not-real",
+                        "LEDGERSLAB_TOWER_HOST": "localhost"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LEDGERSLAB_TENANT_ROOT", raising=False)
+    monkeypatch.setattr(hosting, "in_temporary_folder", lambda state: at_risk)
+    monkeypatch.setattr(tower, "serve_tower", lambda *a, **k: None)
+    if at_risk:
+        connections(tmp_path / ".ledgerslab", 7)
+    assert cli.main(["--state", str(tmp_path / "ledger.db"), "tower", "--hosted"]) == 0
+    log = capsys.readouterr().out
+    assert ("may still be in the old folder" in log) is at_risk and ("in a temporary folder" in log) is at_risk
 
 
 def test_settings_says_which_files_a_release_may_delete(tmp_path):
@@ -104,6 +143,19 @@ def test_a_full_last_page_is_a_whole_count_only_if_nothing_follows(tmp_path, siz
     j.reader = Full()
     got = j._pull_counts(PROJECT, 1800000000)
     assert (got and got["open"]) == known
+
+
+def test_older_pull_requests_after_a_full_last_page_do_not_hide_the_merges(tmp_path):
+    class Closed:
+        def get(self, path):
+            page = int(path.rsplit("page=", 1)[1])
+            if "state=open" in path:
+                return []
+            day = "2027-01-14T00:00:00Z" if page <= 10 else "2027-01-01T00:00:00Z"
+            return [{"number": page * 1000 + i, "merged_at": day, "updated_at": day} for i in range(100)]
+    j, _ = make_jarvis(tmp_path)
+    j.reader = Closed()
+    assert len(j._pull_counts(PROJECT, 1800000000)["merged"]) == 1000
 
 
 def test_the_screens_are_sent_the_counts(tmp_path):

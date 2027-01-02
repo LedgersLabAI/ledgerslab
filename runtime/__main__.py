@@ -973,7 +973,7 @@ def cmd_tower(args) -> int:
             old = left_behind(args.state, env)
             if old:
                 _emit({"warning": "connections and missions are now kept beside the ledger, and earlier ones "
-                                  "are still in the old folder: copy its files across, or set "
+                                  "may still be in the old folder: copy its files across, or set "
                                   "LEDGERSLAB_TENANT_ROOT to it", "from": old, "to": tenant_root(args.state, env)})
             if in_temporary_folder(args.state):
                 _emit({"warning": "the ledger is in a temporary folder, so it and the connections kept beside "
