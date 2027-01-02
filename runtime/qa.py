@@ -2306,7 +2306,8 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         return _limit(ctx, n, head, history, None, str(exc))
     except Exception as exc:  # noqa: BLE001  incl. a budget refusal mid-fix: recorded, never repeated blindly
         broke = no_credit(exc)
-        if incurred() and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
+        payment = refused_payment(exc) and not broke
+        if incurred() and not payment and (broke or isinstance(exc, BudgetRefused) or getattr(exc, "possibly_billed", None) is False):
             # The shared budget or the key's limit ran out under it: that says nothing about this fixer.
             ctx.say(n, note_comment("fix stopped, not pushed", "the next call of the fix by "
                                     f"`{provider.vendor}` was " + (f"not answered: {limit_said(exc)}" if broke else
@@ -2316,7 +2317,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                     {**base_record, "pushed": None, **charged(), "ok": False, "stopped": True,
                                      "reason": "budget"}))
             raise (NoCredit(limit_said(exc)) if broke else Deferred(f"not sent: {exc}"[:160])) from None
-        if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred():
+        if isinstance(exc, (BudgetRefused, ProviderError)) and not incurred() and not payment:
             _return_slot(ctx, n, spend, sent=False)
             # Refused or unreachable with nothing spent and nothing possibly billed:
             # nothing is charged, and a later pass tries again. The reservation, if
@@ -2328,9 +2329,10 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
                                                      "started": False, "stopped": True,
                                                      "reason": "could not start"}))
             raise Deferred(f"the fixer could not start ({type(exc).__name__})") from None
-        payment = refused_payment(exc)
+        if not incurred():
+            _return_slot(ctx, n, spend, sent=False)
         ctx.say(n, note_comment("fix not pushed", f"the fix by `{provider.vendor}` stopped with "
-                                f"{type(exc).__name__}{': OpenRouter refused payment for a call' if payment else ''}. Each of its model calls is counted (an unmeasured "
+                                f"{type(exc).__name__}{f': {payer(exc)} refused payment for a call' if payment else ''}. Each of its model calls is counted (an unmeasured "
                                 "one at its worst case); no flat allowance is added on top. Another vendor "
                                 "may try.", ctx.secret,
                                 {**base_record, "pushed": None, **charged(), "ok": False,
@@ -2360,10 +2362,17 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
 def refused_payment(exc) -> bool:
     """OpenRouter's HTTP 402. It rarely means an empty account: one request may be too dear for
     what is left, or for the room beside the running ones, while a cheaper model still answers.
+    Or the LLM Layer says that this one company's account is out of credit (#466, 1 Jan 2027).
     So the next vendor is asked, and the refused one is not blamed."""
-    from .providers import ProviderError
-    return (isinstance(exc, ProviderError) and getattr(exc, "status", None) == 402
-            and str(exc).startswith("openrouter "))
+    from .providers import COMPANY_CREDIT, ProviderError
+    return isinstance(exc, ProviderError) and (
+        getattr(exc, "limit", "") == COMPANY_CREDIT
+        or getattr(exc, "status", None) == 402 and str(exc).startswith("openrouter "))
+
+
+def payer(exc) -> str:
+    from .providers import COMPANY_CREDIT
+    return "its own company" if getattr(exc, "limit", "") == COMPANY_CREDIT else "OpenRouter"
 
 
 def no_credit(exc) -> bool:
