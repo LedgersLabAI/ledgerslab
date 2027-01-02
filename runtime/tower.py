@@ -558,6 +558,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/ball.js": ("text/javascript; charset=utf-8", "ball.js"),
         "/look.js": ("text/javascript; charset=utf-8", "look.js"),
         "/talk.js": ("text/javascript; charset=utf-8", "talk.js"),
+        "/hands.js": ("text/javascript; charset=utf-8", "hands.js"),
         "/qa-deploy.js": ("text/javascript; charset=utf-8", "qa-deploy.js"),
         "/qa-deploy.css": ("text/css; charset=utf-8", "qa-deploy.css"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
