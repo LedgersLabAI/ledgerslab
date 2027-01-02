@@ -10,6 +10,7 @@ import threading
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -713,15 +714,93 @@ def test_a_refresh_that_fails_part_way_changes_nothing(site, monkeypatch):
     before = state()
     assert before[1].repositories and before[2].repositories
     world.shared[7] = ["Acme/App", "acme/new"]
-    connect = registry.connect
+    connect, first = registry.connect, []
 
     def failing(iid, *a, **k):
         if iid == 9:
-            assert "acme/new" in registry.tenant(7).repositories   # the first one went well
+            first.append("acme/new" in registry.tenant(7).repositories)
             raise OSError("disk full")
         return connect(iid, *a, **k)
     site.now[0] += REFRESH_SECONDS
     monkeypatch.setattr(registry, "connect", failing)
     spaces._read.update({7: site.now[0], 9: site.now[0]})   # so only the refresh reads
     assert _view(site, sam, refresh=True)[0] == 502
+    assert first == [True]   # the first one went well, and was taken back
     assert state() == before
+
+
+def _asker(world, code="sam-ledgerslab", slow=None):
+    """GitHub as one person sees it. ``slow()`` runs once it has said what they administer."""
+    def ask(path):
+        if path == "/user":
+            return {"id": 1, "login": code}
+        if path.startswith("/user/installations?"):
+            return {"installations": [{"id": 7}]}
+        answer = {"repositories": [{"full_name": n, "private": True, "permissions": {"admin": n in world.admins[code]}}
+                                   for n in world.shared[7]]}
+        if slow:
+            slow()
+        return answer
+    return ask
+
+
+@pytest.mark.parametrize("newer", ["they ask again", "the App asks"])
+def test_an_older_answer_never_gives_back_what_a_newer_one_took_away(site, newer):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    _view(site, sam, refresh=True)
+    person = _person(site, sam)
+    workspace = spaces.of(person)
+    site.now[0] += REFRESH_SECONDS
+    ran = []
+
+    def refresh(slow=None):
+        spaces.refresh(person, _asker(world, slow=slow), site.registry, world, lambda: nullcontext(True))
+
+    def meanwhile():
+        ran.append(True)
+        world.admins["sam-ledgerslab"] = set()   # GitHub takes the role away
+        site.now[0] += REFRESH_SECONDS
+        if newer == "they ask again":
+            refresh()
+        else:
+            assert spaces.lapsed(workspace, "Acme/App", site.now[0])
+        assert not spaces.reach(person, site.registry).repositories
+    refresh(meanwhile)
+    assert ran and not spaces.reach(person, site.registry).repositories
+    with sqlite3.connect(spaces.path) as db:
+        assert not db.execute("SELECT 1 FROM claims WHERE repository='acme/app'").fetchall()
+    world.admins["sam-ledgerslab"] = {"Acme/App"}   # given back: the next answer counts again
+    site.now[0] += REFRESH_SECONDS
+    refresh()
+    assert [name for _, name in spaces.reach(person, site.registry).repositories] == ["acme/app"]
+
+
+def test_a_registry_that_cannot_be_committed_leaves_the_workspace_as_it_was(site):
+    spaces, world, registry, sam = site.team["workspaces"], site.world, site.registry, _sign_up(site)
+    _view(site, sam, refresh=True)
+
+    def state():
+        with sqlite3.connect(spaces.path) as db:
+            rows = [sorted(db.execute(f"SELECT * FROM {t}").fetchall())
+                    for t in ("proofs", "claims", "github_accounts", "workspace_history")]
+        return rows, registry.tenant(7), dict(spaces._applied)
+    before, real, failed = state(), registry.db, []
+
+    class Full:
+        def execute(self, sql, *a):
+            if sql == "COMMIT":
+                failed.append(True)
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    world.shared[7] = ["Acme/App", "acme/new"]
+    site.now[0] += REFRESH_SECONDS
+    registry.db = Full()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            spaces.refresh(_person(site, sam), _asker(world), registry, world, lambda: nullcontext(True))
+    finally:
+        registry.db = real
+    assert failed and state() == before

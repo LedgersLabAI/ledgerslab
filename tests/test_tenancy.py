@@ -564,3 +564,10 @@ def test_a_commit_that_fails_keeps_nothing_and_later_changes_are_still_saved(tmp
     assert registry.tenant(7).repositories == ("acme/app",)
     registry.connect(9, "kim", "User", ["kim/notes"])
     assert TenantRegistry(path).tenant(9).repositories == ("kim/notes",)   # as after a restart
+
+
+def test_a_change_begun_elsewhere_is_never_mistaken_for_part_of_a_block(tmp_path):
+    registry = TenantRegistry(str(tmp_path / "t.db"))
+    registry.db.execute("BEGIN")
+    with pytest.raises(sqlite3.OperationalError):   # not silently left uncommitted
+        registry.connect(7, "acme", "Organization", ["acme/app"])

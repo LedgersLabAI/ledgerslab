@@ -107,27 +107,33 @@ class TenantRegistry:
     def __init__(self, path: str = ":memory:", clock=time.time):
         self.clock = clock
         self._lock = threading.RLock()
+        self._inside = False   # a together() block, guarded by the lock
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
     @contextlib.contextmanager
     def together(self):
-        """Every change inside the block is kept, or none of them is."""
+        """Every change inside the block is kept, or none of them is. The block
+        may commit itself, as its last change, to do something after that."""
         with self._lock:
-            if self.db.in_transaction:   # part of a block already begun
+            if self._inside:
                 yield self.db
                 return
             self.db.execute("BEGIN IMMEDIATE")
+            self._inside = True
             try:
                 yield self.db
-                self.db.execute("COMMIT")
+                if self.db.in_transaction:
+                    self.db.execute("COMMIT")
             except BaseException:
                 # Also when the commit fails: left open, every later change
                 # would join this transaction and never be kept.
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
                 raise
+            finally:
+                self._inside = False
 
     def _tx(self, fn):
         with self.together() as db:

@@ -269,6 +269,7 @@ def test_what_was_begun_before_a_restart_is_refused(link):
     before, after = (GitHubSignIn("Iv1.client", "client-secret", world) for _ in range(2))
     url, binding = before.start("https://x.example/auth/github/callback", link=link)
     state = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["state"][0]
+    assert state.startswith("link~") is link
     with pytest.raises(TeamError, match="please start again"):
         after.finish("code-aj", state, binding, "https://x.example/auth/github/callback")
 
