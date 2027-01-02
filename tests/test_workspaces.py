@@ -620,7 +620,8 @@ def test_a_removal_keeps_the_claim_only_for_a_colleague_with_a_current_proof(sit
     assert holders() == ([workspace] if looked_today else [])
 
 
-def test_a_colleagues_refresh_keeps_what_someone_else_proved_yesterday(site):
+@pytest.mark.parametrize("then", ["kim refreshes", "kim is removed"])
+def test_a_colleague_never_loses_what_someone_else_proved_yesterday(site, then):
     spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
     workspace = spaces.of(_person(site, sam))
     spaces.of(_person(site, kim))
@@ -629,6 +630,8 @@ def test_a_colleagues_refresh_keeps_what_someone_else_proved_yesterday(site):
     _view(site, sam, refresh=True)
     site.now[0] += PROOF_SECONDS + 1
     _view(site, kim, refresh=True)   # kim doesn't administer acme/app
+    if then == "kim is removed":
+        spaces.removed("github", _person(site, kim)["id"])
     with sqlite3.connect(spaces.path) as db:
         assert db.execute("SELECT workspace FROM claims WHERE repository='acme/app'").fetchall() == [(workspace,)]
 

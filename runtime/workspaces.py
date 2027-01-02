@@ -158,22 +158,26 @@ class Workspaces:
         with self._write() as db:
             found = [r["workspace"] for r in db.execute(
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
+            # What only they proved is free, unless a colleague's proof still gives access.
+            theirs = db.execute("SELECT repository FROM proofs WHERE provider=? AND account_id=?", who).fetchall()
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             for workspace in found:
-                self._release(db, workspace, self.clock() - PROOF_SECONDS)
+                db.executemany("DELETE FROM claims WHERE workspace=? AND repository=? AND repository NOT IN"
+                               " (SELECT repository FROM proofs JOIN members USING (provider, account_id)"
+                               " WHERE members.workspace=? AND checked_at>?)",
+                               [(workspace, r["repository"], workspace, self.clock() - PROOF_SECONDS) for r in theirs])
+                self._release(db, workspace)
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
         return found
 
     @staticmethod
-    def _release(db, workspace: str, since: float = 0) -> None:
-        """What nobody here administers any more is free for whoever does.
-        When a person is removed, only proofs after ``since`` count, those
-        that still give access. In a refresh a colleague's older proof counts
-        too: not having looked today doesn't lose a claim, CLAIM_SECONDS does."""
+    def _release(db, workspace: str) -> None:
+        """What nobody here administers any more is free for whoever does. A
+        colleague's older proof counts too: not having looked today doesn't
+        lose a claim, CLAIM_SECONDS does."""
         db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
-                   " JOIN members USING (provider, account_id) WHERE members.workspace=? AND checked_at>?)",
-                   (workspace, workspace, since))
+                   " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
 
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
