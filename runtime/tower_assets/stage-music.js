@@ -86,5 +86,25 @@ function song(mood) {
   for (const x of out) for (let i = 0; i < total; i++) x[i] *= .89 / peak;
   return {rate: RATE, build: 3 * BAR, end: total / RATE, sides: out};
 }
-if (typeof module !== "undefined") module.exports = {song};
-else self.onmessage = ({data}) => { const made = song(data); self.postMessage(made, made.sides.map((x) => x.buffer)); };
+// "Play something calm": slow chords with a few bell notes over them, and no drums. Also written for Quadrahelm and
+// made from the notes here. Every note's tail runs over the end into the start, so the loop has no seam.
+function soft() {
+  const CHORD = 6, CHORDS = [[41, 57, 60, 64, 67], [45, 55, 60, 64, 71], [38, 57, 60, 65, 69], [46, 57, 62, 65, 69], [41, 57, 60, 67, 72], [43, 58, 62, 65, 69], [48, 55, 62, 64, 71], [36, 58, 62, 64, 67]];
+  const BELLS = [[0, 76], [2.25, 72], [4.5, 79], [7.5, 74], [13.5, 77], [15, 81], [19.5, 74], [24.75, 79], [27, 76], [31.5, 74], [36, 79], [38.25, 76], [43.5, 72], [45, 67]];
+  const rate = RATE / 2, total = CHORD * CHORDS.length * rate, sides = [new Float32Array(total), new Float32Array(total)], hz = (note) => 440 * Math.pow(2, (note - 69) / 12);
+  // One note: a few partials that swell in and die away, added round the loop.
+  const ring = (side, at, note, secs, gain, rise, cents, partials) => {
+    const w = 2 * Math.PI * hz(note) * Math.pow(2, cents / 1200) / rate, n = Math.round(secs * rate), from = Math.round(at * rate), slow = rise * rate;
+    for (const [times, level] of partials) {
+      const turn = 2 * Math.cos(w * times); let a = -Math.sin(w * times), b = 0;      // the next point of a sine, from the last two
+      for (let i = 0; i < n; i++) { const left = 1 - i / n, up = i < slow ? i / slow : 1; side[(from + i) % total] += gain * level * b * up * up * (3 - 2 * up) * left * left; const c = turn * b - a; a = b; b = c; }
+    }
+  };
+  CHORDS.forEach((chord, c) => chord.forEach((note, i) => sides.forEach((side, s) => ring(side, c * CHORD, note, CHORD * 1.7, i ? .1 : .2, 1.8, (s ? 4 : -4) * (i % 2 ? 1 : -1), i ? [[1, 1], [2, .22]] : [[1, 1], [2, .12]]))));
+  BELLS.forEach(([at, note], b) => [0, .75, 1.5].forEach((late, echo) => sides.forEach((side, s) => ring(side, at + late, note, 3.2, .1 * Math.pow(.45, echo) * ((b + echo) % 2 === s ? 1 : .55), .012, 0, [[1, 1], [3, .12]]))));
+  let peak = 0; for (const x of sides) for (const v of x) peak = Math.max(peak, Math.abs(v));
+  for (const x of sides) for (let i = 0; i < total; i++) x[i] *= .7 / peak;
+  return {rate, build: 0, end: total / rate, sides};
+}
+if (typeof module !== "undefined") module.exports = {song, soft};
+else self.onmessage = ({data}) => { const made = data === "soft" ? soft() : song(data); self.postMessage(made, made.sides.map((x) => x.buffer)); };

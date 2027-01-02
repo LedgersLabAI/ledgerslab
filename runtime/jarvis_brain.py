@@ -19,6 +19,8 @@ The model works in short steps. Each step it returns one JSON object:
   Nothing outside that page changes, so these happen at once and can be undone.
   It can also press that page's other buttons: the intro, the tour, the wake
   word, going home, the classic tables, and signing out of this browser.
+  And it can open a website beside the page, or play music: a known site by name,
+  or an address the administrator named in that message, never one of its own.
 - ``{"answer": "...", "open": "ledger"}`` to reply, and optionally to bring one
   of the dashboard's own pages to the front (``PAGES``, or a task it names).
 
@@ -123,6 +125,13 @@ dailyBrief, intro (the talking intro at sign-in) or introMusic
     {"act": "wake", "on": true|false}   listen for your name while the microphone is closed. Their browser asks them first
     {"act": "away", "to": "classic-tables"}   leave this page for the plain tables. Only when they name them. The Control Centre \
 is the "admin" page: open it only when they name it, or ask for its budgets, people or switches
+    {"act": "site", "to": "YouTube"}    open a website in its own window: a well-known one by its name, or the address if \
+the administrator gave one in this message. Any other address is refused, so ask them for it
+    {"act": "search", "on": "YouTube", "to": "jazz for a rainy day"}   open a website's search for something. Google when \
+they name no site
+    {"act": "play", "to": "Nina Simone Feeling Good"}   a song, an artist or a kind of music they named. Say you are \
+looking for it on YouTube, never that it is playing
+    {"act": "tune", "to": "calm"|"lively"|"off"}   music you make yourself, with no singer and no known songs
     {"act": "home"}                     close what is open and go back to the home screen
     {"act": "signout"}                  sign them out of this browser. Only when they ask for exactly that; it can't be undone
     {"act": "undo"}                     take back the last change to the page
@@ -156,6 +165,7 @@ unless a tool result gives one.
 to do something rather than a question, add "ability": a short general name for what was missing, such \
 as "export-report-as-pdf". Lower case, hyphens, at most 40 characters, with no names, numbers or \
 details from the request. Reuse one of these when it fits: ABILITIES
+- A site you open is only opened: you can't see it, sign in, click or fill anything in there yet. Say so if asked to.
 - If the administrator picks a company that suits the question badly, say so briefly and still use it.
 - You cannot move money, merge, approve pull requests, change budgets or settings. If asked, say \
 what the administrator has to do instead.
@@ -430,7 +440,7 @@ class Brain:
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
-                ui = homeward(text, changes(move.get("do")) + opened(move.get("open"), state))
+                ui = homeward(text, changes(move.get("do"), text) + opened(move.get("open"), state))
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -526,9 +536,27 @@ def a_name(text: str) -> bool:
         c in "'. -" or unicodedata.category(c)[0] in "LM" for c in text)
 
 
-def changes(asked) -> list[dict]:
+_PLACE = re.compile(r"[a-z0-9][a-z0-9 &'-]{0,39}", re.I)
+_DOMAIN = re.compile(r"(?:www\.)?([a-z0-9-]{2,40})((?:\.(?:co|com|org|net|gov|ac))?\.[a-z]{2,6})")
+
+
+def named_by(host: str, said: str) -> bool:
+    """Whether the administrator named this address in what they just said, in full or by its name ("open the
+    Example Times": exampletimes.com). The model also reads text written by others, and an address made up from
+    that could carry what it has read to a stranger's server."""
+    low = re.sub(r"\s+dot\s+", ".", said.lower())
+    if re.search(r"(?<![a-z0-9.-])" + re.escape(host) + r"(?![a-z0-9-]|\.[a-z0-9])", low):
+        return True
+    m = _DOMAIN.fullmatch(host)
+    words = re.findall(r"[a-z0-9]+", low)
+    runs = {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, min(i + 6, len(words)) + 1)}
+    return bool(m) and len(m[1]) > 2 and m[1].replace("-", "") in runs
+
+
+def changes(asked, said="") -> list[dict]:
     """The changes to the page an answer asks for, each checked against a fixed
-    list. They only touch the administrator's own page and are never sent anywhere."""
+    list. They touch the administrator's own page, or open a website beside it. ``said`` is the
+    administrator's message: an address counts only if it is named there."""
     out = []
     for c in (asked if isinstance(asked, list) else [asked])[:MAX_CHANGES]:
         if not isinstance(c, dict):
@@ -551,6 +579,18 @@ def changes(asked) -> list[dict]:
             out.append({"do": "switch", "name": c["name"], "on": c["on"]})
         elif act == "away" and low in AWAY:
             out.append({"do": "away", "to": AWAY[low]})
+        elif act == "search" and 0 < len(to) <= 200 and _PLACE.fullmatch(on := str(c.get("on") or "Google").strip()):
+            out.append({"do": "site", "name": on, "find": to})      # the page knows which sites it can search
+        elif act == "site" and to:
+            # The page knows some sites by name. Anything with a dot is an address, and one that was refused is sent
+            # without its name, so the page says it wasn't opened whatever the answer claims.
+            host = re.sub(r"^https?://|/$", "", low)
+            fine = named_by(host, said) if "." in host else _PLACE.fullmatch(to)
+            out.append({"do": "site", "name": (host if "." in host else to) if fine else ""})
+        elif act == "play" and 0 < len(to) <= 200:
+            out.append({"do": "song", "find": to})
+        elif act == "tune" and low in ("calm", "lively", "off"):
+            out.append({"do": "music"} if low == "off" else {"do": "tune", "to": low})
         elif act == "wake" and isinstance(c.get("on"), bool):
             out.append({"do": "wake", "on": c["on"]})
         elif act in ("home", "brief", "undo", "intro", "tour", "signout"):

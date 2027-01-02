@@ -8,6 +8,7 @@
   // Half a page is worse than none: with a part missing, restart.js opens the page again instead.
   const Restart = window.QuadrahelmRestart;
   if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QuadrahelmQaDeploy && window.QBall)) Restart.missing();
+  if (Restart && !(window.QuadrahelmHands && window.QuadrahelmSong)) Restart.missing();
   if (Restart && Restart.incomplete) return;
   // ------------------------------------------------------------------ helpers
   const $ = (id) => document.getElementById(id);
@@ -3044,7 +3045,10 @@
     const by = it && it.by && it !== said ? h("small", {id: "by", text: it.by}) : null; if ($("by")) $("by").remove(); if (by) box.after(by);
     const asks = it && it.proposal && pending === it.proposal ? it.proposal : null;
     const next = it && it.next;
-    $("acts").replaceChildren(...(next ? [h("button", {type: "button", class: "go", text: "Yes", on: {click: () => ask("Yes")}}), h("button", {type: "button", text: "Not now", on: {click: () => ask("Not now")}})] : asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
+    const pages = (it && it.pages) || [];        // ones the browser wouldn't open without your press
+    $("acts").replaceChildren(...(pages.length ? pages.map((d) => h("button", {type: "button", class: "go", text: `Open ${d.name}`, on: {click: () => {
+      if (Hands.open(d.url)) { it.text = `Your browser still won't let me open ${d.name}. Allow pop-ups for this site in the address bar, then press again.`; renderConvo(); return; }
+      it.pages = pages.filter((x) => x !== d); if (!it.pages.length) it.text = `Here's ${d.name}.`; renderConvo(); }}})) : next ? [h("button", {type: "button", class: "go", text: "Yes", on: {click: () => ask("Yes")}}), h("button", {type: "button", text: "Not now", on: {click: () => ask("Not now")}})] : asks ? [h("button", {type: "button", class: "go", text: "Yes, go ahead", on: {click: () => confirmPending(asks)}}), h("button", {type: "button", text: "Not now", on: {click: () => cancelPending()}})] : []));
   }
   function say(who, text, extra = {}) {
     const m = {who, text, at: Date.now(), ...extra};
@@ -3095,10 +3099,10 @@
   function reply(res, busy) {
     pending = res.proposal || null;   // only the latest answer's own proposal can be agreed to
     // The page's own changes first: if one can't be done, the answer says so instead of claiming it.
-    const own = (res.ui || []).filter((d) => CHANGES[d.do] || d.do === "undo"), wrong = own.map(directive).filter(Boolean);
+    const own = (res.ui || []).filter((d) => CHANGES[d.do] || d.do === "undo" || OUTSIDE.includes(d.do)), wrong = own.map(directive).filter(Boolean);
     if (wrong.length) res = {...res, reply: `${wrong.join(" ")}${wrong.length < own.length ? " The rest is done." : ""}`};
     busy.by = answeredBy(res.answered_by);
-    Object.assign(busy, {busy: false, text: res.reply, proposal: res.proposal || null, at: Date.now()});
+    Object.assign(busy, {busy: false, text: res.reply, proposal: res.proposal || null, pages: held.splice(0), at: Date.now()});
     renderConvo(); if (window.QuadrahelmStage) window.QuadrahelmStage.heard(busy); const spoken = speak(res.reply, voiceTurn);
     for (const d of res.ui || []) if (!own.includes(d)) directive(d, spoken);
     if (res.subject) lastSubject = res.subject;
@@ -3127,6 +3131,7 @@
     else if (d.do === "wake") say("jarvis", wakeWord(!!d.on));
     else if (d.do === "brief") return playBrief() ? "" : "I can't play the briefing here.";
     else if (CHANGES[d.do] || d.do === "undo") return change(d);
+    else if (OUTSIDE.includes(d.do)) return move(d);
   }
   // Changes to your own page, by voice, by typing or by the model's choice. They stay in this browser, happen at
   // once, and "undo that" takes the last one back. Each returns what went wrong, or "".
@@ -3169,7 +3174,7 @@
     ["speakAll", "dailyBrief", "intro", "introMusic"].map((k) => `${k} ${prefs[k] ? "on" : "off"}`).join(", ");
   // Plain requests that need no model. Anything else, or anything longer, goes to it. {do, say} or null.
   function atOnce(text) {
-    const words = text.trim().split(/\s+/).length; if (words > 12) return null;
+    const words = text.trim().split(/\s+/).length, outside = () => (words > 24 ? null : Hands.read(text, (x) => { const d = atOnce(x); return d && WITH.includes(d.do) ? d : null; }, canPlay())); if (words > 12) return outside();
     if (/^(?:please |can you |could you |ok(?:ay)? |no |quadrahelm )*(?:undo|undo (?:that|it|the last (?:one|change))|(?:change|put|turn) (?:it|that) back)(?: please)?[.!?]*$/i.test(text.replace(/,/g, ""))) return {do: "undo", say: "Done, I've put it back."};
     const b = Talk.basic(text);
     if (b && b.do === "music") return b.intro ? {do: "switch", name: "introMusic", on: false, say: "Done. No music, in the intro either."} : {...b, say: "Done. The music's off."};
@@ -3187,6 +3192,7 @@
       if (t.length === 1) return {do: "go", to: taskHref(t[0]), say: b.kind === "task" ? `Here's task ${b.number}, “${t[0].title}”.` : `Pull request ${b.number} is for task ${t[0].number}, “${t[0].title}”. Here it is.`};
     }
     const place = Talk.place(text, {...SCREENS, more: "All screens"}); if (place) return place;
+    const away = outside(); if (away) return away;
     const m = Talk.maker(text);
     if (m && !chosenModels()) return {say: "No AI model is connected here, so there's nothing to switch between yet."};
     if (m && m.id === "ask") return {say: `Who would you like: ${Talk.makers.slice(0, 5).map((x) => x.name).join(", ")}, or another? Or say automatic and I'll choose.`};
@@ -3197,8 +3203,26 @@
   const SWITCHED = {speakAll: ["I'll read every reply aloud.", "I'll only speak when you talk to me."], dailyBrief: ["You'll get the briefing the first time you open me each day.", "No daily briefing. Ask for it whenever you like."],
     intro: ["The intro plays when you sign in.", "No intro when you sign in."], introMusic: ["The intro has music again.", "No music in the intro."]};
   // Moving about: a screen by name, the next one, home, or one panel on its own.
+  // Outside Quadrahelm's own pages (hands.js): a website beside this one, or music. What the browser refused waits in `held` for a button.
+  const Hands = window.QuadrahelmHands, OUTSIDE = ["site", "tune", "song", "skip", "pause", "resume", "volume", "music", "several"], held = [], canPlay = () => !!(state && state.songs);
+  const WITH = ["place", "go", "home", "focus", "theme", "colour", "music"];       // what can share a sentence with them
+  const refused = (names) => `Your browser stopped me opening ${names.join(" and ")}. Press ${names.length > 1 ? "the buttons" : "the button"}, and allow pop-ups for this site so I can do it by myself next time.`;
+  function visit(d) {
+    if (!d.url && !d.name) return "Tell me that page's address and I'll open it.";
+    const page = d.url ? d : Hands.site(d.name, d.find); if (!page) return d.find ? `I can't search ${d.name} from here.` : `I don't know the address of ${d.name}. Tell me the address and I'll open it.`;
+    const why = Hands.open(page.url); if (!why) return "";
+    if (why === "address") return "That isn't an address I can open.";
+    held.push(page); return refused([page.name]);
+  }
   function move(d) {
-    if (d.do === "music") { const on = !!music; stageMusic("end"); return on ? "" : "There's no music playing. To leave it out of the intro too, say “no intro music”."; }
+    if (d.do === "several") { const wrong = d.all.map((x) => (CHANGES[x.do] ? change(x) : move(x))); return wrong.some(Boolean) ? [...d.all.map((x, i) => (held.length > 1 && held.includes(x) ? "" : wrong[i] || x.say)).filter(Boolean), ...(held.length > 1 ? [refused(held.map((x) => x.name))] : [])].join(" ") : ""; }
+    if (d.do === "site") return visit(d);
+    if (d.do === "tune") return playTune(d.to);
+    if (d.do === "song") { if (!canPlay()) return visit(Hands.song(d.find)); playSong(d.find); return ""; }
+    if (d.do === "skip") { if (!song) return "There's no song playing."; song.next(); return ""; }
+    if (d.do === "pause" || d.do === "resume") { const on = song || music; if (!on) return "There's no music playing."; if (song) song[d.do](); else music.still = d.do === "pause"; return ""; }
+    if (d.do === "volume") { if (!music && !song) return "There's no music playing."; loudness = Math.min(1, Math.max(.08, loudness * (d.by > 0 ? 1.6 : 1 / 1.6))); return ""; }
+    if (d.do === "music") { const on = !!(music || song); stopMusic(); return on ? "" : "There's no music playing. To leave it out of the intro too, say “no intro music”."; }
     if (d.do === "place") go(link(d.to));
     else if (d.do === "go") go(d.to);
     else if (d.do === "turn") turn(d.by);
@@ -3641,12 +3665,12 @@
       if (live !== me) return;
       ears.getByteTimeDomainData(data);
       let sum = 0; for (const v of data) sum += (v - 128) * (v - 128);
-      const rms = Math.sqrt(sum / data.length), talking = (speaking && !holding) || !!(music && music.src);     // its own sound, voice or music, is on
+      const rms = Math.sqrt(sum / data.length), talking = (speaking && !holding) || !!(music && music.src || song && song.on());     // its own sound, voice or music, is on
       level = Math.min(1, rms / 40);
       const now = me.gate.step(rms, talking);
       if (me.gate.speech) me.peak = Math.max(me.peak, rms);
-      if (now === "start") { me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
-      else if (now === "end") { const r = me.rec, clip = {over: me.over, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = Promise.all([me.line, new Promise((done) => { clip.done = done; })]); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
+      if (now === "start") { me.began = Date.now(); me.over = speaking; me.peak = rms; if (speaking) holdSpeech(); }
+      else if (now === "end") { const r = me.rec, clip = {over: me.over, began: me.began, peak: me.peak, cut: me.gate.cut, late: Date.now() - spokeAt < 1500 + me.gate.length}; me.rec = liveRecorder(stream); me.reading = (me.reading || 0) + 1; clip.before = me.line; me.line = Promise.all([me.line, new Promise((done) => { clip.done = done; })]); r.onstop = () => heardClip(me, new Blob(r.parts, {type: r.mimeType || "audio/webm"}), clip).finally(() => { me.reading--; clip.done(); }); r.stop(); }
       // Nobody is talking: start the recording afresh, so a clip holds at most two seconds from before you spoke.
       else if (!me.gate.speech && !me.gate.loud && performance.now() - me.rec.at > 2000) { const old = me.rec; me.rec = liveRecorder(stream); old.ondataavailable = null; old.stop(); }
       if (Date.now() - me.heardAt > LIVE_IDLE && !speaking) endLive("I closed the microphone after ten quiet minutes. Tap the orb to talk again.");
@@ -3686,12 +3710,18 @@
     }
     // Its own voice, or a noise with no words in it: carry on from where it was.
     if (!text || ((clip.over || clip.late) && Talk.echo(text, lastSpoken) && !what)) { if (clip.over) me.gate.mistaken(clip.peak); if (n === me.clip) carryOn(); if (!speaking) voiceLabel(restLabel()); return; }
+    // A song has words too, and a "yeah" in it must never count as your yes: while one plays, only its name or an order
+    // it knows by heart is taken as you. A clip holds up to two seconds from before it, so a song just paused counts too.
+    if (songHeard > clip.began - 2500 && !what) {
+      const called = Talk.woken(text);
+      if (called) text = called; else if (!atOnce(text)) { if (n === me.clip) carryOn(); voiceLabel("Say “Quadrahelm” first while a song plays"); return; }
+    }
     me.heardAt = Date.now();
     const mid = clip.over;
     if (what && !(pending && Talk.refuses(text))) {
       stopSpeaking(); askTurn++; pending = null; leaveOut(me); say("you", text);
       if (what === "off") { endLive(BYE); speak("Bye.", true); return; }
-      me.quiet = true; me.ignored = 0; listenState(false); return;
+      stopTune(); me.quiet = true; me.ignored = 0; listenState(false); return;
     }
     // You typed something after saying this: that is the later order, so these words are shown, above it, and not sent.
     if (me.typed && n <= me.typed.clip) {
@@ -3909,8 +3939,39 @@
   }
   // The intro's music is made in the browser by a worker (stage-music.js): bars that build up, then a
   // loop from the moment the panels open. It drops under the voice.
-  let music = null;
+  let music = null, loudness = .3;
+  // Music you asked for. It repeats until you stop it, and the intro, which has its own, leaves it alone.
+  function playTune(kind) {
+    if (!window.Worker) return "This browser can't make music.";
+    ensureAudio(); stopMusic();
+    const m = music = {gain: audioCtx.createGain(), asked: true}, now = () => (m.still ? 0 : speaking || (live ? live.gate.speech : listening()) ? loudness * .25 : loudness);
+    m.gain.gain.value = 0; m.gain.connect(audioCtx.destination);
+    m.duck = setInterval(() => m.gain.gain.setTargetAtTime(now(), audioCtx.currentTime, .15), 100);
+    m.maker = new Worker("/stage-music.js");
+    m.maker.onmessage = ({data}) => {
+      if (m.over) return;
+      const clip = audioCtx.createBuffer(2, data.sides[0].length, data.rate); data.sides.forEach((x, i) => clip.copyToChannel(x, i));
+      m.src = audioCtx.createBufferSource(); Object.assign(m.src, {buffer: clip, loop: true, loopStart: data.build, loopEnd: clip.duration}); m.src.connect(m.gain); m.src.start(0, data.build);
+    };
+    m.maker.onerror = (e) => { e.preventDefault(); if (!m.over) { stopMusic(); say("jarvis", "The music wouldn't start. Ask me again.", {err: true}); } };
+    m.maker.postMessage(kind === "calm" ? "soft" : "busy"); return "";
+  }
+  function stopMusic() { songTurn++; if (song) song.end(""); if (music) music.asked = false; stageMusic("end"); }
+  function stopTune() { if (song || music && music.asked) stopMusic(); }
+  // A song you named, in YouTube's player (song.js). It drops while either of you speaks, and waits while a question needs your yes.
+  let song = null, songTurn = 0, songHeard = 0;      // songHeard: when one was last playing aloud
+  async function playSong(what) {
+    const turn = ++songTurn, missed = (text) => { say("jarvis", text, {err: true, pages: [Hands.song(what)]}); speak(text, voiceTurn); };
+    let found; try { found = (await api("/api/jarvis/songs", {find: what})).songs; } catch (err) { if (turn === songTurn) missed(`I couldn't play “${what}”: ${err.message}.`); return; }
+    if (turn !== songTurn) return;
+    if (!found || !found.length) return missed(`I couldn't find “${what}” on YouTube.`);
+    stopMusic(); if (window.QuadrahelmStage && window.QuadrahelmStage.isOpen()) window.QuadrahelmStage.close();
+    const mine = song = window.QuadrahelmSong.play(found, {
+      volume: () => { if (pending || listening() && !live) return null; if (song === mine && mine.on()) songHeard = Date.now(); return Math.min(100, loudness * 200) * (speaking || live && live.gate.speech ? .12 : 1); },
+      ended: (why) => { if (song === mine) song = null; if (why) missed(why); }});
+  }
   function stageMusic(cue) {
+    if (music && music.asked) return;
     if (cue === "end") {
       const m = music; music = null; if (!m) return;
       m.over = true; clearInterval(m.duck); m.maker.terminate();
@@ -3964,6 +4025,7 @@
   function openStage(start = "intro") {
     stageLine = "";
     if (!window.QuadrahelmStage || !state) return false;
+    if (song) song.end("");                                  // the intro would cover it, and YouTube's player must stay in view
     const read = Promise.allSettled([api("/api/jarvis/qa" + (project ? "?project=" + encodeURIComponent(project) : ""), undefined, {soft: true}).then((d) => { qaBoard = d; }).catch(() => { qaBoard = null; }), loadControl()]);
     document.documentElement.dataset.theme = "dark";
     const opened = window.QuadrahelmStage.open({start, greeting: stageGreeting, sound: () => !!audioCtx && audioCtx.state === "running", ready: () => read, still: reduced(), panels: stagePanels, figures: stageFigures,

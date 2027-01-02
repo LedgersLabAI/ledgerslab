@@ -532,6 +532,9 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     from .bugs import CODE_FAULTS, misunderstood
     from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     from .workspaces import Reach, WorkspaceError
+    from .songs import PLAYER, SongError
+    songs = getattr(jarvis, "songs", None)
+    player = lambda: PLAYER if songs is not None and songs.enabled() else ""      # only once songs are set up
     team = (hosting or {}).get("team")
     if team and team.get("workspaces"):
         team["workspaces"].app = lambda: getattr(getattr(jarvis, "missions", None), "app", None)
@@ -558,6 +561,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         "/ball.js": ("text/javascript; charset=utf-8", "ball.js"),
         "/look.js": ("text/javascript; charset=utf-8", "look.js"),
         "/talk.js": ("text/javascript; charset=utf-8", "talk.js"),
+        "/hands.js": ("text/javascript; charset=utf-8", "hands.js"),
+        "/song.js": ("text/javascript; charset=utf-8", "song.js"),
         "/qa-deploy.js": ("text/javascript; charset=utf-8", "qa-deploy.js"),
         "/qa-deploy.css": ("text/css; charset=utf-8", "qa-deploy.css"),
         "/stage.js": ("text/javascript; charset=utf-8", "stage.js"),
@@ -602,10 +607,11 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
         def log_message(self, fmt, *args):
             return
 
-        def _reply(self, status, content_type, body, cached=False, framed=False):
+        def _reply(self, status, content_type, body, cached=False, framed=False, shows=""):
             """``cached``: a file the browser may keep, asking each time whether it has
             changed. Without the session that ask is refused, like any other request.
-            ``framed``: one of our own pages may show this one inside it. Nobody else's ever can."""
+            ``framed``: one of our own pages may show this one inside it. Nobody else's ever can.
+            ``shows``: another site this page may show inside itself, such as YouTube's player."""
             tag = None
             if cached and status == 200:
                 tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
@@ -622,7 +628,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.send_header("Content-Security-Policy",
                              "default-src 'none'; script-src 'self'; style-src 'self'; "
                              "connect-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; base-uri 'none'; "
-                             "form-action 'none'; frame-src 'self'; frame-ancestors " + ("'self'" if framed else "'none'"))
+                             f"form-action 'none'; frame-src {("'self' " + shows).strip()}; frame-ancestors " + ("'self'" if framed else "'none'"))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "SAMEORIGIN" if framed else "DENY")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -1027,7 +1033,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 kind, file = assets["/"]
                 administrators, members = ((ASSETS / name).read_bytes() for name in (file, "team.html"))
                 with self._hand_over() as administrator:
-                    return self._reply(200, kind, administrators if administrator else members)
+                    return self._reply(200, kind, administrators if administrator else members, shows=player() if administrator else "")
             if parsed.path.startswith("/api/team/"):
                 return self._team_api("GET", parsed.path)
             if hosting is not None and parsed.path.startswith("/api/workspace"):
@@ -1049,7 +1055,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path in assets:
                 kind, file = assets[parsed.path]
                 return self._reply(200, kind, (ASSETS / file).read_bytes(), cached=not file.endswith(".html"),
-                                   framed=parsed.path == "/admin")
+                                   framed=parsed.path == "/admin", shows=player() if parsed.path == "/" else "")
             if parsed.path.startswith("/api/jarvis/"):
                 return self._jarvis_get(parsed)
             if parsed.path == "/api/overview":
@@ -1172,6 +1178,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 # Display name only (for the greeting); never a credential.
                 state["operator_name"] = ((os.environ.get("JARVIS_OPERATOR_NAME") or "")[:40] or None) if state["operator"] else None
                 state["voice"] = voice.status() if voice else {"provider": "browser"}
+                state["songs"] = bool(state["operator"] and player())
                 # The spend meter: today's voice and language-model use on this host.
                 assistant = getattr(jarvis, "assistant", None)
                 state["spend_today"] = {
@@ -1487,6 +1494,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 except Exception as exc:
                     return self._json(getattr(exc, "status", 502), {"error": str(exc)[:200]})
                 return self._reply(200, "audio/mpeg", audio)
+            if path == "/api/jarvis/songs":
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                try:
+                    if songs is None:
+                        raise SongError(409, "playing songs is not set up on this server")
+                    return self._json(200, {"songs": songs.find(body.get("find"))})
+                except SongError as exc:
+                    return self._json(exc.status, {"error": str(exc)})
             if path in ("/api/jarvis/qa/ask", "/api/jarvis/qa/confirm"):
                 # A customer's words, about QA on their own repositories only. The operator has /api/jarvis/command.
                 from . import jarvis_qa
