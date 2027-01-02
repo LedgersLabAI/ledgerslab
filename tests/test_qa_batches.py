@@ -114,6 +114,13 @@ def test_what_no_fixer_may_change_and_what_the_fixer_said_are_shown(tmp_path, n)
     assert "The fixer says: R1-F2 is not a defect" in said and "<!-- x" not in said
 
 
+def test_what_every_batch_said_is_shown_and_a_cut_is_marked(tmp_path):
+    """Two long answers once shared one limit, and the second was lost unseen (#467)."""
+    job = Job(tmp_path, items(8), [True, True], summary="R1-F2 is not a defect. " + "word " * 200)
+    said = [c["body"] for c in job.gh.comments[7] if "fix pushed" in c["body"]][-1]
+    assert said.count("R1-F2 is not a defect.") == 2 == said.count("[shortened]")
+
+
 def test_a_later_failure_restores_the_last_good_files(tmp_path):
     job = Job(tmp_path, items(8), [True, False])
     assert job.pushed[0] == ["base.py", "batch1.py"] and (tmp_path / "base.py").read_text() == "x = 10\n"

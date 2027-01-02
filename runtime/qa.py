@@ -1272,7 +1272,8 @@ def why_not(ws, outcome) -> str:
     hidden = getattr(ws, "hidden_text", None)
     if not text.strip() or (hidden is not None and hidden(text)):
         return ""
-    return safe(" ".join(text.split())[:MAX_WHY])
+    text = " ".join(text.split())
+    return safe(text[:MAX_WHY]) + (" [shortened]" if len(text) > MAX_WHY else "")
 
 
 def batches(items: list) -> list[list]:
@@ -2353,7 +2354,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
             pass
     over = [i["id"] for part in parts for i in part if i not in kept] if kept else []
     closed = [i["id"] for i in for_a_person(items)]         # no fixer may touch these: they stay open too
-    said = " ".join(w for w in said if w)[:MAX_WHY]         # one of its items may be "not a defect", or not done
+    said = " ".join(w for w in said if w)                   # one of its items may be "not a defect", or not done
     ctx.say(n, note_comment(f"fix pushed {sha[:7]}", f"`{provider.vendor}` fixed "
                             + (f"{len(kept)} of the {every} blocking checklist " if over else "the blocking checklist ")
                             + f"items of the review at {head[:7]}, " + (
