@@ -230,3 +230,43 @@ def test_the_screen_has_words_for_exactly_the_outcomes_there_are():
         assert set(re.findall(r"(?:^|[,{]\s*)([a-z_]+): ", block, re.M)) == codes
     good = re.findall(r"([a-z_]+): \[\"[^\"]+\", \"good\"\]", page.split("const QA_LANE_ENDS = {", 1)[1].split("};", 1)[0])
     assert set(good) == {"passed", "already_passed"}         # nothing else may look like a pass
+
+
+def test_each_lane_names_the_ai_on_it_until_its_stage_ends(tmp_path):
+    path, server = tmp_path / "s.db", None
+    grok = SimpleNamespace(timeout=120, vendor="x-ai")
+    server = Server(path)
+    with q.reporting(ENV, 3000, server):
+        with q.lane("o/r", 3, "1") as part:
+            q.update("Review", "Waiting for a model’s reply", grok)
+            q.update("Review", "Reading its answer")             # same stage: still the same AI
+            part.end("part_done")
+        with q.lane("o/r", 4):
+            q.update("Review", "Waiting for a model’s reply", grok)
+            q.update("Waiting", "For tests")                     # the next stage is nobody's until it is said
+        with q.lane("o/r", 5):
+            q.update("Review", "", SimpleNamespace(timeout=1, vendor="<b>not a name</b>"))
+    lanes = {x["pr"]: x["vendor"] for x in only_run(path)["lanes"]}
+    assert lanes == {3: "x-ai", 4: "", 5: ""} and server.posts[-1]["v"] == 3
+    steps = q.recent_steps(path)["steps"]
+    assert {x["vendor"] for x in steps if x["pr"] == 3} == {"x-ai"}
+
+
+def test_a_run_from_the_version_before_is_still_kept(tmp_path):
+    lane = {"repo": "o/r", "pr": 1, "part": "", "started": 1000.0, "stage_started": 1000.0, "stage": "Review", "reason": "", "status": "running", "outcome": "", "wait_timeout": 0, "request_timeout": 0, "rev": 1}
+    q.store(tmp_path / "s.db", {**post(), "lanes": [lane]}, 1000.0)
+    assert only_run(tmp_path / "s.db")["lanes"][0]["vendor"] == ""
+    for bad in ({**post(), "v": 3, "lanes": [lane]}, {**post(), "v": 3, "lanes": [{**lane, "vendor": "a b"}]}):
+        with pytest.raises(ValueError):
+            q.store(tmp_path / "s.db", bad, 1000.0)
+
+
+def test_a_big_agent_team_is_never_listed_as_qa(tmp_path):
+    path = tmp_path / "s.db"
+    with q.reporting(ENV, 3300, Server(path), team="2"):
+        with q.lane("o/r", 7, "s1") as part:
+            q.update("Build", "Writing and testing the code", vendor="openai")
+            part.end("part_done")
+    assert q.recent(path)["runs"] == [] and q.recent_steps(path)["steps"] == []
+    got = q.recent_teams(path)
+    assert got["runs"][0]["run_id"].startswith("team-") and got["runs"][0]["lanes"][0]["vendor"] == "openai" and got["steps"]

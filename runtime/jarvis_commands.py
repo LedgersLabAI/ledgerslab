@@ -388,6 +388,7 @@ def performance(state):
 
 
 SCREENS_FOR = (                       # what the page shows when no model can answer in words
+    (r"\b(live|working on (right )?now|happening (right )?now)\b", "live", "what's happening live"),
     (r"\b(spend|spent|spending|cost|costs|money|budget)\b", "ledger", "Spend"),
     (r"\b(ready to merge|to merge)\b", "merge", "Ready to merge"),
     (r"\b(did you do|have you done|you changed)\b", "log", "everything I did"),

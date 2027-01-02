@@ -526,4 +526,5 @@ def carry_out(jarvis, action: dict, qa=None) -> dict:
         return {"ok": False, "message": f"Not done: {str(exc).rstrip('.')}."}
     if done["failed"]:
         return {"ok": False, "message": f"That wasn't confirmed: {done['failed'][0]['error']}. Look at the QA page before you try again."}
-    return {"ok": True, "message": message}
+    started = {"repository": action["item"]["repository"], "only": action["item"].get("only")} if action["kind"] == "qa_deploy" else {}
+    return {"ok": True, "message": message, **started}

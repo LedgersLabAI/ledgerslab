@@ -7,7 +7,7 @@
 (() => {
   // Half a page is worse than none: with a part missing, restart.js opens the page again instead.
   const Restart = window.QuadrahelmRestart;
-  if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QuadrahelmQaDeploy && window.QBall)) Restart.missing();
+  if (Restart && !(window.QuadrahelmLook && window.QuadrahelmTalk && window.QuadrahelmHome && window.QuadrahelmStage && window.QuadrahelmQaDeploy && window.QuadrahelmLive && window.QBall)) Restart.missing();
   if (Restart && Restart.incomplete) return;
   // ------------------------------------------------------------------ helpers
   const $ = (id) => document.getElementById(id);
@@ -386,12 +386,12 @@
     [["settings", "Settings"], ["controls", "Controls"]],
   ];
   // Every screen, in the order next and previous go through them, with the few words All screens shows.
-  const SCREENS = {"needs-you": "Needs you", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
+  const SCREENS = {"needs-you": "Needs you", live: "Live", merge: "Ready to merge", newtask: "New task", qa: "QA reviews", tasks: "Tasks", prs: "Pull requests", agents: "Agents", ledger: "Spend", calls: "Single calls", replay: "History and replay", deploy: "Deploy", map: "Agent map", projects: "Projects", learning: "Learning", controls: "Controls",
     performance: "Performance", memory: "Collective memory", runs: "Runs", journal: "Journal", missions: "Missions", "connect-github": "Connect GitHub", you: "What I remember about you", behind: "Behind the scenes", command: "Conversation", log: "What I did", settings: "Settings", guide: "Guide", tour: "First-visit tour", admin: "Admin"};
-  const ABOUT = {"needs-you": "What is waiting for you", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
+  const ABOUT = {"needs-you": "What is waiting for you", live: "Every job, as it happens", merge: "Checked, and yours to decide", newtask: "Give the agents a job", qa: "What QA is checking", tasks: "Every task", prs: "Changes waiting to go in", agents: "Your AI team", ledger: "What it all costs", calls: "Every paid call to a model", replay: "What happened, step by step", deploy: "Put an agent on a job", map: "Who works on what", projects: "Your repositories", learning: "Lessons it has learnt", controls: "Stop switches",
     performance: "How each AI is doing", memory: "What the agents remember", runs: "Each piece of agent work", journal: "The full written record", missions: "Describe an outcome", "connect-github": "Choose repositories", you: "Your name, and what you told me", behind: "What runs by itself", command: "Everything we've said", log: "What I did, with undo", settings: "Your choices", guide: "How it works", tour: "Five steps, said aloud", admin: "Budgets, people and switches"};
   // The order the arrows and a swipe go through them, as AJ approved it.
-  const ORDER = ["needs-you", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
+  const ORDER = ["needs-you", "live", "qa", "tasks", "prs", "agents", "ledger", "calls", "replay", "deploy", "map", "projects", "learning", "controls", "behind", "performance", "memory", "runs", "journal", "missions", "connect-github", "you", "command", "log", "settings", "guide", "newtask", "merge", "tour"], Home = window.QuadrahelmHome;
   let current = null;
   let asleep = false;      // after Bye: silent, the microphone closed, until you press Talk, type or touch the globe
   function mount(focus) {
@@ -634,7 +634,7 @@
     const days = Array.from({length: 7}, (_, i) => merged.filter((t) => Math.floor((nowS() - t) / 86400) === 6 - i).length), most = Math.max(1, ...days);
     const leader = [...team].sort((x, y) => y.completed - x.completed)[0], who = (a) => (vendorOf(a) ? vendorName(vendorOf(a)) : a.label), sw = control && control.control && control.control.state;
     const lessons = memory && Array.isArray(memory.lessons) ? memory.lessons : null, linked = state.projects.filter((p) => p.status !== "not authorised"), dark = unreadProjects();
-    const unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
+    const now_ = PAGES.live.now(), unread = nothingRead(), count = (n) => (unread ? "Unknown" : String(n)), about = (text) => (unread ? "GitHub not read" : text);
     return [
       {page: "needs-you", name: "Needs you", big: count(att.length + yours.length), small: about(att.length + yours.length ? "waiting for your answer" : qaBoard ? "nothing waiting" : "no task waiting"), rows: [...att, ...yours].slice(0, 3).map(row), loud: att.length + yours.length ? 2 : 1},
       {page: "agents", name: "Agents", big: count(team.length), small: about(on.length ? `${on.length} working` : leader && leader.completed ? `${who(leader)} leads` : "none working"), busy: on.length > 0, loud: 1,
@@ -645,8 +645,9 @@
       {page: "replay", name: "History", big: totals ? count(merged.length) : "Unknown", small: about(totals ? "merged in 7 days" : "merges couldn’t be counted"), bars: unread || !totals ? null : days.map((n) => n / most), loud: 0},
       {page: "ledger", name: "Spend", big: week ? usd(week.committed_usd) : "Unknown", small: week ? `this week${cap ? ", of " + usd(cap.limit_usd) : ""}${guessed(week)}` : "no ledger here", meter: cap && cap.limit_usd > 0 ? week.committed_usd / cap.limit_usd : null, loud: cap && cap.limit_usd > 0 && week.committed_usd >= cap.limit_usd ? 2 : 0},
       {page: "projects", name: "Projects", big: String(linked.length - dark.length), small: dark.length ? `read from GitHub, ${dark.length} can’t be` : "read from GitHub", rows: linked.slice(0, 3).map((p) => ({text: p.name})), loud: 0},
-      {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Live" : "Ready", small: "who works on what", loud: 0},
-      {page: "behind", name: "Behind the scenes", big: count(new Set((state.runs || []).filter((x) => ACTIVE_RUN.includes(x.status)).map((x) => x.id)).size), small: about("jobs running now"), loud: 0},
+      {page: "deploy", name: "Deploy", big: unread ? "Unknown" : on.length ? "Working" : "Ready", small: "who works on what", loud: 0},
+      {page: "live", name: "Live", big: !now_.jobs.length && !now_.sure ? "Unknown" : String(now_.jobs.length), small: !now_.jobs.length && !now_.sure ? "jobs couldn’t be read" : now_.jobs.length === 1 ? "job running now" : "jobs running now", busy: now_.jobs.length > 0, loud: 0,
+        rows: now_.jobs.flatMap((j) => j.team.filter((m) => m.vendor && !m.over).map((m) => ({logo: LOGO[m.vendor], text: `${vendorName(m.vendor)}, ${m.what.toLowerCase()} ${j.number || j.title}`}))).slice(0, 3)},
       {page: "learning", name: "Learning", big: lessons ? String(lessons.length) : "Open", small: lessons ? "lessons" : "what the agents learnt", loud: 0},
       {page: "controls", name: "Safety", big: !sw ? "Unknown" : sw.master_stop ? "Stopped" : sw.llm_stop ? "AI is off" : "Running", small: !sw ? "controls not read" : sw.master_stop ? "all agents stopped" : sw.llm_stop ? "no model may answer" : "nothing stopped", loud: sw && (sw.master_stop || sw.llm_stop) ? 3 : 0},
     ];
@@ -1468,6 +1469,16 @@
     // Asked for more often while this screen is open; ages move on between answers.
     const ask = setInterval(() => { if (!document.hidden) refresh(); }, 10000), tick = setInterval(draw, 5000);
     return {runs, feed, draw, stop() { clearInterval(ask); clearInterval(tick); }};
+  }
+
+  // ---- Live (live.js): every job there is now, whatever started it
+  PAGES.live = {...window.QuadrahelmLive.page({h, redraw, link, plural, since, qaEnd, vendorOf, vendorName, refresh, colour: vendorColour, logo: LOGO, stepNames: STEP_NAMES, stepOf: stepIndex,
+    state: () => state, error: () => stateError, now: nowS, heard: () => Date.now() / 1000 - state._received, project: () => (project === "all" ? "" : project)})};
+  // The job you just confirmed: Live opens by itself and puts it first.
+  function watchIt(proposal, res) {
+    const task = proposal.kind === "create_task" && res.number, qa = proposal.kind === "qa_deploy" && res.repository; if (!res.ok || !(task || qa)) return;
+    const where = task ? (state.projects.find((p) => p.name === (res.project || proposal.project)) || {}).repository : qa;
+    window.QuadrahelmLive.asked({at: nowS(), repo: where || "", number: task || Number(res.only) || null, title: task ? `Task ${task}` : `QA on ${qa.split("/").pop()}`}); go(link("live"));
   }
 
   // ---- QA reviews (runtime/qa_board.py): read from GitHub on opening, never stored
@@ -3083,7 +3094,7 @@
         if (task) { followups.set(task.id, res); renderRecovery(); }
       }
       Object.assign(busy, {busy: false, text: res.message, err: res.ok === false, at: Date.now()}); remember("it", res.message); renderConvo(); speak(res.message, voiceTurn);
-      setTimeout(refresh, 1500);
+      watchIt(proposal, res); setTimeout(refresh, 1500);
     } catch (err) {
       const text = err.data && err.data.refused ? err.message : "Couldn't confirm the result. Check GitHub before trying again. " + err.message;
       Object.assign(busy, {busy: false, err: true, text, at: Date.now()}); remember("it", text); renderConvo(); speak(text, voiceTurn);
@@ -3370,6 +3381,7 @@
     const previous = lastActivity;
     lastActivity = null;
     const busy = say("jarvis", "Thinking", {busy: true});
+    if (route().name === "live" && !attached) { const to = PAGES.live.about(bare); if (to) go(to); }      // "what's happening with Caliber?": it is shown while the answer comes
     const r = route();
     const selected = r.name === "tasks" && r.parts[1] ? (state && (state.tasks.find((t) => t.number === Number(r.parts[1]) && (!r.q.get("p") || t.project === r.q.get("p"))) || {}).id)
       : r.name === "agents" && r.parts[1] ? "agent:" + r.parts[1] : null;
@@ -4053,7 +4065,7 @@
     connectStream(); readHome();
     setInterval(refresh, 30000); setInterval(readHome, 180000);
     const n = state ? tasks().filter(needsYou).length : 0;
-    const w = state ? agents().filter((a) => a.availability === "working").length : 0;
+    const w = state ? Math.max(agents().filter((a) => a.availability === "working").length, PAGES.live.now().agents) : 0;
     if (!intro) say("jarvis", state && nothingRead() ? "Good to see you. I can’t read GitHub yet, so I can’t say what needs you. I’ll keep trying." : state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
     if (intro) localStorage.setItem("jarvis.briefedOn", today);        // the intro reads the briefing, so today's is done

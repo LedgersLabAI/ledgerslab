@@ -1710,3 +1710,30 @@ def test_a_refusal_from_github_is_said_plainly(server, monkeypatch):
     status, said = post("/api/jarvis/confirm", {"token": asked["proposal"]["token"]})
     assert status == 502 and said["refused"] is True and said["ok"] is False
     assert "HTTP 403" in said["error"] and "isn't allowed" in said["error"] and "RuntimeError" not in said["error"]
+
+
+def test_every_running_job_is_read_however_many_are_newer(tmp_path):
+    j, reader = make_jarvis(tmp_path, writer=Writer())
+    plain, asked = reader.get, []
+    at = "2027-01-15T08:06:00Z"
+
+    def get(path):
+        rel = path[len(f"/repos/{REPO}"):]
+        if rel.startswith("/actions/runs?status=in_progress"):
+            return {"workflow_runs": [{"id": 5, "name": "missions", "status": "in_progress", "updated_at": at}, {"id": 6, "name": "ci", "status": "in_progress", "updated_at": at}]}
+        if rel.startswith("/actions/runs?"):
+            return {"workflow_runs": [{"id": 8, "name": "ledgerslab", "status": "completed", "updated_at": at}]}
+        if "/jobs" in rel:
+            asked.append(rel)
+            if "/runs/5/" in rel:
+                return {"jobs": [{"id": 1, "name": "work (34)", "status": "in_progress", "started_at": at, "steps": [{"name": "Checkout", "status": "completed"}, {"name": "Plan", "status": "in_progress"}]}]}
+            return {"jobs": [{"id": 100 + n, "name": f"work ({n})", "status": "completed", "started_at": "2027-01-15T08:07:00Z"} for n in range(50)]}
+        return plain(path)
+    reader.get = get
+    jobs = j._actions(PROJECT)
+    mine = next(x for x in jobs if x["id"] == 1)
+    assert mine["step"] == "Plan" and mine["issue"] is None             # a mission's number is not a task of this repository
+    assert not any("/runs/6/" in x for x in asked)
+    j._actions(PROJECT)
+    assert sum("/runs/8/" in x for x in asked) == 1 and sum("/runs/5/" in x for x in asked) == 2      # one that ended is read once
+    assert [x["id"] for x in j._runs({PROJECT: jobs}, limit=3)][-1] == 1 and len(j._runs({PROJECT: jobs}, limit=3)) == 4

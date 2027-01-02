@@ -42,7 +42,7 @@ CODE_FAULTS = (ArithmeticError, AssertionError, AttributeError, LookupError, Nam
 VIEWS = frozenset({
     "admin",
     "dashboard", "deploy", "needs-you", "agents", "tasks", "prs", "qa", "runs", "learning", "journal",
-    "ledger", "controls", "guide", "missions", "connect-github", "projects", "map", "replay", "performance",
+    "ledger", "controls", "guide", "live", "missions", "connect-github", "projects", "map", "replay", "performance",
     "memory", "settings", "command",
     "behind", "calls", "log", "merge", "more", "newtask", "record", "tour", "you"})
 STATUSES = ("open", "fixed", "ignored")

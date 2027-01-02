@@ -108,6 +108,7 @@ button work. Filters and searches are kept in the address (for example
 | Address | What it holds |
 |---|---|
 | `#/` | Home: the globe with small panels round it. Each opens the screen behind its figure |
+| `#/live`, `#/live/<job>` | [Every job running now](#live), which AI is on it and the step it is at; one job opened shows each agent’s part and what it did |
 | `#/more` | Every screen, the project filter, light or dark, stop all agents, and your account |
 | `#/needs-you` | Decisions (tasks labelled `needs-human` or awaiting approval), warnings, security concerns and informational signals, kept apart. Decisions show the reason, the agent’s recommendation, issue and PR links, and the actions you are allowed to take |
 | | A task that is only parked (labelled `hold`, never started, with no record, pull request, running job, local attempt or unmet dependency) is backlog, not an alert: it is left out of the Needs you count and of the assistant's "what needs me?" answer, and stays on Tasks with the reason "On hold: parked until you release it". This needs proof that nothing has happened: if the task's journal could not be read, or the task is beyond the newest 25 the dashboard reads journals for and was not read before in its current version, it still counts as needing you. History already read is kept while the issue is unchanged. |
@@ -144,6 +145,17 @@ confirm; *Dismiss* hides the suggestion. Both are recorded in the event log,
 and an approved or dismissed suggestion is not offered again. The same works
 by command: `approve proposal <kind> <owner/repo#N>` or `dismiss proposal …`.
 Nothing is created or spent without your confirmation.
+
+### Live
+
+Say “show me what’s happening live”, “can I see it live” or “what are you working on now?”, or press **Live** on the home screen. It also opens by itself after you confirm a new task or a QA run, with that job first. “What’s happening with Caliber?” opens that project’s job when only one is running.
+
+- **On a wide screen** each project lists its jobs on the left, the globe shows how many are running, and a thread of light goes from each job to each AI on it. With less room it is the same list in the usual window.
+- **Where it comes from** (`runtime/tower_assets/live.js`): QA’s own reports, the tasks’ signed records, the reports of [big agent teams](eamaol-elastic.md), and the jobs GitHub says are running: missions, self-improvement, benchmarks and lessons too. Each job is counted once.
+- **Several agents on one job** are one job with a row and a thread for each. Both kinds of teamwork are off until switched on, so most jobs have one AI.
+- **It never guesses.** An AI that wasn’t reported is “not named” and has no thread. A QA run or team silent for 60 seconds is “Lost touch”, isn’t counted as running, and leaves after an hour. If anything couldn’t be read, the screen says what, and an empty list shows “?” instead of 0.
+- **Finished** means the last day. “Fix pushed” is not a pass and isn’t coloured like one.
+- It asks Quadrahelm for news every ten seconds; what comes from GitHub can be about 30 seconds older.
 
 ## The bug list
 

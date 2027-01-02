@@ -1716,13 +1716,14 @@ def _ask(ctx, pr, m, ci, lessons, known, previous, excluded, prefer, head, count
                     spend.add(reported_charge(exc), worst)
                 raise NoCredit(limit_said(exc)) from None
             errors += 1
-            qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked")
+            qa_progress.update("Sign-off" if signoff else "Review", "No reply; the next model is asked", vendor="")
             _call_failed(ctx, n, head, provider, exc, worst, spend, signoff)
             _look(provider)          # ctx.check then stops the next request if the Layer itself is gone
             continue
         spend.add(cost, worst)
         qa_progress.update("Sign-off" if signoff else "Review",
-                           "Recording the result" if result is not None else "Unreadable reply; the next model is asked")
+                           "Recording the result" if result is not None else "Unreadable reply; the next model is asked",
+                           vendor=None if result is not None else "")
         if result is not None:
             ctx.answered(provider.vendor)
             return result

@@ -8,6 +8,9 @@ A **run** is one QA process. Each pull request it works on is a **lane**, so not
 anything else. Each part of one that a team reviews (`runtime/qa_team.py`) is a lane too.
 Every change of a run or lane is a numbered **step**. One post carries what the server has not yet
 acknowledged; a post that fails is sent again, and the server keeps each step once.
+
+A big agent team (``runtime/elastic_cli.py``) reports the same way: each of its jobs is a run whose
+id starts with ``team-``, and each part of the task is a lane. Those are never listed among QA's runs.
 """
 from __future__ import annotations
 
@@ -87,11 +90,12 @@ def _quietly(fn, *args, **kw) -> None:
         print(f"QA progress: {type(exc).__name__}", file=sys.stderr, flush=True)
 
 
-def update(stage: str, reason: str = "", provider=None) -> None:
+def update(stage: str, reason: str = "", provider=None, vendor: str | None = None) -> None:
     """The current lane's (or, outside one, the run's) stage. ``provider`` is the model service a
-    call is about to go to: its limits are reported with the stage and forgotten with the next."""
+    call is about to go to: its limits are reported with the stage and forgotten with the next.
+    Its AI company stays for as long as the stage does; ``vendor`` names one, or none with ""."""
     if _active is not None:
-        _quietly(_active.update, _lane.get(), stage, reason, provider)
+        _quietly(_active.update, _lane.get(), stage, reason, provider, vendor)
 
 
 class _Lane:
@@ -128,11 +132,11 @@ def outcome(code: str) -> None:
 
 
 @contextlib.contextmanager
-def reporting(env, run_timeout: float = 0, transport=None):
+def reporting(env, run_timeout: float = 0, transport=None, team: str = ""):
     """Report the QA process run inside. The caller sets ``failed`` on what it is given
-    when the process ends with an error status."""
+    when the process ends with an error status. ``team`` names one job of a big agent team."""
     global _active
-    reporter = Reporter(env, run_timeout, transport)
+    reporter = Reporter(env, run_timeout, transport, team)
     _active = reporter
     _quietly(reporter.start)
     try:
@@ -146,7 +150,7 @@ def reporting(env, run_timeout: float = 0, transport=None):
 
 
 class Reporter:
-    def __init__(self, env, run_timeout: float = 0, transport=None):
+    def __init__(self, env, run_timeout: float = 0, transport=None, team: str = ""):
         from .providers import no_redirect_transport
         self.url = env.get("LEDGERSLAB_TOWER_INGEST_URL", "").strip()
         self.secret = env.get("LEDGERSLAB_TOWER_INGEST_SECRET", "").encode()
@@ -154,6 +158,8 @@ class Reporter:
         self.transport = transport or no_redirect_transport      # a private repository's name never follows a redirect
         job = env.get("GITHUB_RUN_ID", "")
         self.run_id = f"{job}-{env.get('GITHUB_RUN_ATTEMPT') or '1'}-{env.get('GITHUB_JOB') or 'qa'}" if job else uuid.uuid4().hex
+        if team:
+            self.run_id = f"{TEAM}{self.run_id}-{team}"[:80]
         now = time.time()
         self.run = {"started": now, "stage_started": now, "stage": "Starting", "reason": "", "status": "running", "outcome": "",
                     "run_timeout": float(run_timeout or 0), "dropped": 0,
@@ -174,7 +180,8 @@ class Reporter:
         now_is["rev"] = self.n
         repo, pr, part = key or ("", 0, "")
         self.steps.append({"n": self.n, "at": time.time(), "repo": repo, "pr": pr, "part": part, "stage": now_is["stage"],
-                           "reason": now_is["reason"], "status": now_is["status"], "outcome": now_is["outcome"]})
+                           "reason": now_is["reason"], "status": now_is["status"], "outcome": now_is["outcome"],
+                           "vendor": now_is.get("vendor", "")})
         while len(self.steps) > KEEP_STEPS:
             self.steps.popleft()
             self.run["dropped"] += 1
@@ -187,7 +194,7 @@ class Reporter:
             self.wake.set()
             self.thread.start()
 
-    def update(self, key, stage, reason, provider) -> None:
+    def update(self, key, stage, reason, provider, vendor=None) -> None:
         from .providers import MAX_REPLY_S
         wait = float(getattr(provider, "timeout", 0) or 0)
         with self.lock:
@@ -195,19 +202,24 @@ class Reporter:
             if new:
                 repo, pr, part = key
                 self.lanes[key] = {"repo": repo, "pr": pr, "part": part, "started": now, "stage": "", "reason": "",
-                                   "status": "running", "outcome": "", "stage_started": now}
+                                   "status": "running", "outcome": "", "stage_started": now, "vendor": ""}
             at = self.run if key is None else self.lanes[key]
             if key is None and at["status"] != "running":
                 return
             if at["status"] != "running":                        # taken up again: a part another vendor now reviews
                 at.update(status="running", outcome="", started=now, stage="")
-            elif not new and (at["stage"], at["reason"]) == (stage, reason):
+            who = str(getattr(provider, "vendor", "") or "") if provider is not None else vendor
+            if who is None:
+                who = at.get("vendor", "") if at["stage"] == stage else ""
+            if not _VENDOR.fullmatch(who):
+                who = ""
+            if not new and (at["stage"], at["reason"], at.get("vendor", "")) == (stage, reason, who):
                 return
             if at["stage"] != stage:
                 at["stage_started"] = now
             at.update(stage=stage, reason=reason)
             if key is not None:
-                at.update(wait_timeout=wait, request_timeout=MAX_REPLY_S if wait else 0.0)
+                at.update(wait_timeout=wait, request_timeout=MAX_REPLY_S if wait else 0.0, vendor=who)
             self._step(key, at)
         self.wake.set()
 
@@ -241,7 +253,7 @@ class Reporter:
         with self.lock:
             self.seq += 1
             steps, keys = list(self.steps)[:BATCH], list(self.dirty)[:BATCH]
-            return keys, {"kind": "qa_progress", "v": 2, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
+            return keys, {"kind": "qa_progress", "v": 3, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
                           "run": dict(self.run), "lanes": [dict(self.lanes[k]) for k in keys], "steps": steps}
 
     def _sent(self, keys, data, refused=False) -> None:
@@ -301,15 +313,17 @@ CREATE TABLE IF NOT EXISTS qa_lane (run_id TEXT NOT NULL, lane TEXT NOT NULL, re
 CREATE TABLE IF NOT EXISTS qa_step (run_id TEXT NOT NULL, n INTEGER NOT NULL, at REAL NOT NULL, received REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (run_id, n));
 CREATE INDEX IF NOT EXISTS qa_step_at ON qa_step (at);
 """
+TEAM = "team-"               # how the id of a big agent team's run starts
+_VENDOR = re.compile(r"[A-Za-z0-9_.-]{0,40}")
 RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _REPO = re.compile(r"(?:[A-Za-z0-9_.-]{1,60}/[A-Za-z0-9_.-]{1,100})?")
 _TEXT = {"stage": 80, "reason": 160, "part": 60}
 _RUN = {"started": "time", "stage_started": "time", "stage": "text", "reason": "text", "status": ("running", "completed", "failed"),
         "outcome": RUN_OUTCOMES, "run_timeout": "limit", "dropped": "count", "job_repo": "repo", "job_id": "job", "rev": "count"}
 _LANE = {"repo": "repo", "pr": "count", "part": "text", "started": "time", "stage_started": "time", "stage": "text", "reason": "text",
-         "status": ("running", "ended"), "outcome": LANE_OUTCOMES, "wait_timeout": "limit", "request_timeout": "limit", "rev": "count"}
+         "status": ("running", "ended"), "outcome": LANE_OUTCOMES, "wait_timeout": "limit", "request_timeout": "limit", "vendor": "vendor", "rev": "count"}
 _STEP = {"n": "count", "at": "time", "repo": "repo", "pr": "count", "part": "text", "stage": "text", "reason": "text",
-         "status": ("running", "ended", "completed", "failed"), "outcome": LANE_OUTCOMES | RUN_OUTCOMES}
+         "status": ("running", "ended", "completed", "failed"), "outcome": LANE_OUTCOMES | RUN_OUTCOMES, "vendor": "vendor"}
 
 
 def _checked(row, shape, now) -> dict:
@@ -328,6 +342,8 @@ def _checked(row, shape, now) -> dict:
             good = len(v) <= _TEXT[name] and (v.isprintable() or not v)
         elif kind == "repo":
             good = bool(_REPO.fullmatch(v))
+        elif kind == "vendor":
+            good = bool(_VENDOR.fullmatch(v))
         elif kind == "job":
             good = bool(re.fullmatch(r"[0-9]{0,20}", v))
         elif name == "outcome":                                  # there is one exactly when it has ended
@@ -343,7 +359,7 @@ def store(path, data, now=None) -> None:
     """One signed post. Sent twice or late, it changes nothing: a step is kept once, an older
     state never replaces a newer one, and a run that has ended stays ended."""
     now = time.time() if now is None else now
-    if not isinstance(data, dict) or set(data) != {"kind", "v", "run_id", "seq", "sent", "run", "lanes", "steps"} or data["v"] != 2:
+    if not isinstance(data, dict) or set(data) != {"kind", "v", "run_id", "seq", "sent", "run", "lanes", "steps"} or data["v"] not in (2, 3):
         raise ValueError("invalid progress")
     run_id, seq, sent, lanes, steps = (data[k] for k in ("run_id", "seq", "sent", "lanes", "steps"))
     if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
@@ -352,6 +368,8 @@ def store(path, data, now=None) -> None:
         raise ValueError("invalid sequence or timestamp")
     if any(not isinstance(rows, list) or len(rows) > BATCH for rows in (lanes, steps)):
         raise ValueError("too much at once")
+    if data["v"] == 2:                                           # a run that started on the version before: it named no AI
+        lanes, steps = ([{**r, "vendor": ""} if isinstance(r, dict) and "vendor" not in r else r for r in rows] for rows in (lanes, steps))
     run = _checked(data["run"], _RUN, now)
     lanes, steps = [_checked(r, _LANE, now) for r in lanes], [_checked(r, _STEP, now) for r in steps]
     with closing(sqlite3.connect(path, timeout=3)) as db:
@@ -382,6 +400,9 @@ def _read(path, fn) -> dict:
         return {"status": "unavailable"}
 
 
+_QA_ONLY, _TEAMS = f"WHERE run_id NOT LIKE '{TEAM}%'", f"WHERE run_id LIKE '{TEAM}%'"
+
+
 def _runs(db, where="", args=()) -> list:
     runs = [{**json.loads(p), "run_id": i, "received": at, "lanes": []} for i, at, p in db.execute(
         f"SELECT run_id, received, payload FROM qa_run {where} ORDER BY received DESC LIMIT {RUNS}", args)]
@@ -396,13 +417,18 @@ def _steps(db, limit, where="", args=()) -> dict:
 
 
 def recent(path) -> dict:
-    """The latest runs, each with its lanes."""
-    return _read(path, lambda db: {"runs": _runs(db) if db else []})
+    """QA's latest runs, each with its lanes."""
+    return _read(path, lambda db: {"runs": _runs(db, _QA_ONLY) if db else []})
 
 
 def recent_steps(path) -> dict:
-    """The latest steps of all runs, newest first."""
-    return _read(path, lambda db: _steps(db, LATEST_STEPS) if db else {"steps": [], "truncated": False})
+    """The latest steps of all of QA's runs, newest first."""
+    return _read(path, lambda db: _steps(db, LATEST_STEPS, _QA_ONLY) if db else {"steps": [], "truncated": False})
+
+
+def recent_teams(path) -> dict:
+    """The latest jobs of big agent teams, with what each did last."""
+    return _read(path, lambda db: {"runs": _runs(db, _TEAMS), **_steps(db, LATEST_STEPS, _TEAMS)} if db else {"runs": [], "steps": [], "truncated": False})
 
 
 def one_run(path, run_id: str) -> dict:

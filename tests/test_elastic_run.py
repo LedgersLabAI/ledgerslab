@@ -2,6 +2,7 @@
 Real agents are replaced by fakes: zero paid calls, no network."""
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import types
@@ -1210,3 +1211,28 @@ def test_251_a_shutdown_after_a_paid_call_charges_it_and_stops_nothing_else(monk
     row = q.subtasks("issue#77")[0]
     assert row["stage"] == BUILD and row["owner"] is None and row["spent_usd"] == pytest.approx(0.01)
     assert q.claim("w2", "anthropic", "anthropic/m", task="issue#77") is not None
+
+
+def test_the_live_report_passes_on_exactly_what_the_work_returns_or_raises(monkeypatch):
+    from runtime import elastic_cli, qa_progress
+    from runtime.elastic import BUILD, PASS
+    told = []
+
+    class Shown:
+        def end(self, code): told.append(code)
+
+    @contextlib.contextmanager
+    def lane(repo, number, sid):
+        told.append((repo, number, sid))
+        yield Shown()
+    monkeypatch.setattr(qa_progress, "lane", lane)
+    monkeypatch.setattr(qa_progress, "update", lambda stage, reason="", provider=None, vendor=None: told.append((stage, vendor)))
+    claim, result = types.SimpleNamespace(role=BUILD, vendor="openai", sid="s2"), {"outcome": PASS}
+    assert elastic_cli.watched(lambda c, beat: result, "o/r", 9)(claim, None) is result
+    assert told == [("o/r", 9, "s2"), ("Build", "openai"), "part_done"]
+
+    def broken(c, beat):
+        raise RuntimeError("stop")
+    with pytest.raises(RuntimeError):
+        elastic_cli.watched(broken, "o/r", 9)(claim, None)
+    assert told[-1] == "not_finished"
