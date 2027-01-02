@@ -282,11 +282,11 @@ def administers(gh, repository: str, github_id: int, login: str) -> bool:
 
     def level(name):
         try:
-            found = gh.get(f"{gh.base}/collaborators/{quote(name, safe='')}/permission")
+            found = gh.get(f"/repos/{repository}/collaborators/{quote(name, safe='')}/permission")
         except AppAuthError as exc:
             if exc.status != 404:
                 raise
-            seen = gh.get(gh.base)                   # raises when it is the repository that can't be read
+            seen = gh.get(f"/repos/{repository}")                   # raises when it is the repository that can't be read
             if not isinstance(seen, dict) or str(seen.get("full_name")).lower() != repository:
                 raise unclear from None
             return None, None

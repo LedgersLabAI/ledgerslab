@@ -243,13 +243,19 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             continue
         try:
             since = workspaces.clock()
-            if not anybody(partial(qa.administers, rec), workspaces.github_accounts(rec["workspace"])):
+            here, named = workspaces.github_accounts(rec["workspace"]), {who for who, _ in rec["people"]}
+            ask = partial(qa.administers, rec)
+            # Each run asks about the accounts the order names, so the order stands only while one of those does.
+            if not anybody(ask, [a for a in here if a[0] in named]):
+                others = anybody(ask, [a for a in here if a[0] not in named])      # they may start it again
                 with qa.changing():                                 # no order of theirs comes in between
-                    if not workspaces.lapsed(rec["workspace"], name, since):     # first, so that it can't be resumed
+                    if not others and not workspaces.lapsed(rec["workspace"], name, since):     # first, so that it can't be resumed
                         continue                                    # proved again meanwhile: asked again at the next look
                     last = qa.records(fresh=True).get(name) or rec  # they may have changed it while GitHub was asked
                     if last.get("workspace") != rec["workspace"] or last["state"] != "on":
                         continue
+                    if others and last["issued_at"] != rec["issued_at"]:
+                        continue                                    # a new order, which may name them: asked at the next look
                     qa.barred.add((name, last["issued_at"]))        # never woken for again, even if the pause can't be sent
                     if qa.set_state(name, "paused", "administrator")["failed"]:
                         continue

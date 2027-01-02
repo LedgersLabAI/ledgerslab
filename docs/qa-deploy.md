@@ -40,7 +40,9 @@ Who is asking, and which repositories GitHub proved are theirs, comes from the c
 - **Each QA run**, before it pays for anything on that repository. If nobody does, or GitHub's answer isn't clear, that run skips it and the page says why.
 - **The host**, before its first look for work and then once an hour. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. While GitHub's answer isn't clear it pauses nothing, and asks again at its next look.
 
-GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. The signed, encrypted order carries that number and the user name of whoever is in the workspace.
+GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. The signed, encrypted order carries that number and the user name of whoever is in the workspace. If only somebody who joined or connected later administers the repository, the host pauses QA there, and they can resume it, which names them.
+
+An order from before this check names nobody, so it no longer counts: QA stops there and the page shows it as not deployed. To start it again, connect GitHub again and deploy QA.
 
 ## How it works
 

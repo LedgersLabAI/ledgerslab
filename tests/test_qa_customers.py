@@ -562,6 +562,36 @@ def test_access_given_back_while_github_was_asked_is_kept(world, owned, monkeypa
         assert state(world) == "on" and owned.qa().repositories == frozenset(OWNS) and not world.host.barred
 
 
+def test_an_order_stands_only_while_somebody_it_names_administers_it(world, owned, monkeypatch):  # noqa: F811
+    """The runs ask about the accounts in the order, so the host never leaves on an order that every run refuses."""
+    owned.ids["kim"], owned.people[102], owned.level = 102, "kim", {"sam": "none", "kim": "admin"}
+    monkeypatch.setattr(owned.spaces, "github_accounts", lambda w: [(101, "sam"), (102, "kim")])
+    assert "administers it" in world.work()[REPO][0]["detail"]
+    world.host.tick()
+    assert state(world) == "paused" and owned.qa().repositories == frozenset(OWNS)
+    world.at += 1
+    owned.qa().set_state(REPO, "on")                                      # kim starts it again, and is named now
+    world.at += 1
+    world.host.tick()
+    assert state(world) == "on" and world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
+
+
+def test_a_new_order_that_names_who_administers_it_is_kept(world, owned, monkeypatch):  # noqa: F811
+    owned.ids["kim"], owned.people[102], owned.level = 102, "kim", {"sam": "none", "kim": "admin"}
+    monkeypatch.setattr(owned.spaces, "github_accounts", lambda w: [(101, "sam"), (102, "kim")])
+    asks, again = world.host.administers, []
+
+    def slow(*a):
+        found = asks(*a)
+        if not again:
+            again.append(put(world, owned.qa(), per_pr_usd=2))
+        return found
+    monkeypatch.setattr(world.host, "administers", slow)
+    for _ in range(2):
+        world.host.tick()
+        assert state(world) == "on" and not world.host.barred
+
+
 def test_a_host_made_before_the_sign_in_checks_what_is_already_deployed(world, owned):  # noqa: F811
     """A restart: the customer is already switched on and nothing about them changes."""
     made, later = qd.QADeployments(world.missions, world.channel, [], world.host.key, world.events, clock=lambda: world.at), []
