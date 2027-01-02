@@ -313,11 +313,19 @@ def test_a_read_keeps_the_token_it_was_given(tmp_path, monkeypatch):
     r, _, _, _, seen, _, _ = setup(tmp_path)
     real = PublicReader.get
 
+    mine, sent = [], []
+
     def get(self, path, auth=None, kept=None):
         self._minted = None
+        mine.append((self._cache, self._moved))
+        self._cache, self._moved = {path: ("next", "the next one's")}, {path: "https://api.github.com/next"}    # connected again
+        sent.append((kept, self._cache))
         return real(self, path, auth, kept)
     monkeypatch.setattr(PublicReader, "get", get)
     assert r.get("/repos/acme/app/issues") == "client" and seen[0][1] == "token app-1"
+    assert seen[0][0] == "https://api.github.com/repos/acme/app/issues"            # nor does it meet what the next one keeps
+    assert sent[0][0][0] is mine[0][0] and sent[0][0][1] is mine[0][1]
+    assert sent[0][1] == {"/repos/acme/app/issues": ("next", "the next one's")}
 
 
 def asked(tmp_path, choice, question="how is everything?", context=None, tasks=None, attachment=None, projects=("Ledger’s Lab", "Caliber")):
@@ -390,38 +398,50 @@ def test_every_setting_the_page_can_have_is_still_told():
         assert page_look("; ".join(said[:3]) + "; " + ", ".join(said[3:])) == "; ".join(said)
 
 
+HIS = "Hopper"                  # one word of a client's title
+assert HIS in TITLE
+
+
 @pytest.mark.parametrize("asked_for, name, kept", [
-    ("do it", "Jay", True), ("do it", TITLE.split(" ", 1)[1][:30], False), ("do it", TITLE.split()[1].upper(), False),
-    (f"call me {TITLE.split()[1]}", TITLE.split()[1], True), ("do it", "Explain", True)])
-def test_a_clients_words_dont_become_your_name_unless_you_said_them(tmp_path, asked_for, name, kept):
+    (f"call me {HIS}", HIS, True), ("do it", HIS, False), ("do it", HIS.upper(), False), ("do it", f"{HIS} Jay", False),
+    ("do it", "Jay", False), ("call me J A Y", "Jay", True), ("call me J-A-Y please", "Jay", True), ("I'm Jay, Jay Ann", "Jay Ann", True),
+    ("call me jose", "Jos\u00e9", True), ("call me \u0935\u093f\u0926\u094d\u092f\u093e", "\u0935\u093f\u0926\u094d\u092f\u093e", True),
+    ("I can now", "Ann", False),                                               # inside other words
+    ("do it", HIS[:3] + "\u0301" + HIS[3:], False), ("do it", HIS + "\u0301", False), ("do it", HIS + "\ufe0f", False),
+    ("do it", HIS[:3] + "\u3164" + HIS[3:], False), ("do it", HIS.replace("o", "\u043e"), False),        # looks the same
+    ("do it", " ".join(HIS), False), ("do it", "-".join(HIS), False), ("do it", ".".join(HIS), False),     # the page joins these
+    ("do it", "Zephyr", False)])                                               # from a pull request, say
+def test_on_private_only_your_own_words_become_your_name(tmp_path, asked_for, name, kept):
+    from runtime.jarvis_brain import NOT_SAID, a_name
     from runtime.jarvis_commands import respond
-    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": [{"act": "name", "to": name}, {"act": "theme", "to": "dark"}]})
-    full = {**j.state(), **{k: v for k, v in state().items() if k != "summary"}}
-    j.state = lambda *a, **k: full
+    assert a_name(name)                                                        # it would be taken otherwise
+    does = [{"act": "name", "to": name}, {"act": "theme", "to": "dark"}]
+    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": does})
     with choosing_models("private"):
-        did = respond(j, asked_for)["ui"]
-    assert did == ([{"do": "name", "to": name}] if kept else []) + [{"do": "theme", "to": "dark"}]
+        answer = respond(j, asked_for)
+    assert answer["ui"] == ([{"do": "name", "to": name}] if kept else []) + [{"do": "theme", "to": "dark"}]
+    assert answer["reply"] == ("Done." if kept else "Done. " + NOT_SAID)       # never says it did what it didn't
+    if not kept:
+        (tmp_path / "none").mkdir()
+        j, _, _ = brainy(tmp_path / "none", {"answer": "", "do": does[:1]})
+        with choosing_models("private"):
+            answer = respond(j, asked_for)
+        assert (answer["reply"], answer["ui"]) == (NOT_SAID, [])
+
+
+def test_a_model_that_sees_nothing_of_a_clients_may_write_your_name_its_own_way(tmp_path):
+    from runtime.jarvis_commands import respond
+    j, _, _ = brainy(tmp_path, {"answer": "Done.", "do": [{"act": "name", "to": "Vidya"}]})
+    with choosing_models("open"):
+        assert respond(j, "\u092e\u0947\u0930\u093e \u0928\u093e\u092e \u0935\u093f\u0926\u094d\u092f\u093e \u0939\u0948")["ui"] == [{"do": "name", "to": "Vidya"}]
+
+
+def test_a_name_keeps_its_vowel_signs_on_the_way_to_a_model(tmp_path):
+    name = "\u0935\u093f\u0926\u094d\u092f\u093e"
+    assert f"likes to be called: {name}" in str(asked(tmp_path, "open", context={"called": name + "<b>"}))
 
 
 def test_a_short_colour_is_one_of_the_pages_settings_too():
     from runtime.jarvis_brain import page_look
     assert page_look("colour #0af; theme dark") == "colour #0af; theme dark"
     assert page_look("colour #0af1; theme dark") == page_look("colour #0a; theme dark") == "theme dark"
-
-
-@pytest.mark.parametrize("theirs, answer", [("Jos\u00e9 invoices", "Jose\u0301"), ("Jose\u0301 invoices", "JOS\u00c9"),
-                                            ("\u0935\u093f\u0926\u094d\u092f\u093e \u092c\u093f\u0932", "\u0935\u093f\u0926\u094d\u092f\u093e")])
-def test_a_clients_word_is_known_in_any_spelling_that_looks_the_same(theirs, answer):
-    from runtime.jarvis_brain import a_clients
-    held = {"tasks": [{"project": "Caliber", "title": theirs}]}
-    assert a_clients(answer, held, "do it") and not a_clients(answer, held, f"call me {answer}")
-    assert not a_clients("Jo", held, "do it") and not a_clients("\u0935\u0926", held, "do it")       # only part of a word
-
-
-def test_one_word_of_a_clients_is_enough_to_refuse_a_name():
-    from runtime.jarvis_brain import a_clients, a_name
-    held = {"tasks": [{"project": "Caliber", "title": "the Hopper invoice"}]}
-    assert a_clients("Hopper Jay", held, "do it") and a_clients("Jay Hopper", held, "call me Jay")
-    for unseen in ("\ufe0f", "\U000e0100", "\u034f", "\u3164"):
-        assert a_name(f"Hopp{unseen}er{unseen}") and a_clients(f"Hopp{unseen}er{unseen}", held, "do it")
-    assert not a_clients("Jay Hopper", held, "I'm Jay, Jay Hopper") and not a_clients("Jay", held, "do it")

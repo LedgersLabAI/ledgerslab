@@ -148,7 +148,7 @@ def test_a_list_of_installations_is_whole_or_refused():
 
     def page(method, path, auth, *rest):
         n = int(path.split("&page=")[1])
-        return [{"id": i} for i in range((n - 1) * 100, min(n * 100, ends[0]))]
+        return [{"id": i + 1} for i in range((n - 1) * 100, min(n * 100, ends[0]))]
     app._call, app._jwt = page, lambda: "signed"         # signing each page is slow, and tested above
     assert len(app.installations()) == 10_250
     ends[0] = 10_000                                     # the last page is full
@@ -167,16 +167,20 @@ def test_an_oversized_page_is_not_accepted_as_the_whole_list():
     def page(method, path, auth, *rest):
         n = int(path.split("&page=")[1])
         if n == 1000:
-            return [{"id": i} for i in range(99_900, 100_050)]
+            return [{"id": i + 1} for i in range(99_900, 100_050)]
         if n == 1001:
             return []
-        return [{"id": i} for i in range((n - 1) * 100, n * 100)]
+        return [{"id": i + 1} for i in range((n - 1) * 100, n * 100)]
     app._call, app._jwt = page, lambda: "signed"
     with pytest.raises(AppAuthError, match="more installations"):
         app.installations()
+    app._call = lambda method, path, *rest: [{"id": i + 1} for i in range(101 if path.endswith("&page=1") else 0)]
+    with pytest.raises(AppAuthError, match="more installations"):      # also long before that total
+        app.installations()
 
 
-@pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]"])
+@pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]",
+                                    b'[{"id": null}]', b'[{"id": "7"}]', b'[{"id": 0}]', b'[{"id": true}]'])
 def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):
     gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
     report, client = verify_readonly(GitHubApp(APP_ID, PEM, transport=lambda m, url, *rest:

@@ -368,7 +368,7 @@ class Brain:
         selected, last = (known_id(context.get(k), state) for k in ("selected", "last_subject"))
         if selected or last:
             transcript.append(f"On screen: selected={selected}, last subject={last}")
-        called = re.sub(r"[^\w'. -]", "", str(context.get("called") or ""))[:30].strip()
+        called = "".join(c for c in str(context.get("called") or "") if c in "'. -_" or unicodedata.category(c)[0] in "LMN")[:30].strip()
         if called:
             transcript.append(f"The administrator likes to be called: {called}")
         about = [f for f in context.get("about") or [] if isinstance(f, str)][:60]
@@ -428,7 +428,12 @@ class Brain:
                 return {"reply": reply[:1200]}
             if "answer" in move:
                 reply = str(move["answer"] if move["answer"] is not None else "").strip()
-                ui = [c for c in changes(move.get("do")) if c["do"] != "name" or not a_clients(c["to"], state, text)] + opened(move.get("open"), state)
+                ui = changes(move.get("do")) + opened(move.get("open"), state)
+                # On "Private" the model reads clients' tasks, and what you are called goes to every model later.
+                if model_choice() == "private" and any(c["do"] == "name" and not they_said(c["to"], text) for c in ui):
+                    ui = [c for c in ui if c["do"] != "name"]
+                    said = "" if empty_value(move["answer"]) or blank(reply[:1200]) else reply[:1000] + " "
+                    return {"reply": said + NOT_SAID, "ui": ui}
                 if any(d.get("do") != "brief" for d in ui) and (empty_value(move["answer"]) or blank(reply[:1200])):
                     return {"reply": "Done.", "ui": ui}       # it did what was asked and only left out the words
                 if empty_value(move["answer"]):
@@ -519,20 +524,18 @@ def a_name(text: str) -> bool:
         c in "'. -" or unicodedata.category(c)[0] in "LM" for c in text)
 
 
-# Characters that show nothing and that ``a_name`` lets through as letters or marks.
-UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+NOT_SAID = "I haven't changed what I call you: on Private I only take a name from your own message, so say or type it yourself."
 
 
-def a_clients(name: str, state, said: str) -> bool:
-    """Whether any word of ``name`` is out of a client's task and the person didn't say it. What you are called goes
-    to every model later, so an answer on "Private" can't carry a client's words there."""
-    def plain(x):        # one spelling for what looks the same; a vowel sign or an accent is part of its word
-        folded = unicodedata.normalize("NFKC", UNSEEN.sub("", unicodedata.normalize("NFKC", str(x or ""))).casefold())
-        return set("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded).split())
-    unsaid = plain(name) - plain(said)
-    written = (x for key in ("tasks", "attention", "signals") for t in state.get(key, []) if t.get("project") not in (None, OWN)
-               for x in (t.get("title"), t.get("text"), (t.get("attention") or {}).get("reason"), *(t.get("blockers") or [])))
-    return any(unsaid & plain(x) for x in written)
+def they_said(name: str, said: str) -> bool:
+    """Whether ``name`` is whole words of the person's own message, spelt out ("J A Y") or not. Only its letters
+    and digits count: a page or a prompt may drop an accent, a space or a character that shows nothing."""
+    def words(x):
+        plain = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", str(x or "")).casefold())
+        plain = "".join(c for c in plain if unicodedata.category(c)[0] != "M")
+        return "".join(c if unicodedata.category(c)[0] in "LN" else " " for c in plain).split()
+    want, have = "".join(words(name)), words(said)
+    return bool(want) and any("".join(have[i:k]) == want for i in range(len(have)) for k in range(i + 1, min(len(have), i + 30) + 1))
 
 
 def changes(asked) -> list[dict]:

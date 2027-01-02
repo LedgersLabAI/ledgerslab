@@ -578,7 +578,7 @@ def test_it_changes_the_page_at_once_and_opens_one_too(tmp_path):
                                 "do": [{"act": "colour", "to": "#FF6F3C"}, {"act": "theme", "to": "dark"},
                                        {"act": "model", "to": "anthropic"}, {"act": "name", "to": "Jay"},
                                        {"act": "switch", "name": "introMusic", "on": False}]})
-    r = respond(j, "make it feel like a sunset, and use Claude")
+    r = respond(j, "make it feel like a sunset, use Claude, and I am Jay")
     assert r["ui"] == [{"do": "colour", "to": "#ff6f3c"}, {"do": "theme", "to": "dark"},
                        {"do": "company", "to": "anthropic"}, {"do": "name", "to": "Jay"},
                        {"do": "switch", "name": "introMusic", "on": False}, {"do": "section", "section": "agents"}]
