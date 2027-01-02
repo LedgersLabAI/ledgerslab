@@ -600,18 +600,35 @@ def test_an_older_read_is_never_saved_over_a_newer_one(site, monkeypatch):
     assert set(site.registry.tenant(7).repositories) == {"acme/app", "acme/new"}
 
 
-def test_a_colleagues_older_proof_keeps_the_claim_when_someone_is_removed(site):
-    """Not having looked today doesn't lose a repository to another workspace; CLAIM_SECONDS does."""
+@pytest.mark.parametrize("looked_today", [True, False])
+def test_a_removal_keeps_the_claim_only_for_a_colleague_with_a_current_proof(site, looked_today):
     spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
     site.world.admins["alex-dev"].add("Acme/App")
     workspace, kim_id = spaces.of(_person(site, sam)), _person(site, kim)["id"]
     spaces.of(_person(site, kim))
+
+    def holders():
+        with sqlite3.connect(spaces.path) as db:
+            return [w for w, in db.execute("SELECT workspace FROM claims WHERE repository='acme/app'")]
     with sqlite3.connect(spaces.path) as db:   # kim works in sam's company
         db.execute("UPDATE members SET workspace=? WHERE account_id=?", (workspace, str(kim_id)))
     _view(site, kim, refresh=True)
-    site.now[0] += PROOF_SECONDS + 1
+    site.now[0] += 60 if looked_today else PROOF_SECONDS + 1
     _view(site, sam, refresh=True)
+    assert holders() == [workspace]
     spaces.removed("github", _person(site, sam)["id"])
+    assert holders() == ([workspace] if looked_today else [])
+
+
+def test_a_colleagues_refresh_keeps_what_someone_else_proved_yesterday(site):
+    spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
+    workspace = spaces.of(_person(site, sam))
+    spaces.of(_person(site, kim))
+    with sqlite3.connect(spaces.path) as db:
+        db.execute("UPDATE members SET workspace=? WHERE account_id=?", (workspace, str(_person(site, kim)["id"])))
+    _view(site, sam, refresh=True)
+    site.now[0] += PROOF_SECONDS + 1
+    _view(site, kim, refresh=True)   # kim doesn't administer acme/app
     with sqlite3.connect(spaces.path) as db:
         assert db.execute("SELECT workspace FROM claims WHERE repository='acme/app'").fetchall() == [(workspace,)]
 
@@ -651,3 +668,26 @@ def test_a_connection_whose_state_has_no_mark_is_still_not_a_sign_in(site, monke
                           headers={"Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
     assert b"/?github=connected" in body and "ll_team=" not in str(back)
     assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]
+
+
+def test_no_newer_read_is_saved_while_a_refresh_saves(site, monkeypatch):
+    """A recheck in another thread waits for the save, then has the last word."""
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    note, tried = spaces._note, []
+
+    def recheck():
+        world.shared[7] = ["acme/site"]
+        spaces._register(site.registry, world, 7)
+
+    def saving(db, workspace, what, *a, **k):
+        if what == "github_checked":   # the last thing in the block
+            tried.append(threading.Thread(target=recheck))
+            tried[0].start()
+            tried[0].join(0.3)
+            assert tried[0].is_alive() and "acme/app" in site.registry.tenant(7).repositories
+        return note(db, workspace, what, *a, **k)
+    monkeypatch.setattr(spaces, "_note", saving)
+    assert _view(site, sam, refresh=True)[0] == 200
+    tried[0].join(10)
+    assert site.registry.tenant(7).repositories == ("acme/site",)
+    assert not _yours(_view(site, sam)[1])

@@ -810,7 +810,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except TeamError:
                 return self._hop("/?github=failed" if linking else f"/login?team=failed&amp;via={provider}", [clear_state])
             if linking:   # someone already signed in connected GitHub: who they are here stays the same
-                done = team["sessions"].link(team["sessions"].linking(state), token, user["login"], state)
+                sid = team["sessions"].linking(state)
+                done = sid is not None and team["sessions"].link(sid, token, user["login"], state)
                 return self._hop("/?github=connected" if done else "/?github=failed", [clear_state])
             admitted = team["invites"].admit(user["id"], user["login"], provider, bool(team.get("signup")))
             if admitted is None:

@@ -96,7 +96,7 @@ class Workspaces:
         self._read: dict[int, float] = {}   # installation -> when it was last read as the App
         # Reads of an installation are numbered as they start, so that an
         # older one is never saved over a newer one.
-        self._reads, self._applying = itertools.count(1), threading.Lock()
+        self._reads, self._applying = itertools.count(1), threading.RLock()
         self._applied: dict[int, int] = {}
         self.app = lambda: None             # the GitHub App, set by the Tower
         # Called as f(workspace, what) after "removed" (a person lost access) and "agents" (switched on or off).
@@ -160,20 +160,20 @@ class Workspaces:
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             for workspace in found:
-                self._release(db, workspace)
+                self._release(db, workspace, self.clock() - PROOF_SECONDS)
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
         return found
 
     @staticmethod
-    def _release(db, workspace: str) -> None:
+    def _release(db, workspace: str, since: float = 0) -> None:
         """What nobody here administers any more is free for whoever does.
-        A colleague's proof counts also when GitHub is due to be asked again:
-        not having looked today doesn't lose a claim, CLAIM_SECONDS does.
-        Otherwise a colleague's refresh, or a leaver's removal, would hand
-        the repository to another workspace overnight."""
+        When a person is removed, only proofs after ``since`` count, those
+        that still give access. In a refresh a colleague's older proof counts
+        too: not having looked today doesn't lose a claim, CLAIM_SECONDS does."""
         db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
-                   " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
+                   " JOIN members USING (provider, account_id) WHERE members.workspace=? AND checked_at>?)",
+                   (workspace, workspace, since))
 
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
@@ -288,7 +288,8 @@ class Workspaces:
                 continue
             turn = next(self._reads)
             fetched.append((iid, turn, _read_installation(app, iid), theirs))
-        with standing() as ok, self._write() as db:
+        # No newer read is saved between looking at the registry and saving here.
+        with standing() as ok, self._applying, self._write() as db:
             if not ok:   # removed meanwhile, whether or not they are invited again
                 raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
             for iid, turn, read, theirs in fetched:
