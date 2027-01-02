@@ -18,8 +18,10 @@ import json
 import os
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 from .store import Store
@@ -32,18 +34,50 @@ def tenant_root(state_path, env=os.environ) -> str:
 
 
 def _disk(path):
-    """The disk a path is on, or would be: a folder not made yet is on its parent's."""
-    path = Path(path).resolve()
-    while not path.exists():
-        path = path.parent
-    return path.stat().st_dev
+    """The disk a path is on, or would be: a folder not made yet is on its parent's.
+    None when it can't be looked at."""
+    try:
+        path = Path(path).resolve()
+        while not path.exists():
+            path = path.parent
+        return path.stat().st_dev
+    except OSError:
+        return None
 
 
 def not_on_ledger_disk(state_path, places: dict) -> list[str]:
     """The settings in ``places`` (name: path) whose files are on a different disk from
     the ledger. On a host with one permanent disk, a release deletes those files."""
     home = _disk(Path(state_path).resolve().parent)
-    return [name for name, path in places.items() if path and _disk(path) != home]
+    return [name for name, path in places.items() if path and None not in (home, _disk(path)) and _disk(path) != home]
+
+
+def in_temporary_folder(state_path) -> bool:
+    """Whether the ledger, and everything kept beside it, is in a temporary folder."""
+    home = Path(state_path).resolve().parent
+    return any(place == home or place in home.parents for place in (
+        Path(name).resolve() for name in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm")))
+
+
+def _holds_connections(folder):
+    """Whether a folder's tenants.db lists any GitHub connection. None when it can't be read."""
+    path = Path(folder) / "tenants.db"
+    try:
+        if not path.is_file():
+            return False
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            return db.execute("SELECT 1 FROM tenants LIMIT 1").fetchone() is not None
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def left_behind(state_path, env=os.environ, old=".ledgerslab") -> str | None:
+    """The folder that kept connections and missions before they moved beside the ledger,
+    while it holds some, or can't be read, and the new folder holds none. Nothing is moved
+    by itself, and a check that fails never stops the host."""
+    if env.get("LEDGERSLAB_TENANT_ROOT") or _holds_connections(tenant_root(state_path, env)):
+        return None
+    return None if _holds_connections(old) is False else str(Path(old).absolute())
 
 
 SESSION_COOKIE = "ll_session"
