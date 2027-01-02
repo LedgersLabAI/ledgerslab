@@ -144,3 +144,11 @@ def test_every_repository_is_listed_or_none(monkeypatch):
         broken[2] = answer
         with pytest.raises(AppAuthError, match="couldn't be read"):
             app.installation_repositories({"id": 1})
+    # A valid short page is not the end when total_count says more exist.
+    broken.clear()
+    total[0] = 250
+    broken[2] = {"repositories": [], "total_count": 250}
+    with pytest.raises(AppAuthError, match="couldn't be read"):
+        app.installation_repositories({"id": 1})
+    del broken[2]
+    assert len(app.installation_repositories({"id": 1})) == 250

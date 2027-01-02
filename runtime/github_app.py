@@ -173,18 +173,31 @@ class GitHubApp:
         """Repositories the customer authorised for one installation, read
         with a short-lived read-only token that is discarded afterwards."""
         client = self.readonly_token(installation)
-        out = []
+        out, total = [], None
         # Never a part of the list as if it were all of it. One page past the
         # limit is read, to tell a full last page from a list that goes on.
+        # GitHub's total_count decides whether a short page is complete.
         for page in range(1, MAX_REPOSITORY_PAGES + 2):
             batch = client.get(f"/installation/repositories?per_page=100&page={page}")
             repos = batch.get("repositories") if isinstance(batch, dict) else None
             if not isinstance(repos, list):
                 raise AppAuthError("GitHub's list of repositories couldn't be read")
+            reported = batch.get("total_count")
+            if isinstance(reported, bool) or not isinstance(reported, int) or reported < 0:
+                reported = None
+            if reported is not None:
+                if total is None:
+                    total = reported
+                elif reported != total:
+                    raise AppAuthError("GitHub's list of repositories couldn't be read")
             if page > MAX_REPOSITORY_PAGES and repos:
                 break
             out.extend(repos)
+            # A short page is the end only when GitHub's own total agrees.
+            # An empty page after a full one is not "done" if total_count is larger.
             if len(repos) < 100:
+                if total is not None and len(out) != total:
+                    raise AppAuthError("GitHub's list of repositories couldn't be read")
                 return out
         raise AppAuthError("too many repositories to list")
 

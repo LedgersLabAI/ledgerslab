@@ -249,15 +249,24 @@ class Workspaces:
         installations = _pages(ask, "/user/installations", "installations")
         if len(installations) > MAX_INSTALLATIONS:
             raise WorkspaceError(TOO_MANY)
+        # Fetch outside the invitation lock. Registry and proof updates happen
+        # only after the original invitation is checked, still under that lock,
+        # so a 409 after removal leaves the tenant registry as it was.
+        fetched = []
         for inst in installations:
             iid = int(inst["id"])
             theirs = [r for r in _pages(ask, f"/user/installations/{iid}/repositories", "repositories")
                       if (r.get("permissions") or {}).get("admin") is True]
-            if theirs and _register(registry, app, iid):
-                found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
+            if not theirs:
+                continue
+            fetched.append((iid, _read_installation(app, iid), theirs))
         with standing() as ok, self._write() as db:
             if not ok:   # removed meanwhile, whether or not they are invited again
                 raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
+            for iid, read, theirs in fetched:
+                if not _apply_installation(registry, iid, read):
+                    continue
+                found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",
                            [(*who, iid, repo, private, now) for (iid, repo), private in found.items()])
@@ -283,24 +292,45 @@ def _pages(ask, path: str, key: str) -> list[dict]:
     raise WorkspaceError(TOO_MANY)   # never a part of the list as if it were all of it
 
 
-def _register(registry, app, iid: int) -> bool:
-    """Bring the registry up to date with one installation, read as the App.
-    One the operator disconnected stays disconnected."""
-    known = registry.tenant(iid)
-    if known and known.revoked_by == HUMAN:
-        return False
+def _read_installation(app, iid: int):
+    """Read one installation as the App, without touching the registry.
+
+    Returns ``("ok", inst, names)``, ``("suspended",)``, ``("gone",)`` or
+    raises WorkspaceError. Registry writes stay with ``_apply_installation``.
+    """
     try:
         inst = app.installation(iid)
         if inst.get("suspended_at"):
-            if known:
-                registry.set_status(iid, SUSPENDED, actor="customer")
-            return False
-        account = inst.get("account") or {}
+            return ("suspended",)
         names = [r["full_name"] for r in app.installation_repositories(inst)]
-        return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+        return ("ok", inst, names)
     except Exception as exc:
-        if getattr(exc, "status", None) == 404 and known:   # uninstalled on GitHub
-            registry.set_status(iid, REVOKED, actor="customer")
-            return False
-        # Whatever else went wrong, no detail of it is for the customer.
+        if getattr(exc, "status", None) == 404:
+            return ("gone",)
         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc
+
+
+def _apply_installation(registry, iid: int, read) -> bool:
+    """Apply a previously fetched installation read. An installation the
+    operator disconnected stays disconnected."""
+    known = registry.tenant(iid)
+    if known and known.revoked_by == HUMAN:
+        return False
+    kind = read[0]
+    if kind == "suspended":
+        if known:
+            registry.set_status(iid, SUSPENDED, actor="customer")
+        return False
+    if kind == "gone":
+        if known:
+            registry.set_status(iid, REVOKED, actor="customer")
+        return False
+    _, inst, names = read
+    account = inst.get("account") or {}
+    return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+
+
+def _register(registry, app, iid: int) -> bool:
+    """Bring the registry up to date with one installation, read as the App.
+    One the operator disconnected stays disconnected."""
+    return _apply_installation(registry, iid, _read_installation(app, iid))

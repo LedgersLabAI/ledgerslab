@@ -402,9 +402,14 @@ def test_what_github_says_after_a_removal_is_not_kept(site, monkeypatch, moment)
     where = (spaces, "of") if moment.startswith("before") else (site.team["github"], "ask")
     real, done = getattr(*where), []
     monkeypatch.setattr(*where, lambda *a: (done or done.append(remove()), real(*a))[1])
+    before = [(t.installation_id, t.status, tuple(t.repositories))
+              for t in (site.registry.tenant(7), site.registry.tenant(9)) if t]
     status, answer = _view(site, sam, refresh=True)
     assert status == 409 and "access changed" in answer["error"] and len(done) == 1
     monkeypatch.undo()
+    after = [(t.installation_id, t.status, tuple(t.repositories))
+             for t in (site.registry.tenant(7), site.registry.tenant(9)) if t]
+    assert after == before   # a 409 after removal must not leave registry changes
     assert not spaces.view(person, site.registry)["repositories"]
     assert _yours(_view(site, _sign_up(site), refresh=True)[1]) == ["acme/app"]   # signed in again, it counts
 
