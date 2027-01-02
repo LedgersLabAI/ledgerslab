@@ -256,12 +256,12 @@ class Reporter:
                     self.dirty.pop(key, None)
 
     def _post(self) -> bool:
-        from .hosting import sign_body
+        from .hosting import signed_headers
         keys, data = self._batch()
         body = json.dumps(data, separators=(",", ":")).encode()
         try:
             status, _ = self.transport("POST", self.url, {"Content-Type": "application/json",
-                                       "X-Ledgerslab-Signature": sign_body(self.secret, body)}, body, SEND_S)
+                                       **signed_headers(self.secret, body)}, body, SEND_S)
         except Exception as exc:  # noqa: BLE001  sent again
             print(f"QA progress not sent: {type(exc).__name__}", file=sys.stderr, flush=True)
             return False

@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from .projects import history_name
 from .control import ControlError
-from .hosting import MAX_INGEST_BYTES, SESSION_COOKIE, verify_body
+from .hosting import MAX_INGEST_BYTES, SESSION_COOKIE, admitted, verify_body
 from .store import AWAITING_CI, DONE, MERGE_READY, READY
 from .telemetry import numeric_usage
 
@@ -36,6 +36,10 @@ TASK_LABELS = {"agent-task", "ready", "building", "hold", "design:needed"}
 GOOD_CHECKS = {"success", "neutral", "skipped"}
 HEARTBEAT_TTL = 90
 STREAMS = threading.BoundedSemaphore(8)  # concurrent Quadrahelm event streams
+IDLE_SECONDS = 60  # how long a connection may stay silent, or refuse to take an answer
+MAX_UNSIGNED_BYTES = 65536  # an upload that doesn't even look signed is refused beyond this, unread
+UNPROVEN_UPLOADS = threading.BoundedSemaphore(2)  # uploads at once whose headers don't prove who sent them
+UPLOAD_SECONDS, UNPROVEN_SECONDS = 60, 20  # for the whole body
 HAND_OVER_SECONDS = 3  # how long one slow reader can make a removal wait
 REPLAY_WINDOW = 2000  # the most recorded events one Time Machine window returns (jarvis.js knows this number)
 TOKEN = re.compile(
@@ -598,6 +602,15 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "ControlTower"
+        timeout = IDLE_SECONDS   # a connection that says nothing for this long is closed
+
+        def version_string(self):
+            return self.server_version   # not which Python this is
+
+        def end_headers(self):
+            if hosting is not None and hosting["secure"]:   # once seen here over https, always https
+                self.send_header("Strict-Transport-Security", "max-age=31536000")
+            super().end_headers()
 
         def log_message(self, fmt, *args):
             return
@@ -991,6 +1004,37 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if not 0 < length <= limit:
                 raise ValueError("payload size")
             return self.rfile.read(length)
+
+        def _upload(self):
+            """The body of an ingest. A sender whose headers prove it holds the secret may send
+            a full-size one. Anyone else shares a few places, has less time, and may send only a
+            small one unless it at least looks signed (runs from before the second signature)."""
+            signature = self.headers.get("X-Ledgerslab-Signature")
+            length = int(self.headers.get("Content-Length", "0"))
+            known = admitted(hosting.get("ingest_secret") or b"", length, signature, self.headers.get("X-Ledgerslab-Admit"))
+            signed = known or re.fullmatch(r"sha256=[0-9a-f]{64}", signature or "")
+            if not 0 < length <= (MAX_INGEST_BYTES if signed else MAX_UNSIGNED_BYTES):
+                raise ValueError("payload size")
+            if not known and not UNPROVEN_UPLOADS.acquire(blocking=False):
+                raise BlockingIOError
+            waited = self.connection.gettimeout()
+            try:
+                deadline, parts = time.monotonic() + (UPLOAD_SECONDS if known else UNPROVEN_SECONDS), []
+                while length:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError
+                    self.connection.settimeout(left)
+                    part = self.rfile.read1(min(length, 65536))
+                    if not part:
+                        raise ValueError("the upload stopped early")
+                    parts.append(part)
+                    length -= len(part)
+                return b"".join(parts)
+            finally:
+                self.connection.settimeout(waited)
+                if not known:
+                    UNPROVEN_UPLOADS.release()
 
         def _admin(self):
             """Administrator check for every control-centre API call."""
@@ -1583,6 +1627,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                     status = {"unconfigured": 503, "locked": 429}.get(verdict, 401)
                     return self._json(status, {"error": "sign-in refused"})
                 cookie = f"{SESSION_COOKIE}={hosting['session'].issue()}; Max-Age=43200" + flags
+            # Signing out, or in again, ends the password session this browser had, copies of its cookie included.
+            hosting["session"].end(self.headers.get("Cookie"))
             # Signing out, or in with the password, ends a Google or GitHub sign-in in this browser.
             if team is not None:
                 who = team["sessions"].read(self.headers.get("Cookie"))
@@ -1606,9 +1652,16 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if importer is None:
                 return self._json(503, {"error": "ingest not configured"})
             try:
-                body = self._body(MAX_INGEST_BYTES)
+                body = self._upload()
             except ValueError:
+                self.close_connection = True
                 return self._json(413, {"error": "payload size"})
+            except BlockingIOError:
+                self.close_connection = True
+                return self._json(503, {"error": "busy, try again"})
+            except TimeoutError:
+                self.close_connection = True
+                return self._json(408, {"error": "the upload took too long"})
             if not verify_body(hosting.get("ingest_secret") or b"", body,
                                self.headers.get("X-Ledgerslab-Signature")):
                 return self._json(401, {"error": "signature"})
@@ -1671,6 +1724,10 @@ def serve_setup(port, missing, public_host=None):
 
     class Setup(BaseHTTPRequestHandler):
         server_version = "ControlTower"
+        timeout = IDLE_SECONDS
+
+        def version_string(self):
+            return self.server_version
 
         def log_message(self, fmt, *args):
             return

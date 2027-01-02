@@ -954,7 +954,8 @@ def cmd_tower(args) -> int:
             from .providers import no_redirect_transport as _transport  # sign-in secrets go to one address only
             from .team import team_from_env
             from .hosting import session_secret_from_env
-            hosting = {"session": SessionAuth(secret=session_secret_from_env(os.environ)),
+            hosting = {"session": SessionAuth(secret=session_secret_from_env(os.environ),
+                                              path=f"{args.state}-sessions.db"),
                        "auth": centre.auth, "secure": True,
                        "importer": LedgerImporter(args.state) if len(secret) >= 32 else None,
                        "ingest_secret": secret,
