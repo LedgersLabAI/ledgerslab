@@ -5,6 +5,10 @@ import os
 import re
 from dataclasses import dataclass
 
+# This repository's own tests, four files at a time: one at a time they take over 11 of the
+# 15 minutes a run may have. The test image (.github/pilot-requirements.txt) has pytest-xdist.
+OWN_TESTS = "python -m pytest -q -p no:cacheprovider --numprocesses=4 --dist=loadfile"
+
 CALIBER_CHECKS = frozenset({"test (sqlite)", *(f"test (postgres {i} of 3)" for i in range(3))})
 
 
@@ -77,4 +81,4 @@ def dispatch_project(slug: str, env=os.environ, *, require_image: bool = True) -
         raise ValueError(f"{slug} needs a test image ({prefix}_TEST_IMAGE)")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError(f"{prefix}_TEST_IMAGE must be a local immutable Docker image ID")
-    return Project(repo, branch, checks, image)
+    return Project(repo, branch, checks, image, OWN_TESTS if slug == "ledgerslab" else None)
