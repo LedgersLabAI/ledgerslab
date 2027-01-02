@@ -390,7 +390,7 @@ def owned(world, tmp_path):  # noqa: F811
     world.gh.answer, spaces.app = also, lambda: world.app
     spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
     gh.qa = lambda: CustomerQA(world.host, *[getattr(spaces.reach(person, world.missions.registry), k) for k in ("workspace", "repositories")],
-                               lambda: spaces.may_run(workspace))
+                               lambda: spaces.may_run(workspace), lambda: spaces.reach(person, world.missions.registry).repositories)
     put(world, gh.qa())
     world.at += 1
     return gh
@@ -433,16 +433,50 @@ def test_a_github_account_that_is_gone_administers_nothing(world, owned):  # noq
     assert state(world) == "paused"
 
 
-def test_nothing_stops_while_github_cannot_be_read(world, owned):  # noqa: F811
+@pytest.mark.parametrize("wrong", [None, {}, {"permission": "none"}, {"permission": "none", "user": {}},
+                                   {"permission": "odd", "user": {"id": 101}}, {"user": {"id": 101, "login": "sam"}}])
+def test_nothing_stops_while_github_cannot_be_read(world, owned, wrong):  # noqa: F811
+    """No answer, half an answer, or a repository the app can't read is never a no."""
     owned.level["sam"] = "none"
     answer = world.gh.answer
-    broken = lambda *a: {"permission": "none"}["x"] if "/collaborators/" in a[1] else answer(*a)  # noqa: E731
-    world.gh.answer = broken
+    world.gh.answer = lambda m, path, q, d: (wrong if "/collaborators/" in path else None if path == f"/repos/{REPO}"
+                                             else answer(m, path, q, d))
     world.host.tick()
     assert state(world) == "on"
     world.gh.answer = answer                                              # and it is asked again at the next look
     world.host.tick()
     assert state(world) == "paused"
+
+
+def test_a_request_that_began_before_access_ended_starts_nothing(world, owned):  # noqa: F811
+    before = owned.qa()
+    owned.level["sam"] = "none"
+    world.host.tick()
+    world.at += 1
+    for act in (lambda: before.set_state(REPO, "on"), lambda: put(world, before)):
+        before._reaches(OWNS)                                             # as it was when the request came in
+        with pytest.raises(qd.DeployError, match="isn't connected to your account"):
+            act()
+    assert state(world) == "paused"
+
+
+def test_a_pause_that_cannot_be_sent_never_wakes_qa_and_is_sent_later(world, owned):  # noqa: F811
+    owned.level["sam"] = "none"
+    publish, woken = world.host.channel.publish, []
+    world.host.channel.wake = woken.append
+
+    def refuse(rec):
+        raise OSError
+    world.host.channel.publish = refuse
+    assert world.host.tick() is False and state(world) == "on" and woken == []
+    with pytest.raises(qd.DeployError):
+        owned.qa().run_now()
+    owned.level["sam"] = "admin"                                          # given back before the pause could be sent
+    assert world.host.tick() is True and woken
+    owned.level["sam"], world.host.channel.publish = "none", publish
+    world.at += 3601
+    world.host.tick()
+    assert state(world) == "paused" and len(woken) == 1
 
 
 def test_the_administrators_own_qa_is_never_stopped_by_it(world, owned):  # noqa: F811

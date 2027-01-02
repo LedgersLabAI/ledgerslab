@@ -271,6 +271,7 @@ class QADeployments:
         self._change = threading.RLock()     # one change at a time: read, give it its time, send
         self._board, self._asked = None, {}
         self._halt, self.sleep = threading.Event(), time.sleep
+        self.barred: set[tuple[str, float]] = set()      # (repository, its order's time) that QA is never woken for
         self.before_look: list = []          # called before each look for work, e.g. to stop what may no longer run
 
     # -- reading ---------------------------------------------------------------
@@ -310,22 +311,34 @@ class QADeployments:
 
     def administers(self, rec: dict, github_id: int, login: str) -> bool:
         """Whether this GitHub account administers a deployed repository now, asked as the App. Raises
-        when GitHub can't be read. The id decides: a login that was given up can be somebody else's."""
+        when GitHub can't be read or its answer isn't clear, which is never a no. The id decides: a login
+        that was given up can be somebody else's."""
         gh = _Repo(self._reader(rec["installation"], rec["repository"]), rec["repository"])
 
-        def ask(path):
+        def level(name):
             try:
-                return gh.get(path) or {}
+                found = gh.get(f"{gh.base}/collaborators/{quote(name, safe='')}/permission")
+            except AppAuthError as exc:
+                if exc.status != 404:
+                    raise
+                gh.get(gh.base)                      # raises when it is the repository that can't be read
+                return None, None
+            who, may = found["user"]["id"], found["permission"]
+            if type(who) is not int or may not in ("admin", "write", "read", "none"):
+                raise DeployError("GitHub's answer couldn't be read.", 502)
+            return who, may
+        who, may = level(login)
+        if who != github_id:                         # renamed since, or gone
+            try:
+                name = gh.get(f"/user/{int(github_id)}")["login"]
             except AppAuthError as exc:
                 if exc.status == 404:
-                    return {}
+                    return False
                 raise
-        for look in (lambda: login, lambda: ask(f"/user/{int(github_id)}").get("login")):   # renamed since
-            name = look()
-            found = ask(f"{gh.base}/collaborators/{quote(name, safe='')}/permission") if name else {}
-            if (found.get("user") or {}).get("id") == github_id:
-                return found.get("permission") == "admin"
-        return False
+            who, may = level(name)
+            if who not in (github_id, None):
+                raise DeployError("GitHub's answer couldn't be read.", 502)
+        return may == "admin"
 
     def _granted(self, iid: int) -> dict:
         return self.missions._broker._installation(iid).get("permissions") or {}
@@ -590,7 +603,7 @@ class QADeployments:
         from . import qa
         found = set()
         for rec in self.records().values():
-            if rec["state"] != "on":
+            if rec["state"] != "on" or (rec["repository"], rec["issued_at"]) in self.barred:
                 continue
             repo = rec["repository"]
             try:

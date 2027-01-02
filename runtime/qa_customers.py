@@ -30,15 +30,20 @@ SHOWN = ("repository", "installation", "state", "mode", "base", "check", "check_
 
 
 class CustomerQA:
-    def __init__(self, qa, workspace: str, repositories, may_spend):
-        """``may_spend``: whether their agents are switched on. A callable is asked again each time."""
+    def __init__(self, qa, workspace: str, repositories, may_spend, again=None):
+        """``may_spend``: whether their agents are switched on. A callable is asked again each time.
+        ``again`` gives ``repositories`` as they are now, for the last look before an order is sent."""
         if not WORKSPACE.fullmatch(workspace or ""):
             raise ValueError("a customer's QA needs their workspace")
         self._qa, self.workspace = qa, workspace
         self._may = may_spend if callable(may_spend) else lambda: may_spend
+        self._again = again or (lambda: repositories)
+        self._reaches(repositories)
+        self.channel, self.missing, self.missions = qa.channel, [], qa.missions
+
+    def _reaches(self, repositories) -> None:
         self.repositories = frozenset((int(i), str(r).lower()) for i, r in repositories)
         self._names = {r for _, r in self.repositories}
-        self.channel, self.missing, self.missions = qa.channel, [], qa.missions
 
     @property
     def may_spend(self) -> bool:
@@ -142,6 +147,7 @@ class CustomerQA:
         and then finds it. It is also looked at again afterwards, so nobody is told QA started when it didn't."""
         with self._qa.changing():
             self._paid()
+            self._reaches(self._again())            # access that ended since this request began
             done = send()
             if self.may_spend:
                 return done
@@ -166,6 +172,7 @@ class CustomerQA:
         def send():
             now = self._qa.records(fresh=True)
             for it in items if isinstance(items, list) else []:
+                self._prove(it["installation"], it["repository"])
                 rec = now.get(str(it["repository"]).lower())
                 if rec is not None and rec["state"] != "removed" and not self.set_up(rec):
                     raise DeployError(f"{rec['repository']}: {OTHERS}", 409)
@@ -233,10 +240,14 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             continue
         try:
             if not any(qa.administers(rec, *who) for who in workspaces.github_accounts(rec["workspace"])):
-                workspaces.lapsed(rec["workspace"], name)           # first, so that it can't be resumed
-                if qa.set_state(name, "paused", "administrator", rec["issued_at"])["failed"]:
-                    continue
+                qa.barred.add((name, rec["issued_at"]))             # never woken for again, even if the pause can't be sent
+                with qa.changing():                                 # no order of theirs comes between the two
+                    workspaces.lapsed(rec["workspace"], name)       # first, so that it can't be resumed
+                    if qa.set_state(name, "paused", "administrator", rec["issued_at"])["failed"]:
+                        continue
                 stopped.append(name)
+            else:
+                qa.barred.discard((name, rec["issued_at"]))
             asked[key] = now
         except Exception:  # noqa: BLE001, S112  one repository's trouble never hides another's
             continue
