@@ -562,6 +562,7 @@ def choosing_models(choice, company=None):
         _COMPANY_CHOICE.reset(named)
 
 
+COMPANY_CREDIT = "company_credit"       # the Layer: the pinned company's account is out of credit
 # How long a maker whose account can't pay is left alone before it is asked first again.
 MAKER_REST_S = 600.0
 
@@ -713,6 +714,9 @@ class AJLayerProvider(Provider):
             data = json.loads(body)
             if data["error"] == "app_limit":
                 error.limit = "layer_app_week"       # every model here is paid under it
+            elif data["error"] == "quota" and self.pin:
+                error.limit = COMPANY_CREDIT         # this company's own account; the others still answer
+                error.reseller = getattr(self._last, "route", (self.reseller,))[0]   # or the reseller's
             tries = [t["outcome"] for t in data["attempts"]]
             free = data["error"] in self.UNBILLED and all(
                 t in self.UNBILLED or t.startswith("skipped:") for t in tries)

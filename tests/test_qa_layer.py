@@ -197,6 +197,7 @@ def test_only_a_refusal_no_model_answered_is_free(kind, outcomes, free):
     with pytest.raises(ProviderError) as e:
         team(Layer(replies=[refusal(502, kind, *outcomes)]), b).providers[0].complete("s", "hi")
     assert e.value.possibly_billed is not free and (b.spent() == 0) is free
+    assert qa.refused_payment(e.value) is (kind == "quota")          # that company's account alone is empty
 
 
 # ------------------------------------------ a maker whose account can't pay ---
@@ -253,6 +254,7 @@ def test_when_openrouter_cannot_pay_either_the_call_fails_and_costs_nothing():
     with pytest.raises(ProviderError) as e:
         gpt.complete("s", "hi")
     assert asked(layer) == BOTH and e.value.possibly_billed is False
+    assert qa.refused_payment(e.value) and qa.payer(e.value) == "OpenRouter"        # the last one asked
     assert b.spent() == 0
 
 
