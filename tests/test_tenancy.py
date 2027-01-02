@@ -60,7 +60,7 @@ class MultiTenantGitHub:
         if path == "/installation/repositories":
             page = int(parse_qs(parts.query).get("page", ["1"])[0])
             repos = self.tokens[token] if page == 1 else []
-            return 200, json.dumps({"repositories": [{"full_name": r} for r in repos]}).encode()
+            return 200, json.dumps({"total_count": len(repos), "repositories": [{"full_name": r} for r in repos]}).encode()
         owner_repo = "/".join(path.split("/")[2:4])
         assert owner_repo in self.tokens[token], "token used outside its repositories"
         return 200, json.dumps({"full_name": owner_repo, "default_branch": "main"}).encode()
@@ -538,3 +538,36 @@ def test_submit_mission_end_to_end_is_read_only_and_tenant_scoped(tmp_path):
     assert MissionStore(tenant_paths(str(tmp_path), 202)["missions"]).list() == []
     assert not (tenant_dir(str(tmp_path), 202) / "profiles").exists()
     assert MissionStore(tenant_paths(str(tmp_path), 101)["missions"]).stop_all("admin") == 1
+
+
+def test_a_commit_that_fails_keeps_nothing_and_later_changes_are_still_saved(tmp_path):
+    path = str(tmp_path / "t.db")
+    registry = TenantRegistry(path)
+    registry.connect(7, "acme", "Organization", ["acme/app"])
+    real = registry.db
+
+    class Full:
+        """The disk is full, once, when the change is to be kept."""
+        failed = False
+
+        def execute(self, sql, *a):
+            if sql == "COMMIT" and not self.failed:
+                self.failed = True
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    registry.db = Full()
+    with pytest.raises(sqlite3.OperationalError):
+        registry.connect(7, "acme", "Organization", ["acme/other"])
+    assert registry.tenant(7).repositories == ("acme/app",)
+    registry.connect(9, "kim", "User", ["kim/notes"])
+    assert TenantRegistry(path).tenant(9).repositories == ("kim/notes",)   # as after a restart
+
+
+def test_a_change_begun_elsewhere_is_never_mistaken_for_part_of_a_block(tmp_path):
+    registry = TenantRegistry(str(tmp_path / "t.db"))
+    registry.db.execute("BEGIN")
+    with pytest.raises(sqlite3.OperationalError):   # not silently left uncommitted
+        registry.connect(7, "acme", "Organization", ["acme/app"])

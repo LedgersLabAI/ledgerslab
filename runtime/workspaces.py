@@ -26,6 +26,7 @@ on, because their work costs the operator money.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import secrets
 import sqlite3
@@ -97,6 +98,12 @@ class Workspaces:
         self._lock = threading.Lock()
         self._asked: dict[tuple, float] = {}
         self._read: dict[int, float] = {}   # installation -> when it was last read as the App
+        # Reads are numbered as they start, so that an older one is never saved
+        # over a newer one: of an installation (by its id), and of what a person
+        # administers (by provider and account id).
+        self._reads, self._applying = itertools.count(1), threading.RLock()
+        self._applied: dict = {}
+        self._lapsed: dict[tuple, float] = {}   # (workspace, repository) -> when the App asked and found nobody
         self.app = lambda: None             # the GitHub App, set by the Tower
         # Called as f(workspace, what) after "removed" (a person lost access) and "agents" (switched on or off).
         self.changed: list = []
@@ -157,12 +164,28 @@ class Workspaces:
         with self._write() as db:
             found = [r["workspace"] for r in db.execute(
                 "SELECT workspace FROM members WHERE provider=? AND account_id=?", who)]
+            # What only they proved is free, unless a colleague's proof still gives access.
+            for workspace in found:
+                db.execute("DELETE FROM claims WHERE workspace=?"
+                           " AND repository IN (SELECT repository FROM proofs WHERE provider=? AND account_id=?)"
+                           " AND repository NOT IN (SELECT repository FROM proofs JOIN members USING (provider, account_id)"
+                           " WHERE members.workspace=? AND checked_at>? AND NOT (provider=? AND account_id=?))",
+                           (workspace, *who, workspace, self.clock() - PROOF_SECONDS, *who))
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.execute("DELETE FROM github_accounts WHERE provider=? AND account_id=?", who)
             for workspace in found:
+                self._release(db, workspace)
                 db.execute("UPDATE workspaces SET agents=0 WHERE id=?", (workspace,))
                 self._note(db, workspace, "access_ended", "administrator")
         return found
+
+    @staticmethod
+    def _release(db, workspace: str) -> None:
+        """What nobody here administers any more is free for whoever does. A
+        colleague's older proof counts too: not having looked today doesn't
+        lose a claim, CLAIM_SECONDS does."""
+        db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
+                   " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
 
     # -- agents --------------------------------------------------------------
     def may_run(self, workspace: str) -> bool:
@@ -215,7 +238,40 @@ class Workspaces:
         # If GitHub can't be read, the earlier answer stands: GitHub itself
         # gives no token for an installation that has gone.
         with contextlib.suppress(WorkspaceError):
-            _register(registry, app, iid)
+            self._register(registry, app, iid)
+
+    def _register(self, registry, app, iid: int) -> bool:
+        """Bring the registry up to date with one installation, read as the App."""
+        if _disconnected(registry, iid):
+            return False
+        turn = next(self._reads)
+        return self._apply(registry, iid, turn, _read_installation(app, iid))
+
+    @contextlib.contextmanager
+    def _together(self, registry):
+        with self._applying:
+            before = dict(self._applied)
+
+            def keep(db):
+                db.execute("COMMIT")
+                before.update(self._applied)
+            try:
+                with registry.together() as db:
+                    yield lambda: keep(db)
+            except BaseException:
+                self._applied = before
+                raise
+
+    def _apply(self, registry, iid: int, turn: int, read) -> bool:
+        """Save what was read, unless a read that started later is saved
+        already. Says whether the installation may be used."""
+        with self._applying:
+            if turn < self._applied.get(iid, 0):
+                known = registry.tenant(iid)
+                return bool(known and known.active)
+            usable = _apply_installation(registry, iid, read)
+            self._applied[iid] = turn
+            return usable
 
     def reach(self, person, registry) -> Reach:
         workspace = self.of(person)
@@ -231,16 +287,19 @@ class Workspaces:
                 "repositories": [{"repository": repo, "private": private, "yours": holder == workspace}
                                  for _, repo, private, _, holder in proven]}
 
-    def refresh(self, person, ask, registry, app) -> None:
+    def refresh(self, person, ask, registry, app, standing) -> None:
         """Ask GitHub, as this person, what they administer. ``ask(path)`` gives
         GitHub's answer or raises WorkspaceError; on any failure the earlier
-        answer stays as it was."""
+        answer stays as it was. ``with standing() as ok`` says whether the
+        person still has the access they asked with, and holds off a removal
+        until the block ends: what GitHub said is saved only under that."""
         who, now = (person["via"], str(person["id"])), self.clock()
         with self._lock:
             self._asked = {k: t for k, t in self._asked.items() if now - t < REFRESH_SECONDS}
             if who in self._asked:
                 raise WorkspaceError("GitHub was asked a moment ago. Try again in a few seconds.", 429)
             self._asked[who] = now
+            asked = next(self._reads)
         workspace, found = self.of(person), {}
         me = ask("/user")
         if not isinstance(me, dict) or type(me.get("id")) is not int or not isinstance(me.get("login"), str) or not me["login"]:
@@ -248,32 +307,51 @@ class Workspaces:
         installations = _pages(ask, "/user/installations", "installations")
         if len(installations) > MAX_INSTALLATIONS:
             raise WorkspaceError(TOO_MANY)
+        # Fetch outside the invitation lock. Registry and proof updates happen
+        # only after the original invitation is checked, still under that lock,
+        # so a 409 after removal leaves the tenant registry as it was.
+        fetched = []
         for inst in installations:
             iid = int(inst["id"])
             theirs = [r for r in _pages(ask, f"/user/installations/{iid}/repositories", "repositories")
                       if (r.get("permissions") or {}).get("admin") is True]
-            if theirs and _register(registry, app, iid):
-                found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
-        with self._write() as db:
+            if not theirs or _disconnected(registry, iid):
+                continue
+            turn = next(self._reads)
+            fetched.append((iid, turn, _read_installation(app, iid), theirs))
+        # No newer read is saved between looking at the registry and saving
+        # here, and if anything fails the registry is as it was, too.
+        with standing() as ok, self._together(registry) as keep, self._write() as db:
+            if not ok:   # removed meanwhile, whether or not they are invited again
+                raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
+            if asked < self._applied.get(who, 0):
+                return   # they asked again meanwhile, and that newer answer is saved
+            for iid, turn, read, theirs in fetched:
+                if not self._apply(registry, iid, turn, read):
+                    continue
+                # A newer read may have taken a repository out meanwhile.
+                shared = set(registry.tenant(iid).repositories)
+                found.update({(iid, name): bool(r.get("private", True)) for r in theirs
+                              if (name := str(r["full_name"]).lower()) in shared
+                              # Nor does an answer from before the App found nobody here administers it count.
+                              and now >= self._lapsed.get((workspace, name), now)})
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",
                            [(*who, iid, repo, private, now) for (iid, repo), private in found.items()])
             # Who they are on GitHub, so that the App can ask later whether that still holds.
             db.execute("INSERT OR REPLACE INTO github_accounts VALUES (?,?,?,?)", (*who, me["id"], me["login"]))
-            self._free(db, workspace)
+            self._release(db, workspace)
             for repo in {repo for _, repo in found}:
                 db.execute("INSERT INTO claims VALUES (?,?,?) ON CONFLICT(repository) DO UPDATE SET"
                            " workspace=excluded.workspace, proven_at=excluded.proven_at"
                            " WHERE workspace=excluded.workspace OR proven_at<?",
                            (repo, workspace, now, now - CLAIM_SECONDS))
             self._note(db, workspace, "github_checked", person["via"], repositories=len(found))
-
-
-    @staticmethod
-    def _free(db, workspace: str) -> None:
-        """What nobody here administers any more is free for whoever does."""
-        db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
-                   " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
+            # The registry first. If that fails, nothing is kept. If this database
+            # fails after it, the registry has what the App read, which gives nobody
+            # access without a proof.
+            keep()
+            self._applied[who] = asked
 
     def github_accounts(self, workspace: str) -> list[tuple[int, str]]:
         """(id, login) on GitHub of everyone in this workspace who connected it."""
@@ -291,9 +369,10 @@ class Workspaces:
                           " WHERE repository=? AND members.workspace=? AND checked_at>=?",
                           (repository.lower(), workspace, since)).fetchone():
                 return False
+            self._lapsed[workspace, repository.lower()] = since
             db.execute("DELETE FROM proofs WHERE repository=? AND EXISTS (SELECT 1 FROM members m WHERE m.workspace=?"
                        " AND m.provider=proofs.provider AND m.account_id=proofs.account_id)", (repository.lower(), workspace))
-            self._free(db, workspace)
+            self._release(db, workspace)
             self._note(db, workspace, "administration_ended", "github", repository=repository.lower())
         return True
 
@@ -311,24 +390,43 @@ def _pages(ask, path: str, key: str) -> list[dict]:
     raise WorkspaceError(TOO_MANY)   # never a part of the list as if it were all of it
 
 
-def _register(registry, app, iid: int) -> bool:
-    """Bring the registry up to date with one installation, read as the App.
-    One the operator disconnected stays disconnected."""
+def _disconnected(registry, iid: int) -> bool:
+    """Whether the operator disconnected this installation. It stays that
+    way, so GitHub isn't asked about it."""
     known = registry.tenant(iid)
-    if known and known.revoked_by == HUMAN:
-        return False
+    return bool(known and known.revoked_by == HUMAN)
+
+
+def _read_installation(app, iid: int):
+    """Read one installation as the App, without touching the registry.
+
+    Returns ``("ok", inst, names)``, ``("suspended",)``, ``("gone",)`` or
+    raises WorkspaceError. Registry writes stay with ``_apply_installation``.
+    """
     try:
         inst = app.installation(iid)
         if inst.get("suspended_at"):
-            if known:
-                registry.set_status(iid, SUSPENDED, actor="customer")
-            return False
-        account = inst.get("account") or {}
+            return ("suspended",)
         names = [r["full_name"] for r in app.installation_repositories(inst)]
-        return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+        return ("ok", inst, names)
     except Exception as exc:
-        if getattr(exc, "status", None) == 404 and known:   # uninstalled on GitHub
-            registry.set_status(iid, REVOKED, actor="customer")
+        if getattr(exc, "status", None) == 404:
+            return ("gone",)
+        raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc
+
+
+def _apply_installation(registry, iid: int, read) -> bool:
+    """Apply a previously fetched installation read. An installation the
+    operator disconnected meanwhile stays disconnected."""
+    if _disconnected(registry, iid):
+        return False
+    try:
+        if read[0] != "ok":
+            if registry.tenant(iid):
+                registry.set_status(iid, SUSPENDED if read[0] == "suspended" else REVOKED, actor="customer")
             return False
-        # Whatever else went wrong, no detail of it is for the customer.
+        _, inst, names = read
+        account = inst.get("account") or {}
+        return registry.connect(iid, account.get("login"), account.get("type"), names, actor="customer").active
+    except Exception as exc:   # no detail of it is for the customer
         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502) from exc

@@ -95,6 +95,9 @@ def normalise_private_key(raw: str) -> tuple[str, str]:
     raise AppAuthError("App private key could not be parsed as an RSA key")
 
 
+MAX_REPOSITORY_PAGES = 1000   # 100,000 repositories
+
+
 class GitHubApp:
     def __init__(self, app_id: str, private_key_pem: str,
                  transport: Transport = urllib_transport, clock=time.time):
@@ -170,14 +173,32 @@ class GitHubApp:
         """Repositories the customer authorised for one installation, read
         with a short-lived read-only token that is discarded afterwards."""
         client = self.readonly_token(installation)
-        out, page = [], 1
-        while True:
-            batch = client.get(f"/installation/repositories?per_page=100&page={page}") or {}
-            repos = batch.get("repositories", [])
+        unread = "GitHub's list of repositories couldn't be read"
+        out, names, total = [], set(), None
+        # Never a part of the list as if it were all of it: every page carries
+        # the same total, and that many different repositories must be seen.
+        # One page past the limit is read, to tell a full last page from a
+        # list that goes on.
+        for page in range(1, MAX_REPOSITORY_PAGES + 2):
+            batch = client.get(f"/installation/repositories?per_page=100&page={page}")
+            repos = batch.get("repositories") if isinstance(batch, dict) else None
+            reported = batch.get("total_count") if isinstance(batch, dict) else None
+            if not isinstance(repos, list) or type(reported) is not int or total not in (None, reported):
+                raise AppAuthError(unread)
+            total = reported
+            if page > MAX_REPOSITORY_PAGES and repos:
+                break
+            for repo in repos:
+                name = repo.get("full_name") if isinstance(repo, dict) else None
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", name):
+                    raise AppAuthError(unread)
+                names.add(name.lower())
             out.extend(repos)
-            if len(repos) < 100 or page >= 50:
+            if len(repos) < 100:
+                if not len(names) == len(out) == total:
+                    raise AppAuthError(unread)
                 return out
-            page += 1
+        raise AppAuthError("too many repositories to list")
 
 
 WRITE_REQUIRED = ("contents", "pull_requests", "issues")

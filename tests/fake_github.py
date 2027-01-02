@@ -42,7 +42,7 @@ class FakeGitHub:
         assert method == "GET", "read-only client must never write"
         assert auth == f"token {TOKEN}"
         if path == "/installation/repositories":
-            return 200, json.dumps({"repositories": [{"full_name": r} for r in self.repos]}).encode()
+            return 200, json.dumps({"total_count": len(self.repos), "repositories": [{"full_name": r} for r in self.repos]}).encode()
         parts = path.split("/")
         if len(parts) == 4 and parts[1] == "repos":
             return 200, json.dumps({"full_name": f"{parts[2]}/{parts[3]}",

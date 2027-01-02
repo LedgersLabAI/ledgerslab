@@ -20,6 +20,7 @@ full names, actions) are read; free text is never interpreted.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -106,20 +107,37 @@ class TenantRegistry:
     def __init__(self, path: str = ":memory:", clock=time.time):
         self.clock = clock
         self._lock = threading.RLock()
+        self._inside = False   # a together() block, guarded by the lock
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
-    def _tx(self, fn):
+    @contextlib.contextmanager
+    def together(self):
+        """Every change inside the block is kept, or none of them is. The block
+        may commit itself, as its last change, to do something after that."""
         with self._lock:
+            if self._inside:
+                yield self.db
+                return
             self.db.execute("BEGIN IMMEDIATE")
+            self._inside = True
             try:
-                out = fn(self.db)
+                yield self.db
+                if self.db.in_transaction:
+                    self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                # Also when the commit fails: left open, every later change
+                # would join this transaction and never be kept.
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
-            self.db.execute("COMMIT")
-            return out
+            finally:
+                self._inside = False
+
+    def _tx(self, fn):
+        with self.together() as db:
+            return fn(db)
 
     def _audit(self, db, iid: int, actor: str, action: str, **detail):
         db.execute("INSERT INTO tenant_audit(installation_id, ts, actor, action, detail) "

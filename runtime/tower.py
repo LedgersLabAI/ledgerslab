@@ -530,7 +530,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
     administrator counts as one, and a member reaches only ``MEMBER_PATHS``.
     ``bugs`` (runtime/bugs.py) records what goes wrong here, when it is set."""
     from .bugs import CODE_FAULTS, misunderstood
-    from .team import ID_COLUMN, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
+    from .team import ID_COLUMN, LINK, MEMBER_PATHS, STATE_COOKIE, TEAM_COOKIE, TeamError, UnprovenEmail, clean_name
     from .workspaces import Reach, WorkspaceError
     team = (hosting or {}).get("team")
     if team and team.get("workspaces"):
@@ -752,6 +752,13 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 finally:
                     self.connection.settimeout(waited)
 
+        @contextmanager
+        def _standing(self, person):
+            """Whether the invitation this request came in with still stands,
+            true until the block ends: a removal waits for it."""
+            with team["invites"].held():
+                yield team["invites"].access(person["id"], person["via"]) == ("member", person["invitation"])
+
         def _member(self):
             """A signed-in member who is not an administrator."""
             person = self._person()
@@ -846,7 +853,10 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 query = {}
             clear_state = f"{STATE_COOKIE}=; Max-Age=0" + cookie_flags
             state = (query.get("state") or [""])[0]
-            linking = team["sessions"].linking(state) if provider == "github" else None
+            # Connecting GitHub never signs anyone in, also when the session
+            # that started it has ended: the state says what it was for.
+            sid = team["sessions"].linking(state)
+            linking = provider == "github" and (state.startswith(LINK) or sid is not None)
             try:
                 user, token = flow.finish(
                     (query.get("code") or [""])[0], state,
@@ -856,7 +866,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             except TeamError:
                 return self._hop("/?github=failed" if linking else f"/login?team=failed&amp;via={provider}", [clear_state])
             if linking:   # someone already signed in connected GitHub: who they are here stays the same
-                done = team["sessions"].link(linking, token, user["login"], state)
+                done = sid is not None and team["sessions"].link(sid, token, user["login"], state)
                 return self._hop("/?github=connected" if done else "/?github=failed", [clear_state])
             admitted = team["invites"].admit(user["id"], user["login"], provider, bool(team.get("signup")))
             if admitted is None:
@@ -874,7 +884,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                 return self._redirect("/login")
             if not team.get("github"):
                 return self._redirect("/?github=off")
-            url, binding = team["github"].start(self._callback_uri("github"))
+            url, binding = team["github"].start(self._callback_uri("github"), link=True)
             team["sessions"].expect_link(person["sid"], parse_qs(urlsplit(url).query)["state"][0])
             return self._redirect(url, [f"{STATE_COOKIE}={binding}; Max-Age=600" + self._flags("Lax", "/auth/github")])
 
@@ -917,7 +927,7 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
                         raise WorkspaceError("GitHub couldn't be read just now. Please try again.", 502)
                     return answer
                 try:
-                    workspaces.refresh(person, ask, registry, app)
+                    workspaces.refresh(person, ask, registry, app, lambda: self._standing(person))
                 except WorkspaceError as exc:
                     return self._json(exc.status, {"error": str(exc)})
             return self._json(200, {**workspaces.view(person, registry),

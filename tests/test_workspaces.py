@@ -10,6 +10,7 @@ import threading
 import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -387,6 +388,42 @@ def test_removing_a_person_forgets_their_proof_and_tells_whoever_asked(site):
     assert not site.team["workspaces"].reach(person, site.registry).repositories
 
 
+@pytest.mark.parametrize("moment", ["before anything is asked", "while GitHub answers"])
+def test_what_github_says_after_a_removal_is_not_kept(site, monkeypatch, moment):
+    """Removed, and invited again, during a refresh that had been let in."""
+    spaces, invites, sam = site.team["workspaces"], site.team["invites"], _sign_up(site)
+    _view(site, sam)
+    person = _person(site, sam)
+
+    def remove(*_):
+        row = next(p for p in invites.people() if p["status"] == "active" and p["login"] == "sam-ledgerslab")
+        assert invites.remove(row["id"], "aj", also=spaces.forget)
+        invites.invite("sam-ledgerslab", "member", "aj")
+        assert invites.admit(person["id"], "sam-ledgerslab")
+    where = (spaces, "of") if moment.startswith("before") else (site.team["github"], "ask")
+    real, done = getattr(*where), []
+    monkeypatch.setattr(*where, lambda *a: (done or done.append(remove()), real(*a))[1])
+    before = [(t.installation_id, t.status, tuple(t.repositories))
+              for t in (site.registry.tenant(7), site.registry.tenant(9)) if t]
+    status, answer = _view(site, sam, refresh=True)
+    assert status == 409 and "access changed" in answer["error"] and len(done) == 1
+    monkeypatch.undo()
+    after = [(t.installation_id, t.status, tuple(t.repositories))
+             for t in (site.registry.tenant(7), site.registry.tenant(9)) if t]
+    assert after == before   # a 409 after removal must not leave registry changes
+    assert not spaces.view(person, site.registry)["repositories"]
+    assert _yours(_view(site, _sign_up(site), refresh=True)[1]) == ["acme/app"]   # signed in again, it counts
+
+
+def test_removing_a_person_frees_their_repositories(site):
+    sam, alex = _sign_up(site), _sign_up(site, "code-alex")
+    site.world.admins["alex-dev"].add("Acme/App")
+    _view(site, sam, refresh=True)
+    assert "acme/app" not in _yours(_view(site, alex, refresh=True)[1])
+    site.team["workspaces"].removed("github", _person(site, sam)["id"])
+    assert "acme/app" in _yours(_view(site, alex, refresh=True)[1])
+
+
 def _admin(site):
     site.team["invites"].invite("alex-dev", "admin", "aj")
     return {**_sign_up(site, "code-alex"), **POST}
@@ -436,6 +473,18 @@ def test_agents_cannot_come_back_on_while_someone_is_removed(site, monkeypatch):
     go.set()
     turning_on.join(10), removing.join(10)
     assert invites.access(101) is None and not spaces.may_run(workspace)
+
+
+def test_connecting_github_never_signs_anyone_in(site):
+    """Signed out while at GitHub: coming back is not a new sign-in."""
+    lee = _sign_up(site, "55~lee@example.com")
+    _, headers, _ = _call(site.base, "/auth/github/link", headers=lee)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
+    site.team["sessions"].end(_person(site, lee)["sid"])
+    status, back, body = _call(site.base, f"/auth/github/callback?code=code-alex&state={state}",
+                               headers={"Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
+    assert status == 200 and b"/?github=failed" in body and "ll_team=" not in str(back)
+    assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]
 
 
 def test_a_late_answer_does_not_replace_a_newer_connection(site):
@@ -512,3 +561,246 @@ def test_one_person_gets_one_workspace_however_they_arrive(site):
     [t.start() for t in threads], [t.join() for t in threads]
     assert len(got) == 8 and len(set(got)) == 1
     assert spaces.of({"via": "github", "id": "55"}) != got[0]            # the same number elsewhere is someone else
+
+
+def test_a_registry_fault_is_a_plain_error_and_a_disconnected_one_is_not_read(tmp_path):
+    from runtime import workspaces as w
+
+    asked = []
+    app = SimpleNamespace(installation=lambda iid: asked.append(iid) or {"id": iid, "account": None},
+                          installation_repositories=lambda inst: [])
+
+    def broken(*a, **k):
+        raise ValueError("a detail")
+
+    spaces = Workspaces(str(tmp_path / 'w.db'))
+    registry = SimpleNamespace(tenant=lambda iid: None, connect=broken)
+    with pytest.raises(WorkspaceError) as error:   # the kind _recheck keeps the earlier answer for
+        spaces._register(registry, app, 7)
+    assert error.value.status == 502 and "a detail" not in str(error.value)
+    asked.clear()
+    registry.tenant = lambda iid: SimpleNamespace(revoked_by=w.HUMAN)
+    assert spaces._register(registry, app, 7) is False and not asked
+
+
+def test_an_older_read_is_never_saved_over_a_newer_one(site, monkeypatch):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    real, newer = world.installation_repositories, []
+
+    def slow(inst):
+        answer = real(inst)
+        if not newer:   # somebody else's look starts later and is saved first
+            newer.append(True)
+            world.shared[7] = ["Acme/App", "acme/new"]
+            spaces._read.clear()
+            spaces._recheck(site.registry, 7)   # so the page itself won't look again yet
+        return answer
+    monkeypatch.setattr(world, "installation_repositories", slow)
+    status, answer = _view(site, sam, refresh=True)
+    assert status == 200 and _yours(answer) == ["acme/app"]
+    assert set(site.registry.tenant(7).repositories) == {"acme/app", "acme/new"}
+
+
+@pytest.mark.parametrize("looked_today", [True, False])
+def test_a_removal_keeps_the_claim_only_for_a_colleague_with_a_current_proof(site, looked_today):
+    spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
+    site.world.admins["alex-dev"].add("Acme/App")
+    workspace, kim_id = spaces.of(_person(site, sam)), _person(site, kim)["id"]
+    spaces.of(_person(site, kim))
+
+    def holders():
+        with sqlite3.connect(spaces.path) as db:
+            return [w for w, in db.execute("SELECT workspace FROM claims WHERE repository='acme/app'")]
+    with sqlite3.connect(spaces.path) as db:   # kim works in sam's company
+        db.execute("UPDATE members SET workspace=? WHERE account_id=?", (workspace, str(kim_id)))
+    _view(site, kim, refresh=True)
+    site.now[0] += 60 if looked_today else PROOF_SECONDS + 1
+    _view(site, sam, refresh=True)
+    assert holders() == [workspace]
+    spaces.removed("github", _person(site, sam)["id"])
+    assert holders() == ([workspace] if looked_today else [])
+
+
+@pytest.mark.parametrize("then", ["kim refreshes", "kim is removed"])
+def test_a_colleague_never_loses_what_someone_else_proved_yesterday(site, then):
+    spaces, sam, kim = site.team["workspaces"], _sign_up(site), _sign_up(site, "code-alex")
+    workspace = spaces.of(_person(site, sam))
+    spaces.of(_person(site, kim))
+    with sqlite3.connect(spaces.path) as db:
+        db.execute("UPDATE members SET workspace=? WHERE account_id=?", (workspace, str(_person(site, kim)["id"])))
+    _view(site, sam, refresh=True)
+    site.now[0] += PROOF_SECONDS + 1
+    _view(site, kim, refresh=True)   # kim doesn't administer acme/app
+    if then == "kim is removed":
+        spaces.removed("github", _person(site, kim)["id"])
+    with sqlite3.connect(spaces.path) as db:
+        assert db.execute("SELECT workspace FROM claims WHERE repository='acme/app'").fetchall() == [(workspace,)]
+
+
+def test_a_repository_a_newer_read_took_out_is_neither_proven_nor_claimed(site, monkeypatch):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    _view(site, sam, refresh=True)
+    site.now[0] += REFRESH_SECONDS
+    with sqlite3.connect(spaces.path) as db:
+        db.execute("DELETE FROM claims")
+    real, newer = world.installation_repositories, []
+
+    def slow(inst):
+        answer = real(inst)
+        if not newer:
+            newer.append(True)
+            world.shared[7] = ["acme/site"]   # the customer takes Acme/App out of the App
+            spaces._read.clear()
+            spaces._recheck(site.registry, 7)
+        return answer
+    monkeypatch.setattr(world, "installation_repositories", slow)
+    assert _view(site, sam, refresh=True)[0] == 200 and newer
+    assert site.registry.tenant(7).active
+    with sqlite3.connect(spaces.path) as db:
+        for table in ("proofs", "claims"):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE repository='acme/app'").fetchall()
+
+
+def test_a_connection_whose_state_has_no_mark_is_still_not_a_sign_in(site, monkeypatch):
+    github, lee = site.team["github"], _sign_up(site, "55~lee@example.com")
+    start = github.start
+    monkeypatch.setattr(github, "start", lambda uri, link=False: start(uri))
+    _, headers, _ = _call(site.base, "/auth/github/link", headers=lee)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
+    assert not state.startswith("link~")
+    _, back, body = _call(site.base, f"/auth/github/callback?code=code-alex&state={state}",
+                          headers={"Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
+    assert b"/?github=connected" in body and "ll_team=" not in str(back)
+    assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]
+
+
+def test_no_newer_read_is_saved_while_a_refresh_saves(site, monkeypatch):
+    """A recheck in another thread waits for the save, then has the last word."""
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    note, tried, free, asked = spaces._note, [], [], threading.Event()
+
+    def recheck():
+        if spaces._applying.acquire(blocking=False):
+            free.append(True)
+            spaces._applying.release()
+        asked.set()
+        world.shared[7] = ["acme/site"]
+        spaces._register(site.registry, world, 7)
+
+    def saving(db, workspace, what, *a, **k):
+        if what == "github_checked":   # the last thing in the block
+            tried.append(threading.Thread(target=recheck))
+            tried[0].start()
+            assert asked.wait(10) and not free   # nobody else may save now
+            assert "acme/app" in site.registry.tenant(7).repositories
+        return note(db, workspace, what, *a, **k)
+    monkeypatch.setattr(spaces, "_note", saving)
+    assert _view(site, sam, refresh=True)[0] == 200
+    tried[0].join(10)
+    assert site.registry.tenant(7).repositories == ("acme/site",)
+    assert not _yours(_view(site, sam)[1])
+
+
+def test_a_refresh_that_fails_part_way_changes_nothing(site, monkeypatch):
+    spaces, world, registry, sam = site.team["workspaces"], site.world, site.registry, _sign_up(site)
+    world.admins["sam-ledgerslab"].add("alex-dev/notes")
+    _view(site, sam, refresh=True)
+
+    def state():
+        with sqlite3.connect(spaces.path) as db:
+            rows = [db.execute(f"SELECT * FROM {t} ORDER BY 1,2,3,4").fetchall() if t == "proofs" else
+                    db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in ("proofs", "claims")]
+        return rows, registry.tenant(7), registry.tenant(9), dict(spaces._applied)
+    before = state()
+    assert before[1].repositories and before[2].repositories
+    world.shared[7] = ["Acme/App", "acme/new"]
+    connect, first = registry.connect, []
+
+    def failing(iid, *a, **k):
+        if iid == 9:
+            first.append("acme/new" in registry.tenant(7).repositories)
+            raise OSError("disk full")
+        return connect(iid, *a, **k)
+    site.now[0] += REFRESH_SECONDS
+    monkeypatch.setattr(registry, "connect", failing)
+    spaces._read.update({7: site.now[0], 9: site.now[0]})   # so only the refresh reads
+    assert _view(site, sam, refresh=True)[0] == 502
+    assert first == [True]   # the first one went well, and was taken back
+    assert state() == before
+
+
+def _asker(world, code="sam-ledgerslab", slow=None):
+    """GitHub as one person sees it. ``slow()`` runs once it has said what they administer."""
+    def ask(path):
+        if path == "/user":
+            return {"id": 1, "login": code}
+        if path.startswith("/user/installations?"):
+            return {"installations": [{"id": 7}]}
+        answer = {"repositories": [{"full_name": n, "private": True, "permissions": {"admin": n in world.admins[code]}}
+                                   for n in world.shared[7]]}
+        if slow:
+            slow()
+        return answer
+    return ask
+
+
+@pytest.mark.parametrize("newer", ["they ask again", "the App asks"])
+def test_an_older_answer_never_gives_back_what_a_newer_one_took_away(site, newer):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    _view(site, sam, refresh=True)
+    person = _person(site, sam)
+    workspace = spaces.of(person)
+    site.now[0] += REFRESH_SECONDS
+    ran = []
+
+    def refresh(slow=None):
+        spaces.refresh(person, _asker(world, slow=slow), site.registry, world, lambda: nullcontext(True))
+
+    def meanwhile():
+        ran.append(True)
+        world.admins["sam-ledgerslab"] = set()   # GitHub takes the role away
+        site.now[0] += REFRESH_SECONDS
+        if newer == "they ask again":
+            refresh()
+        else:
+            assert spaces.lapsed(workspace, "Acme/App", site.now[0])
+        assert not spaces.reach(person, site.registry).repositories
+    refresh(meanwhile)
+    assert ran and not spaces.reach(person, site.registry).repositories
+    with sqlite3.connect(spaces.path) as db:
+        assert not db.execute("SELECT 1 FROM claims WHERE repository='acme/app'").fetchall()
+    world.admins["sam-ledgerslab"] = {"Acme/App"}   # given back: the next answer counts again
+    site.now[0] += REFRESH_SECONDS
+    refresh()
+    assert [name for _, name in spaces.reach(person, site.registry).repositories] == ["acme/app"]
+
+
+def test_a_registry_that_cannot_be_committed_leaves_the_workspace_as_it_was(site):
+    spaces, world, registry, sam = site.team["workspaces"], site.world, site.registry, _sign_up(site)
+    _view(site, sam, refresh=True)
+
+    def state():
+        with sqlite3.connect(spaces.path) as db:
+            rows = [sorted(db.execute(f"SELECT * FROM {t}").fetchall())
+                    for t in ("proofs", "claims", "github_accounts", "workspace_history")]
+        return rows, registry.tenant(7), dict(spaces._applied)
+    before, real, failed = state(), registry.db, []
+
+    class Full:
+        def execute(self, sql, *a):
+            if sql == "COMMIT":
+                failed.append(True)
+                raise sqlite3.OperationalError("disk I/O error")
+            return real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+    world.shared[7] = ["Acme/App", "acme/new"]
+    site.now[0] += REFRESH_SECONDS
+    registry.db = Full()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            spaces.refresh(_person(site, sam), _asker(world), registry, world, lambda: nullcontext(True))
+    finally:
+        registry.db = real
+    assert failed and state() == before

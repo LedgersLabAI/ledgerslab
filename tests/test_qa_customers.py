@@ -397,8 +397,10 @@ def owned(world, tmp_path):  # noqa: F811
             return gh.unread
         return answer(method, path, query, data)
     world.gh.answer, spaces.app = also, lambda: world.app
-    spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
-    gh.connect = lambda: spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app)
+    spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app,
+                   lambda: nullcontext(True))
+    gh.connect = lambda: spaces.refresh(person, lambda path: answers[path.partition("?")[0]], world.missions.registry, world.app,
+                   lambda: nullcontext(True))
     gh.spaces, gh.workspace = spaces, workspace
     gh.qa = lambda: CustomerQA(world.host, *[getattr(spaces.reach(person, world.missions.registry), k) for k in ("workspace", "repositories")],
                                lambda: spaces.may_run(workspace), lambda: spaces.reach(person, world.missions.registry).repositories,
