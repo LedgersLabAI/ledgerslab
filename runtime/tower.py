@@ -799,7 +799,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             state = (query.get("state") or [""])[0]
             # Connecting GitHub never signs anyone in, also when the session
             # that started it has ended: the state says what it was for.
-            linking = provider == "github" and state.startswith(LINK)
+            linking = provider == "github" and (
+                state.startswith(LINK) or team["sessions"].linking(state) is not None)
             try:
                 user, token = flow.finish(
                     (query.get("code") or [""])[0], state,

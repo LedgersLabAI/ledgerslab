@@ -169,7 +169,9 @@ class Workspaces:
     def _release(db, workspace: str) -> None:
         """What nobody here administers any more is free for whoever does.
         A colleague's proof counts also when GitHub is due to be asked again:
-        not having looked today doesn't lose a claim, CLAIM_SECONDS does."""
+        not having looked today doesn't lose a claim, CLAIM_SECONDS does.
+        Otherwise a colleague's refresh, or a leaver's removal, would hand
+        the repository to another workspace overnight."""
         db.execute("DELETE FROM claims WHERE workspace=? AND repository NOT IN (SELECT repository FROM proofs"
                    " JOIN members USING (provider, account_id) WHERE members.workspace=?)", (workspace, workspace))
 
@@ -292,7 +294,10 @@ class Workspaces:
             for iid, turn, read, theirs in fetched:
                 if not self._apply(registry, iid, turn, read):
                     continue
-                found.update({(iid, str(r["full_name"]).lower()): bool(r.get("private", True)) for r in theirs})
+                # A newer read may have taken a repository out meanwhile.
+                shared = set(registry.tenant(iid).repositories)
+                found.update({(iid, name): bool(r.get("private", True)) for r in theirs
+                              if (name := str(r["full_name"]).lower()) in shared})
             db.execute("DELETE FROM proofs WHERE provider=? AND account_id=?", who)
             db.executemany("INSERT INTO proofs VALUES (?,?,?,?,?,?)",
                            [(*who, iid, repo, private, now) for (iid, repo), private in found.items()])

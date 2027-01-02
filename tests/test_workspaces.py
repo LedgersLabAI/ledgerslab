@@ -614,3 +614,40 @@ def test_a_colleagues_older_proof_keeps_the_claim_when_someone_is_removed(site):
     spaces.removed("github", _person(site, sam)["id"])
     with sqlite3.connect(spaces.path) as db:
         assert db.execute("SELECT workspace FROM claims WHERE repository='acme/app'").fetchall() == [(workspace,)]
+
+
+def test_a_repository_a_newer_read_took_out_is_neither_proven_nor_claimed(site, monkeypatch):
+    spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
+    _view(site, sam, refresh=True)
+    site.now[0] += REFRESH_SECONDS
+    with sqlite3.connect(spaces.path) as db:
+        db.execute("DELETE FROM claims")
+    real, newer = world.installation_repositories, []
+
+    def slow(inst):
+        answer = real(inst)
+        if not newer:
+            newer.append(True)
+            world.shared[7] = ["acme/site"]   # the customer takes Acme/App out of the App
+            spaces._read.clear()
+            spaces._recheck(site.registry, 7)
+        return answer
+    monkeypatch.setattr(world, "installation_repositories", slow)
+    assert _view(site, sam, refresh=True)[0] == 200 and newer
+    assert site.registry.tenant(7).active
+    with sqlite3.connect(spaces.path) as db:
+        for table in ("proofs", "claims"):
+            assert not db.execute(f"SELECT 1 FROM {table} WHERE repository='acme/app'").fetchall()
+
+
+def test_a_connection_whose_state_has_no_mark_is_still_not_a_sign_in(site, monkeypatch):
+    github, lee = site.team["github"], _sign_up(site, "55~lee@example.com")
+    start = github.start
+    monkeypatch.setattr(github, "start", lambda uri, link=False: start(uri))
+    _, headers, _ = _call(site.base, "/auth/github/link", headers=lee)
+    state = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["state"]
+    assert not state.startswith("link~")
+    _, back, body = _call(site.base, f"/auth/github/callback?code=code-alex&state={state}",
+                          headers={"Cookie": headers["Set-Cookie"].split(";")[0], "Sec-Fetch-Site": "cross-site"})
+    assert b"/?github=connected" in body and "ll_team=" not in str(back)
+    assert [p["login"] for p in site.team["invites"].people()] == ["lee@example.com"]
