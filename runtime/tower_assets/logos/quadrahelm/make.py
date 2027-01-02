@@ -3,6 +3,9 @@
 Run from the repository root (needs fonttools and brotli):
     python3 runtime/tower_assets/logos/quadrahelm/make.py
 The Ledgers Lab logo in the side-by-side files is copied as it is from ledgerslab.svg and ledgerslab-light.svg.
+link-preview.png is link-preview.svg drawn by a browser, because link previews don't take SVG. After a change, run from this folder:
+    chromium --headless --screenshot=link-preview.png --window-size=1200,630 --hide-scrollbars link-preview.svg
+and put the SVG's new SHA-256 in tests/test_team.py, which fails until then.
 """
 import pathlib
 import re
@@ -57,6 +60,15 @@ def icon(ink, ground, share):
                f'{(512 - width * k) / 2:.2f} {256 + bounds("Q")[3] / 2 * k:.2f}) scale({k:.5f} {-k:.5f})">{body}</g>')
 
 
+def link_preview():
+    """The short form on the picture a shared link shows. It sits in the middle
+    square, because WhatsApp and others may crop the picture to a square."""
+    body, width = art("Q", PAPER)
+    k = 400 / width
+    return svg("0 0 1200 630", f'<rect width="1200" height="630" fill="{VOID}"/><g transform="translate('
+               f'{(1200 - width * k) / 2:.2f} {315 + (TOP + LOW) / 2 * k:.2f}) scale({k:.5f} {-k:.5f})">{body}</g>')
+
+
 def pair(ink, company):
     """Ledgers Lab, a thin line, Quadrahelm (AJ's choice A, 31 December 2026)."""
     source = (HERE.parent / company).read_text()
@@ -73,6 +85,7 @@ FILES = {
     "short-on-dark.svg": plain("Q", PAPER), "short-on-light.svg": plain("Q", INK),
     "icon-dark.svg": icon(PAPER, VOID, .60), "icon-light.svg": icon(INK, PAPER, .60), "tab-icon.svg": icon(PAPER, VOID, .78),
     "with-ledgers-lab-on-dark.svg": pair(PAPER, "ledgerslab-light.svg"), "with-ledgers-lab-on-light.svg": pair(INK, "ledgerslab.svg"),
+    "link-preview.svg": link_preview(),
 }
 
 if __name__ == "__main__":
