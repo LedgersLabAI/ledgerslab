@@ -385,8 +385,9 @@ def owned(world, tmp_path):  # noqa: F811
     def also(method, path, query, data):
         if path == "/app/installations/7":
             return answer(method, "/app/installations", query, data)[0]
-        if path.startswith(f"/repos/{REPO}/collaborators/"):
+        if "/collaborators" in path:
             login = path.split("/")[5]
+            assert (method, path) == ("GET", f"/repos/{REPO}/collaborators/{login}/permission")
             gh.asked.append(login)
             return {"permission": gh.level.get(login, "none"), "user": {"id": gh.ids[login], "login": login}} if login in gh.ids else None
         if path.startswith("/user/"):
@@ -551,6 +552,16 @@ def test_every_run_asks_too_so_a_pause_that_was_never_sent_costs_nothing(world, 
     owned.level["sam"] = "admin"
     world.at += 1
     assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
+
+
+def test_an_order_that_names_nobody_is_paused_if_the_host_ever_reads_one(world, owned, monkeypatch):  # noqa: F811
+    """``read`` drops such an order, so this only holds if that ever changes."""
+    records, sent = world.host.records, []
+    monkeypatch.setattr(world.host, "records", lambda fresh=False: {
+        n: {k: v for k, v in r.items() if k != "people"} for n, r in records(fresh).items()})
+    monkeypatch.setattr(world.host, "set_state", lambda *a: sent.append(a) or {"failed": []})
+    world.host.tick()
+    assert sent == [(REPO, "paused", "administrator")]
 
 
 def test_an_order_changed_while_github_was_asked_is_paused_too(world, owned, monkeypatch):  # noqa: F811

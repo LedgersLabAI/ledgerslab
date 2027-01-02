@@ -244,7 +244,7 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
             continue
         try:
             since = workspaces.clock()
-            here, named = workspaces.github_accounts(rec["workspace"]), {who for who, _ in rec["people"]}
+            here, named = workspaces.github_accounts(rec["workspace"]), {who for who, _ in rec.get("people") or ()}
             ask = partial(qa.administers, rec)
             # Each run asks about the accounts the order names, so the order stands only while one of those does.
             if not anybody(ask, [a for a in here if a[0] in named]):
@@ -263,7 +263,7 @@ def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
                 stopped.append(name)
             else:
                 qa.barred.discard((name, rec["issued_at"]))
-            asked[key] = now
+            asked[key] = now                            # only once it is settled: until then it is asked at every look
         except Exception as exc:  # noqa: BLE001  one repository's trouble never hides another's
             logging.getLogger("ledgerslab").warning("who administers a customer's repository couldn't be checked: %s", type(exc).__name__)
     for key in set(asked) - live:
