@@ -530,6 +530,7 @@ class Jarvis:
         self.missions = None  # jarvis_missions.Missions, set by the host when available
         self.workspaces = None  # the customers' workspaces.Workspaces, set by the Tower when sign-in is on
         self.qa_deploy = None  # qa_deploy.QADeployments, set by the host with missions
+        self.jobs = None  # jobs.Jobs, set by the host when long jobs are switched on
         from .qa_board import QABoard     # here: it uses this module's helpers
         self.qa_board = QABoard(tower.projects, self._repo_get, handover_key, clock)
         self.brain = None  # jarvis_brain.Brain, set by the host; a default one is used if missing
@@ -1520,6 +1521,11 @@ class Jarvis:
                 self.events.put(DISMISSED_KEY, dismissed)
             self._log_action(action, "done")
             return {"ok": True, "message": "Dismissed. That suggestion won't be shown again."}
+        if kind == "job_start":
+            from . import jarvis_jobs
+            result = jarvis_jobs.carry_out(self, action)
+            self._log_action(action, "done" if result["ok"] else "failed")
+            return result
         if kind in ("qa_deploy", "qa_state"):
             from . import jarvis_qa
             result = jarvis_qa.carry_out(self, action, customer_qa)

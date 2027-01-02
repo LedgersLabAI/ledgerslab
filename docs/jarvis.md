@@ -263,6 +263,7 @@ the control store reads back the change):
 |---|---|
 | “Create a task: …” / “Investigate …” | Opens an issue on Ledger’s Lab labelled `agent-task` and `ready`; the autonomous queue assigns builder, challenger and verifier from three vendors |
 | “Pause this” / “Resume #34” | Adds or removes `hold` |
+| “Watch example.com until it says ‘sold out’” | Starts a [long job](long-jobs.md) in Quadrahelm's own browser, on its own server |
 | “Prioritise #34” / “Lower its priority” | Adds or removes `priority` |
 | “Emergency stop” | Turns on the master kill switch in the Control Centre. One yes, spoken or pressed, does it. A plain question about it is answered with whether it is on, and whether the runs on GitHub are known to have been told. Resuming needs the Control Centre and the word RESUME; voice cannot resume |
 

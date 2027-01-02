@@ -1078,6 +1078,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             path = urlsplit(self.path).path
             if hosting is not None and path == "/api/ingest":
                 return self._ingest()
+            if hosting is not None and path == "/api/jobs/worker":
+                return self._job_worker()
             if hosting is not None and path in ("/login", "/logout"):
                 return self._login(path)
             if hosting is not None and path.startswith("/api/team/"):
@@ -1200,6 +1202,17 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if parsed.path == "/api/jarvis/memory":
                 ids = re.findall(r"\d+", os.environ.get("LEDGERSLAB_PILOT_TRUSTED_AUTHOR_IDS", ""))
                 return self._json(200, jarvis.memory({int(i) for i in ids}))
+            if parsed.path in ("/api/jarvis/jobs", "/api/jarvis/jobs/picture"):
+                jobs = getattr(jarvis, "jobs", None)
+                if not self._operator():
+                    return self._json(401, {"error": "administrator sign-in required"})
+                if jobs is None:
+                    return self._json(404, {"error": "long jobs are not switched on"})
+                if parsed.path == "/api/jarvis/jobs":
+                    return self._json(200, {"jobs": jobs.jobs(), "worker": jobs.worker(), "month_bytes": jobs.month_bytes()})
+                number = (parse_qs(parsed.query, max_num_fields=4).get("id") or [""])[0]
+                picture = jobs.picture(int(number)) if re.fullmatch(r"[1-9][0-9]{0,8}", number) else None
+                return self._reply(200, "image/jpeg", picture) if picture else self._json(404, {"error": "no picture"})
             if parsed.path == "/api/jarvis/bugs":
                 if not self._operator():
                     return self._json(401, {"error": "administrator sign-in required"})
@@ -1599,6 +1612,18 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             self.end_headers()
             self.wfile.write(body)
             return None
+
+        def _job_worker(self):
+            """A signed message from the server that does long jobs (no session)."""
+            from .jobs import MAX_BODY
+            jobs = getattr(jarvis, "jobs", None)
+            if jobs is None:
+                return self._json(404, {"error": "long jobs are not switched on"})
+            try:
+                body = self._body(MAX_BODY)
+            except ValueError:
+                return self._json(413, {"error": "payload size"})
+            return self._json(*jobs.hear(body, self.headers.get("X-Ledgerslab-Signature")))
 
         def _ingest(self):
             """Signed ledger rows from a GitHub Actions run (no session)."""

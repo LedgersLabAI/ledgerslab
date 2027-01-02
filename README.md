@@ -20,6 +20,7 @@ Caliber is the intended first proving ground, not a dependency or a commitment t
 - [Autonomous execution](docs/autonomous.md)
 - [Watchdog and alerts](docs/watchdog.md)
 - [Durable worker](docs/worker.md)
+- [Long jobs and Quadrahelm's own browser](docs/long-jobs.md): watch a page for hours, or go through steps on a public website
 - [Agent economics](docs/agent-economics.md)
 - [Benchmark set](docs/benchmarks.md)
 - [Self-improvement (RSI), phase 0](docs/rsi.md): the versioned [agent definition](agents/README.md), the evaluator and its rules, from the [RSI Bible](docs/quadrahelm-rsi-bible.md)

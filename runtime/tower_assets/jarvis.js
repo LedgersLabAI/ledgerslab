@@ -516,6 +516,8 @@
       case "missions.planned": return `Mission planned: ${plural(e.tasks, "task")}`;
       case "missions.stopped": return `${plural(e.missions, "mission")} stopped`;
       case "missions.connections_synced": return `Connections refreshed: ${plural(e.installations, "installation")}`;
+      case "longjob.waiting": return `${e.title} is asking you something`;
+      case "longjob.done": case "longjob.failed": case "longjob.stopped": return `${e.title}: ${e.kind.slice(8)}`;
       default: return e.kind.startsWith("command.") ? `Quadrahelm ${e.kind.slice(8)}${t}: ${e.outcome}` : e.kind;
     }
   }

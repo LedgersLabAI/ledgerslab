@@ -25,6 +25,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -1055,6 +1056,14 @@ def _jarvis(state_path, tower, reader, reader_kind, centre, has_token, env=os.en
         from .qa_customers import watch
         watch(jarvis.qa_deploy, lambda: jarvis.workspaces)
         jarvis.qa_deploy.start()
+    from .jobs import from_env as jobs_from_env
+
+    def job_told(job):
+        jarvis.events.add(f"longjob:{job['id']}:{job['state']}:{secrets.token_hex(4)}", time.time(), "longjob." + job["state"],
+                          {"title": f"Job {job['id']}, {job['title']}"})
+
+    # On means stopped, and so does a switch that can't be read. A host without the Control Centre has no switch.
+    jarvis.jobs = jobs_from_env(state_path, lambda: centre is not None and jarvis.stop_switch()["on"] is not False, job_told)
     jarvis.start()
     return jarvis, Voice(urllib_transport)
 
