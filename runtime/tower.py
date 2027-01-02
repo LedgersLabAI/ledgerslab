@@ -1018,7 +1018,8 @@ def make_handler(tower, allowed_hosts, centre=None, hosting=None, jarvis=None, v
             if not self._trusted() and not self._page_visit(parsed.path):
                 return self._json(403, {"error": "untrusted request origin"})
             if parsed.path == "/healthz":
-                return self._json(200, {"ok": True})
+                backups = getattr(centre, "backups", None)
+                return self._json(200, {"ok": True, **({"backup": backups.public()} if backups else {})})
             if not self._gate(parsed.path):
                 return None
             if parsed.path == "/" and hosting is not None:

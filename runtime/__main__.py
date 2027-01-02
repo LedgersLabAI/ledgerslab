@@ -936,6 +936,8 @@ def cmd_tower(args) -> int:
               "Arena": {part.strip() for part in os.environ.get(
                   "ARENA_REQUIRED_CHECKS", "").split(",") if part.strip()}}
     try:
+        if args.hosted:
+            _restore_if_asked(args.state)         # before anything opens a database
         centre = _control_centre(args.state)
         hosting, host, port, public_host = None, args.host, args.port, None
         if args.hosted:
@@ -988,6 +990,7 @@ def cmd_tower(args) -> int:
                                   "may be lost at the next release", "settings": lost})
             if jarvis is not None:
                 jarvis.forgets = lost
+            centre.backups = _backups(args.state, env)
         from .bugs import bug_log_from_env
         serve_tower(tower, host, port, centre, hosting, public_host, jarvis, voice, bug_log_from_env(args.state))
     except KeyboardInterrupt:
@@ -995,6 +998,73 @@ def cmd_tower(args) -> int:
     except ValueError as exc:
         _emit({"error": str(exc)})
         return 2
+    return 0
+
+
+def _restore_if_asked(state_path) -> None:
+    """Put a backup back when a person asked for it. A backup that fails its checks leaves every
+    file as it was, and Quadrahelm starts on those. A disk error part-way stops the start
+    instead: the next start finishes the restore, and nothing runs on half of it."""
+    from .backup import BackupError, restore_if_asked
+    try:
+        name = restore_if_asked(state_path, os.environ.get("LEDGERSLAB_CONTROL_DB"),
+                                adopt=bool(os.environ.get("LEDGERSLAB_CONTROL_ISSUE")))
+        if name:
+            _emit({"restored": name, "earlier files": "kept in backups/before-restore-*"})
+    except BackupError as exc:
+        _emit({"warning": "the backup was not restored", "reason": str(exc)})
+
+
+def _backups(state_path, env):
+    """The daily backup, where the ledger is on a permanent disk. None in a temporary folder:
+    what is there is meant to be lost, and other programs' files may be beside it."""
+    from .backup import Backups, folder_of
+    from .hosting import in_temporary_folder
+    if in_temporary_folder(state_path):
+        return None
+    home = folder_of(state_path)
+    backups = Backups(state_path, env, outside=[
+        name for name in ("LEDGERSLAB_TENANT_ROOT", "LEDGERSLAB_CONTROL_DB", "LEDGERSLAB_JARVIS_DB")
+        if env.get(name) and home not in Path(env[name]).resolve().parents])
+    backups.start()
+    return backups
+
+
+def cmd_backup(args) -> int:
+    from . import backup
+    store = backup.folder_of(args.state) / backup.FOLDER
+    try:
+        if args.what == "run":
+            done = backup.Backups(args.state).run()
+            _emit(done)
+            return 1 if done["error"] or done["elsewhere"]["state"] == "failed" else 0
+        if args.what == "list":
+            there = backup.Elsewhere.from_env()
+            _emit({"here": [p.name for p in backup.held(store)],
+                   "elsewhere": there.names() if there else "not set up"})
+        elif args.what == "check":
+            path = Path(args.file) if Path(args.file).is_file() else store / args.file
+            store.mkdir(mode=0o700, exist_ok=True)
+            _emit({"practice restore": "passed", **backup.practise(path, store)})
+        elif args.what == "fetch":
+            there = backup.Elsewhere.from_env()
+            if there is None:
+                raise backup.BackupError("storage elsewhere is not set up")
+            if not args.name.endswith(".enc") or not backup.NAME.fullmatch(args.name[:-4]):
+                raise backup.BackupError("give a name from the 'elsewhere' list")
+            store.mkdir(mode=0o700, exist_ok=True)
+            there.fetch(args.name, store / args.name[:-4])
+            _emit({"fetched": args.name[:-4], **backup.practise(store / args.name[:-4], store)})
+        else:
+            backup.request_restore(args.state, args.name)
+            _emit({"restore": args.name, "next": "restart the service: the backup is put in place before "
+                   "anything opens, and the files it replaces are kept in backups/before-restore-*",
+                   "then check": "anyone removed since this backup has their access back: see People in the "
+                   "Control Centre. Anything deleted since is back too, such as conversations and memories. "
+                   "Kill switches, budgets and other controls stay as they are now."})
+    except backup.BackupError as exc:
+        _emit({"error": str(exc)})
+        return 1
     return 0
 
 
@@ -2116,6 +2186,14 @@ def main(argv=None) -> int:
     s.add_argument("--hosted", action="store_true",
                    help="public host with administrator sign-in and signed run ingest")
     s.set_defaults(fn=cmd_tower)
+    s = sub.add_parser("backup", help="back up the hosted Tower's data, practise a restore, or restore")
+    bk = s.add_subparsers(dest="what", required=True)
+    bk.add_parser("run", help="back up now and practise a restore")
+    bk.add_parser("list", help="the backups here and elsewhere")
+    bk.add_parser("check", help="practise a restore of one backup").add_argument("file")
+    bk.add_parser("fetch", help="bring a copy back from the storage elsewhere").add_argument("name")
+    bk.add_parser("restore", help="put a backup in place at the next start").add_argument("name")
+    s.set_defaults(fn=cmd_backup)
     sub.add_parser("ledger-push", help="send this run's ledger to the hosted Control Tower"
                    ).set_defaults(fn=cmd_ledger_push)
     sub.add_parser("usage", help="usage and estimated cost report").set_defaults(fn=cmd_usage)

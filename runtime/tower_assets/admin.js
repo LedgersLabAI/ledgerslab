@@ -107,6 +107,7 @@
       : pub.status === "confirmed" ? (pub.version === view.control.version ? "Hosted runners: v" + pub.version + " confirmed" : "Hosted runners: v" + pub.version + " (behind)")
       : "Hosted runners: publication " + pub.status + pubReason(pub);
     $("observed").textContent = "Updated " + new Date(view.observed_at * 1000).toLocaleTimeString();
+    renderBackups();
     if (!s) { showError("Control state cannot be verified. The runtime fails closed until it can."); return; }
 
     $("kill-card").classList.toggle("on", s.master_stop);
@@ -128,6 +129,19 @@
     renderAgents(s);
     renderForms(s);
     renderLogs();
+  }
+
+  function renderBackups() {
+    const b = view.backups;
+    $("backups-block").hidden = !b;
+    if (!b) return;
+    $("backups-state").replaceChildren(pill(b.level === "good" ? "Safe" : b.level === "warning" ? "Check" : "Problem", b.level),
+      document.createTextNode(" " + b.text));
+    const facts = [];
+    if (b.at) facts.push("Last good backup " + when(b.at) + " UTC", b.databases + " databases", Number(b.rows).toLocaleString("en-GB") + " rows",
+      (b.size / 1048576).toFixed(1) + " MB", b.held + " kept here");
+    if (b.left_out && b.left_out.length) facts.push("Not included: " + b.left_out.join(", "));
+    $("backups-detail").textContent = facts.join(" · ");
   }
 
   function renderSpend(s) {

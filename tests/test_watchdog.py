@@ -54,6 +54,62 @@ class DueTest(unittest.TestCase):
         self.assertTrue(wd.due(th + 12 * H + 10, th, iv, rep))
 
 
+class BackupTest(unittest.TestCase):
+    """Quadrahelm's own health, read from outside it."""
+
+    def found(self, tower, now=NOW):
+        return [a for a in wd.evaluate(facts(now=now, tower=tower, runs=[run(updated=now - 600)],
+                                             open_issues=[issue(1, updated=now - 60)]))
+                if a.key.startswith(("backup", "tower"))]
+
+    def test_a_good_backup_and_an_unwatched_tower_are_quiet(self):
+        for tower in (None, {"backup": {"at": NOW - 20 * H, "elsewhere": "off"}},
+                      {"backup": {"at": NOW - 20 * H, "elsewhere": "failed", "elsewhere_at": NOW - 20 * H}}):
+            self.assertEqual(self.found(tower), [])
+
+    def test_a_late_backup_is_told_when_it_becomes_late_and_then_repeated(self):
+        tower = lambda h: {"backup": {"at": NOW - h * H}}
+        self.assertEqual(self.found(tower(35.9)), [])
+        alert, = self.found(tower(36.1))
+        self.assertEqual((alert.key, alert.severity), ("backup-late", "critical"))
+        self.assertEqual(self.found(tower(40)), [])
+        self.assertEqual(len(self.found(tower(48.1))), 1)
+
+    def test_what_never_worked_is_told_by_the_clock(self):
+        for tower, key in (({"ok": True}, "backup-late"), ({"backup": {"at": None}}, "backup-late"),
+                           ({"backup": {"at": NOW, "elsewhere": "failed", "elsewhere_at": None}}, "backup-elsewhere"),
+                           ("TimeoutError", "tower-unreadable")):
+            self.assertEqual([a.key for a in self.found(tower)], [key])      # 12:05, in the window
+            self.assertEqual(self.found(tower, NOW + 2 * H), [])
+
+    def test_copies_that_stopped_reaching_the_other_storage_are_told(self):
+        alert, = self.found({"backup": {"at": NOW, "elsewhere": "failed", "elsewhere_at": NOW - 36.1 * H}})
+        self.assertEqual(alert.key, "backup-elsewhere")
+
+    def test_a_late_backup_holds_back_the_all_clear(self):
+        eight = NOW - 4 * H
+        said = lambda at: keys(wd.evaluate(facts(now=eight, tower={"backup": {"at": at}})))
+        self.assertEqual(said(eight), ["daily"])
+        self.assertNotIn("daily", said(eight - 40 * H))
+
+    def test_reading_the_health_address(self):
+        calls = []
+
+        def transport(method, url, headers, body, timeout):
+            calls.append((method, url, headers))
+            return answer
+        answer = (200, b'{"ok": true}')
+        self.assertIsNone(wd.tower_health("", transport))
+        self.assertEqual(wd.tower_health("https://app.example.test/", transport), {"ok": True})
+        self.assertEqual(calls, [("GET", "https://app.example.test/healthz", {"User-Agent": "ledgerslab-watchdog"})])
+        answer = (502, b"")
+        self.assertEqual(wd.tower_health("https://app.example.test", transport), "HTTP 502")
+        answer = (200, b"<html>")
+        self.assertEqual(wd.tower_health("https://app.example.test", transport), "JSONDecodeError")
+        self.assertIn("https://", wd.tower_health("http://app.example.test", transport))
+        self.assertEqual(len(calls), 3)
+
+
 class RulesTest(unittest.TestCase):
     def test_healthy_factory_is_quiet(self):
         self.assertEqual(wd.evaluate(facts()), [])

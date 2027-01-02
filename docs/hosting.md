@@ -57,6 +57,9 @@ ledger, or set `LEDGERSLAB_TENANT_ROOT` to the old folder if that is on the perm
   conditionally, and GitHub doesn't count an unchanged answer. If the allowance
   is used up anyway, the page says so and when GitHub answers again.
 
+- **Backups.** Everything on the disk is backed up once a day, and each backup is restored into
+  an empty folder and checked before it counts. See [backups](backups.md).
+
 ## Configuration
 
 | Where | Name | Kind | Purpose |

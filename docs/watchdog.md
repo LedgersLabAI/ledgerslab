@@ -23,6 +23,9 @@ Code: [`runtime/watchdog.py`](../runtime/watchdog.py). Tests: `tests/test_watchd
 | `queue-empty` | warning | No eligible agent task (`agent-task` + `ready`, trusted author, not held, no open `depends on`) for 6 hours: the agents are idle |
 | `not-picked-up` | warning | An eligible task untouched for 3 hours: sweeps are not reaching it |
 | `overdue` | warning | A task handed to the agents 24 hours ago or more that is neither finished nor waiting for a person. It counts from when `ready` was added or a person last took a hold off, not from the last activity, so a task that keeps retrying is caught. It says why, if the task can't be taken |
+| `backup-late` | critical | No backup of Quadrahelm has passed its practice restore for 36 hours ([backups](backups.md)). Needs `LEDGERSLAB_WATCHDOG_TOWER_URL` |
+| `backup-elsewhere` | warning | No backup has reached the storage elsewhere for 36 hours, where that is set up |
+| `tower-unreadable` | critical | Quadrahelm did not answer when its health was read. Checked each time, but told at 00:00 and 12:00 UTC only, so a release in progress rarely sets it off |
 | `needs-human` | decision | An open issue labelled `needs-human` |
 | `daily` | ok | At 08:00 UTC, only when nothing at all is wrong (not merely nothing due), a one-line all-clear. If it stops arriving, the watchdog itself has stopped |
 
