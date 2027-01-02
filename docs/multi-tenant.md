@@ -48,3 +48,5 @@ Repository text is untrusted. It can only propose facts that are then checked ag
 - **Issue tasks** (`agent-task` + `ready`): each eligible issue becomes a build for the existing autonomous runtime.
 
 `missions.plan_mission` maps the mission text onto a fixed set of intents (fix failing tests, clear the backlog, build the next eligible work, security audit), orders them, bounds the task count (at most 50) and states the merge policy. Mission text cannot add permissions, skip a review or merge into a production branch.
+
+A single job ("work on issue 12 of acme/app") uses `onboarding.plan_job` instead. Naming an issue stands in for its `ready` label only: holds, claims, a stop on the repository and every check at *Go* still apply. See [By asking](jarvis.md#missions-on-connected-repositories).

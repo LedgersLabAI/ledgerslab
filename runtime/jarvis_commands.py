@@ -397,12 +397,12 @@ SCREENS_FOR = (                       # what the page shows when no model can an
 HELP = ("I can tell you what the workforce is doing, explain a task or agent, show what was completed, "
         "brief you, compare agents, and show the dependency, collaboration or execution views. "
         "I can create a task, pause or resume a task, change its priority, and engage the emergency stop, "
-        "each after you confirm. I can connect a GitHub repository and run QA on it. On a connected repository I can plan a mission (read-only). Try: “Run QA on Caliber”, “What's happening with Caliber?”, “Why is #34 blocked?”, "
+        "each after you confirm. I can connect a GitHub repository and run QA on it. On a connected repository I can start the agents on an issue, or plan a mission. Try: “Run QA on Caliber”, “What's happening with Caliber?”, “Why is #34 blocked?”, "
         "“Create a task: document the Quadrahelm voice commands”, “Plan a mission on owner/repo: clear the "
         "pull request backlog”.")
 
 
-def _mission(jarvis, out, ui, repository, goal, can_write):
+def _mission(jarvis, out, ui, repository, goal, can_write, propose):
     from .jarvis_missions import MissionsError, TenantError
     if getattr(jarvis, "missions", None) is None:
         out["reply"] = "Missions are switched off on this host."
@@ -428,9 +428,13 @@ def _mission(jarvis, out, ui, repository, goal, can_write):
              + (f" across {', '.join(i.replace('_', ' ') for i in plan['intents'])}." if plan.get("intents") else ".")]
     if plan.get("clarifications"):
         parts.append("It needs answers first: " + " ".join(plan["clarifications"][:2]))
-    parts.append(result["execution"])
     ui("section", section="missions")
     ui("mission", installation=result["installation"], id=result["mission"])
+    from .jarvis_jobs import mission_offer
+    offer, why = mission_offer(jarvis, result) if n and not plan.get("clarifications") else (None, "")
+    if offer:
+        return propose(offer, " ".join(parts + [offer.pop("says")]))
+    parts.append(why or result["execution"])
     out["reply"] = " ".join(parts)
     return out
 
@@ -780,9 +784,13 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
 
     # -- connecting a repository and starting QA on it, in words (runtime/jarvis_qa.py). Before the model:
     # it is free, and it works when no model answers. A new task's words and the emergency stop are never read as this.
-    if not CARRIES_WORDS.match(text) and not ASKS_STOP.search(low):
-        from . import jarvis_qa
-        if (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out, owner=owner)) is not None:
+    # Jobs for the agents on a connected repository are the same (runtime/jarvis_jobs.py).
+    if not ASKS_STOP.search(low):
+        from . import jarvis_jobs, jarvis_qa
+        new_words = bool(CARRIES_WORDS.match(text))
+        if not new_words and (asked := jarvis_qa.answer(jarvis, text, context, can_write, ui, propose, out, owner=owner)) is not None:
+            return asked
+        if (asked := jarvis_jobs.answer(jarvis, text, can_write, ui, propose, out, new_words)) is not None:
             return asked
 
     # -- the brain: with a language model configured, it reads first and may
@@ -875,7 +883,7 @@ def respond(jarvis, text, context=None, can_write=False, name=None, owner=None, 
     m = re.search(r"\b(?:plan|start|new|run|begin)\b.{0,20}\bmission\s+(?:on|for|in)\s+"
                   r"([A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100})\s*[:,.-]?\s*(.*)", text, re.I)
     if m and not (carries and "mission" not in carries.group(0).lower()):
-        return _mission(jarvis, out, ui, m.group(1), m.group(2), can_write)
+        return _mission(jarvis, out, ui, m.group(1), m.group(2), can_write, propose)
 
     kind, subject = _subject(jarvis, state, text, context)
     if subject is not None:

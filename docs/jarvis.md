@@ -288,6 +288,21 @@ the multi-tenant onboarding code (`runtime/tenancy.py`, `runtime/onboarding.py`,
   token, builds its profile and backlog, and stores a bounded plan in that
   customer’s private mission store. The plan shows the tasks, their order,
   questions that block writes, and the merge policy.
+- **By asking.** “Work on issue 12 of acme/app, at most $5”, “start the next job
+  on acme/app”, “stop the job on acme/app” and “how is the job on acme/app
+  going?” work typed or spoken (`runtime/jarvis_jobs.py`). A job is a mission
+  with one issue. Quadrahelm makes every check *Go* makes, then proposes the
+  job with its title and the most it can spend; only a yes sends it. If the
+  issue, the branch, its checks or a limit changed in between, nothing starts.
+  A limit can be lowered in words, never raised. “Plan a mission on …” offers
+  the start of what it planned in the same way. These are matched before the
+  language model, so they are free, and the model is never given the list of
+  connected repositories. The shared event stream records that a job was
+  started or stopped, not where.
+- The agents build only from an issue that a person wrote. Asked for new work
+  that has no issue yet, Quadrahelm says so and writes nothing: the runner
+  refuses issues opened by a bot, and Quadrahelm has no write access to a
+  connected repository.
 - A plan does nothing by itself. *Go* (or *Start* on a suggestion) sends a
   signed approval to the mission runner, which builds the chosen tasks through
   the reviewed execution path; Quadrahelm never writes to a customer repository
@@ -382,7 +397,7 @@ signing in on the glasses still needs its own design.
 
 ## Limitations (Phase 1)
 
-- Missions are planned, not run, on connected repositories. Memory, simulation
+- On connected repositories Quadrahelm starts work only on existing issues. Memory, simulation
   and research missions are not built; the “Next” section says so.
 - On Render’s free plan the event history lives in `/tmp` and is lost on
   redeploy. Journal, job and merge events are re-read from GitHub, so the map
