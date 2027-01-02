@@ -232,7 +232,7 @@ def pause_workspace(qa, workspace: str, actor: str) -> dict:
 
 def stop_lapsed(workspaces, qa, asked: dict) -> list[str]:
     """Pause QA that a customer deployed on a repository nobody in their workspace administers any more.
-    GitHub is asked about each deployment at once and then every ``ADMIN_S``; ``asked`` remembers when.
+    GitHub is asked about each deployment at once and then ``ADMIN_S`` after each clear answer; ``asked`` remembers when.
     While GitHub can't be read nothing is stopped, and it is asked again at the next look."""
     stopped, now, live = [], qa.clock(), set()
     for name, rec in qa.records(fresh=True).items():

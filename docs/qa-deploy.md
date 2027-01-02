@@ -38,7 +38,7 @@ Who is asking, and which repositories GitHub proved are theirs, comes from the c
 **Somebody who stops administering a repository** loses their QA there, also while the app stays installed on it. Two places ask GitHub, as the app, whether anybody who deployed it still administers it:
 
 - **Each QA run**, before it pays for anything on that repository. If nobody does, or GitHub's answer isn't clear, that run skips it and the page says why.
-- **The host**, before its first look for work and then once an hour. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. While GitHub's answer isn't clear it pauses nothing, and asks again at its next look.
+- **The host**, before its first look for work and then once an hour after each clear answer. If nobody does, it pauses that QA and forgets the earlier answer, so it can't be resumed until GitHub confirms them again. While GitHub's answer isn't clear, or a pause couldn't be sent, it asks again at its next look, every five minutes and not every hour, so that QA isn't left on for longer than it must be.
 
 GitHub's own account number decides, so a new user name changes nothing and an old one that somebody else took gives no access. The signed, encrypted order carries that number and the user name of whoever is in the workspace. If only somebody who joined or connected later administers the repository, the host pauses QA there, and they can resume it, which names them.
 

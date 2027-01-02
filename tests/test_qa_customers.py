@@ -475,6 +475,37 @@ def test_a_request_that_began_before_access_ended_starts_nothing(world, owned): 
     assert state(world) == "paused"
 
 
+@pytest.mark.parametrize("order", ["deploy", "resume"])
+def test_access_that_ends_while_an_order_is_being_sent_still_stops_it(world, owned, order):  # noqa: F811
+    """The order passed every check, and GitHub takes their access away before it is posted."""
+    if order == "resume":
+        owned.qa().set_state(REPO, "paused")
+        world.at += 1
+    publish, woken, asked = world.host.channel.publish, [], len(owned.asked)
+    world.host.channel.wake = woken.append
+    host = threading.Thread(target=world.host.tick)
+
+    def slow(rec):
+        if rec["state"] == "on":
+            owned.level["sam"] = "none"
+            host.start()
+            for _ in range(500):                          # the host looks while this is still being posted
+                if not host.is_alive() or len(owned.asked) > asked:
+                    break
+                time.sleep(0.01)
+            else:
+                raise AssertionError("the host never looked")
+        publish(rec)
+    world.host.channel.publish = slow
+    put(world, owned.qa(), per_pr_usd=2) if order == "deploy" else owned.qa().set_state(REPO, "on")
+    host.join(10)
+    assert not host.is_alive()
+    world.work()                                          # a run that comes before the host's next look
+    assert world.models == []
+    world.host.tick()
+    assert state(world) == "paused" and woken == [] and world.models == []
+
+
 def test_a_pause_that_cannot_be_sent_never_wakes_qa_and_is_sent_later(world, owned):  # noqa: F811
     owned.level["sam"] = "none"
     publish, woken = world.host.channel.publish, []
@@ -549,7 +580,15 @@ def test_every_run_asks_too_so_a_pause_that_was_never_sent_costs_nothing(world, 
     assert "administers it" in world.work()[REPO][0]["detail"] and world.models == []
     owned.level["sam"] = "odd"                                            # unclear: nothing is paid for either
     assert "didn’t say" in world.work()[REPO][0]["detail"] and world.models == []
-    owned.level["sam"] = "admin"
+    answer, owned.level["sam"] = world.gh.answer, "admin"
+
+    def unread(method, path, query, data):
+        if "/collaborators/" in path:
+            raise OSError("no answer")
+        return answer(method, path, query, data)
+    world.gh.answer = unread                                              # the orders can be read, this question can't
+    assert "didn’t say" in world.work()[REPO][0]["detail"] and world.models == []
+    world.gh.answer = answer
     world.at += 1
     assert world.work()[REPO][0]["status"].startswith("reviewed: qa:pass")
 
