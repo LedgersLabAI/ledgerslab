@@ -20,6 +20,7 @@ full names, actions) are read; free text is never interpreted.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -110,16 +111,24 @@ class TenantRegistry:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
-    def _tx(self, fn):
+    @contextlib.contextmanager
+    def together(self):
+        """Every change inside the block is kept, or none of them is."""
         with self._lock:
+            if self.db.in_transaction:   # part of a block already begun
+                yield self.db
+                return
             self.db.execute("BEGIN IMMEDIATE")
             try:
-                out = fn(self.db)
+                yield self.db
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
             self.db.execute("COMMIT")
-            return out
+
+    def _tx(self, fn):
+        with self.together() as db:
+            return fn(db)
 
     def _audit(self, db, iid: int, actor: str, action: str, **detail):
         db.execute("INSERT INTO tenant_audit(installation_id, ts, actor, action, detail) "

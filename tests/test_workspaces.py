@@ -676,21 +676,55 @@ def test_a_connection_whose_state_has_no_mark_is_still_not_a_sign_in(site, monke
 def test_no_newer_read_is_saved_while_a_refresh_saves(site, monkeypatch):
     """A recheck in another thread waits for the save, then has the last word."""
     spaces, world, sam = site.team["workspaces"], site.world, _sign_up(site)
-    note, tried = spaces._note, []
+    note, tenant, tried, reached = spaces._note, site.registry.tenant, [], threading.Event()
 
     def recheck():
         world.shared[7] = ["acme/site"]
         spaces._register(site.registry, world, 7)
 
+    def looking(*a):
+        if tried and threading.current_thread() is tried[0]:
+            reached.set()
+        return tenant(*a)
+
     def saving(db, workspace, what, *a, **k):
         if what == "github_checked":   # the last thing in the block
             tried.append(threading.Thread(target=recheck))
             tried[0].start()
+            assert reached.wait(10)   # it has come to the registry
             tried[0].join(0.3)
             assert tried[0].is_alive() and "acme/app" in site.registry.tenant(7).repositories
         return note(db, workspace, what, *a, **k)
     monkeypatch.setattr(spaces, "_note", saving)
+    monkeypatch.setattr(site.registry, "tenant", looking)
     assert _view(site, sam, refresh=True)[0] == 200
     tried[0].join(10)
     assert site.registry.tenant(7).repositories == ("acme/site",)
     assert not _yours(_view(site, sam)[1])
+
+
+def test_a_refresh_that_fails_part_way_changes_nothing(site, monkeypatch):
+    spaces, world, registry, sam = site.team["workspaces"], site.world, site.registry, _sign_up(site)
+    world.admins["sam-ledgerslab"].add("alex-dev/notes")
+    _view(site, sam, refresh=True)
+
+    def state():
+        with sqlite3.connect(spaces.path) as db:
+            rows = [db.execute(f"SELECT * FROM {t} ORDER BY 1,2,3,4").fetchall() if t == "proofs" else
+                    db.execute(f"SELECT * FROM {t} ORDER BY 1").fetchall() for t in ("proofs", "claims")]
+        return rows, registry.tenant(7), registry.tenant(9), dict(spaces._applied)
+    before = state()
+    assert before[1].repositories and before[2].repositories
+    world.shared[7] = ["Acme/App", "acme/new"]
+    connect = registry.connect
+
+    def failing(iid, *a, **k):
+        if iid == 9:
+            assert "acme/new" in registry.tenant(7).repositories   # the first one went well
+            raise OSError("disk full")
+        return connect(iid, *a, **k)
+    site.now[0] += REFRESH_SECONDS
+    monkeypatch.setattr(registry, "connect", failing)
+    spaces._read.update({7: site.now[0], 9: site.now[0]})   # so only the refresh reads
+    assert _view(site, sam, refresh=True)[0] == 502
+    assert state() == before

@@ -239,6 +239,17 @@ class Workspaces:
         turn = next(self._reads)
         return self._apply(registry, iid, turn, _read_installation(app, iid))
 
+    @contextlib.contextmanager
+    def _together(self, registry):
+        with self._applying:
+            before = dict(self._applied)
+            try:
+                with registry.together():
+                    yield
+            except BaseException:
+                self._applied = before
+                raise
+
     def _apply(self, registry, iid: int, turn: int, read) -> bool:
         """Save what was read, unless a read that started later is saved
         already. Says whether the installation may be used."""
@@ -292,8 +303,9 @@ class Workspaces:
                 continue
             turn = next(self._reads)
             fetched.append((iid, turn, _read_installation(app, iid), theirs))
-        # No newer read is saved between looking at the registry and saving here.
-        with standing() as ok, self._applying, self._write() as db:
+        # No newer read is saved between looking at the registry and saving
+        # here, and if anything fails the registry is as it was, too.
+        with standing() as ok, self._together(registry), self._write() as db:
             if not ok:   # removed meanwhile, whether or not they are invited again
                 raise WorkspaceError("Your access changed while GitHub was being asked. Please sign in again.", 409)
             for iid, turn, read, theirs in fetched:
