@@ -24,7 +24,7 @@ The last column is our judgement. None of these companies has confirmed that it 
 
 ## Preventing a theft
 
-`guard.py` reads what a chain feed reports. A critical alert opens an incident, which holds every withdrawal until a named person closes it.
+`guard.py` reads what a chain feed reports. A critical alert opens an incident, which holds every withdrawal until a named person closes it. TP-14 is the exception: TW-14 holds the withdrawals until the case file works again.
 
 | Rule | Severity | What it means |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ An unknown fact holds the withdrawal. `clear` means that no rule was met. It isn
 
 ## What the host must supply
 
-- **A chain feed** that calls `alive`, `balance`, `move`, `approval`, `change` and `call`, and `tick` every minute. It saves its place only while `desk.unsaved` is empty. After a restart, it replays the last hour. A payment it hears of again isn't counted twice.
+- **A chain feed** that calls `alive`, `balance`, `move`, `approval`, `change` and `call`, and `tick` every minute. It saves its place only while `desk.unsaved` is empty. After a restart, it replays the last hour. A payment that is already in the case file isn't judged or reported again. It still counts towards its hour.
 - **The withdrawal records**, read only. Once a withdrawal is marked paid, its record must name the transaction.
 - **`ask_hold`**, which returns `True` once the payout system confirms.
 - **`planned`**, which says whether a person approved exactly that change.

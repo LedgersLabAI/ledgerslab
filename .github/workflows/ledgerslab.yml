@@ -243,6 +243,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     environment: ledgerslab-paid-dispatch
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read  # only to see whether a newer pass waits
     concurrency:
       group: ledgerslab-qa
       cancel-in-progress: false
@@ -257,11 +262,20 @@ jobs:
           # had when it was queued, not what AJ has released since (#453, 1 Jan 2027).
           ref: main
           persist-credentials: false
+      # The run's page names the commit it was queued at; this is the one that runs.
+      - run: git rev-parse HEAD
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+      # Each pass started by a pull request's CI checks them all: only the newest waiting one needs to.
+      - name: Step aside for a newer pass
+        id: turn
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m runtime.qa_turn
       - name: Prepare reviewed test dependencies
         id: test-image
+        if: steps.turn.outputs.aside != 'yes'
         run: |
           context="$RUNNER_TEMP/test-image-context"
           mkdir -p "$context/wheels"
@@ -281,6 +295,7 @@ jobs:
           EOF
           printf 'id=%s\n' "$(cat "$RUNNER_TEMP/test-image")" >> "$GITHUB_OUTPUT"
       - name: Review, fix and re-review pull requests
+        if: steps.turn.outputs.aside != 'yes'
         env:
           QA_PR: ${{ github.event.inputs.qa_pr }}
           # AJ's other repositories only on a scheduled run or a full manual run,

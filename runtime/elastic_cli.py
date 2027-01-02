@@ -266,18 +266,49 @@ def _prerequisites(queue: ElasticQueue, row: dict) -> list[str]:
     return [r["head_sha"] for r in needs]
 
 
+def _checkout(ctx: Context, branch: str, env=os.environ):
+    """A checkout for an agent, or to run tests as an agent would: in the test container,
+    without the held-out tasks (RSI-4), and with the runtime's safeguards read-only."""
+    from .bench import is_held_out_path, names_held_out
+    from .workspace import Workspace, is_safeguard
+    ws = Workspace.clone(f"https://github.com/{ctx.project.repository}.git", branch,
+                         ctx.gh.git_auth_header(), ctx.gh.secret_values())
+    ws.test_image = env.get("LEDGERSLAB_TEST_IMAGE") or ctx.project.test_image
+    ws.governance = is_safeguard       # agents never change the runtime's safeguards
+    ws.hidden, ws.hidden_text = is_held_out_path, names_held_out
+    return ws
+
+
+def _check_start(ctx: Context, issue: dict, env=os.environ) -> None:
+    """Run the project's own tests once, on the unchanged base branch, before a team is paid.
+    Every part must end with them passing, so if they already fail here, no part can finish.
+    The plan is made once for the whole team, so this runs once, not in every job."""
+    from .live_pilot import RED_LABEL, red_start
+    from .workspace import WorkspaceError, default_test_command
+    if RED_LABEL in {(x or {}).get("name") for x in issue.get("labels") or []}:
+        return
+    ws = _checkout(ctx, ctx.project.base_branch, env)
+    try:
+        why = red_start(ws, ctx.project.test_command or default_test_command(ws.root))
+    except WorkspaceError as exc:           # no container to run them in
+        raise ElasticRefused(str(exc)) from None
+    finally:
+        ws.remove()
+    if why:
+        raise ElasticRefused(why)
+
+
 def _agent_fn(ctx: Context, queue: ElasticQueue, issue: dict, providers, env=os.environ,
               max_steps: int = 30, *, live):
     from .agent import Agent
     from .handover import Journal, task_digest
-    from .workspace import Workspace, default_test_command, is_safeguard
-    url = f"https://github.com/{ctx.project.repository}.git"
+    from .workspace import default_test_command
     journal = Journal(ctx.gh, issue["number"], task_digest(ctx.gh.repo, issue), ctx.login,
                            ctx.secret, task=issue)
 
     def workspace(claim, row):
         branch = ctx.project.base_branch if claim.role == BUILD else row["branch"]
-        ws = Workspace.clone(url, branch, ctx.gh.git_auth_header(), ctx.gh.secret_values())
+        ws = _checkout(ctx, branch, env)
         try:
             if claim.role == BUILD:
                 start_build(ws, _prerequisites(queue, row), queue.rebuild_base(claim))
@@ -286,8 +317,6 @@ def _agent_fn(ctx: Context, queue: ElasticQueue, issue: dict, providers, env=os.
         except BaseException:
             ws.remove()
             raise
-        ws.test_image = env.get("LEDGERSLAB_TEST_IMAGE") or ctx.project.test_image
-        ws.governance = is_safeguard       # agents never change the runtime's safeguards
         return ws
 
     def run_agent(provider, ws, mode, text, task_key):
@@ -350,7 +379,10 @@ def fanout(args, env=os.environ) -> int:
                      weekly_remaining_usd=weekly_left, ceiling_usd=ceiling)
     check_budget(plan, weekly_left)
     jobs = assignments(plan, runner.max_jobs)
-    rec = {"plan": plan_record(plan), "digest": task_digest(ctx.gh.repo, issue),
+    digest = task_digest(ctx.gh.repo, issue)
+    _check_start(ctx, issue, env)
+    _issue(ctx, args.issue, digest)         # a stop or an edit while the tests ran
+    rec = {"plan": plan_record(plan), "digest": digest,
            "run": run, "attempt": attempt, "jobs": jobs}
     signed = sign_results(ctx.secret, plan.task, PLAN_DOMAIN_JOB, [rec])
     _out({"plan": signed, "matrix": [{"job": j["job"], "sids": j["sids"]} for j in jobs], "agents": plan.agents,
@@ -472,9 +504,12 @@ def enqueue(args, env=os.environ) -> int:
     plan = size_team(issue, task_key=f"issue#{issue['number']}", slots=pool.max_workers,
                      weekly_remaining_usd=weekly_left, ceiling_usd=ceiling)
     check_budget(plan, weekly_left)
+    digest = task_digest(ctx.gh.repo, issue)
+    _check_start(ctx, issue, env)
+    _issue(ctx, args.issue, digest)         # a stop or an edit while the tests ran
     queue = open_queue(store, weekly_cap_usd=ctx.policy.weekly_cap, env=env)
     try:
-        added = queue.enqueue(plan, task_digest(ctx.gh.repo, issue))
+        added = queue.enqueue(plan, digest)
     except ValueError as exc:
         raise ElasticRefused(str(exc)) from None
     finally:
@@ -613,8 +648,9 @@ def cli(args) -> int:
         return COMMANDS[args.elastic_cmd](args)
     except ElasticRefused as exc:
         _out({"refused": str(exc), "model_calls": 0})
+        print(json.dumps({"refused": str(exc)}), file=sys.stderr)     # the workflow hides stdout
         return 2
-    except ProviderError as exc:          # the Layer or a key can't be used now. The workflow hides stdout
+    except ProviderError as exc:          # the Layer or a key can't be used now
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
 

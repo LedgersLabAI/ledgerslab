@@ -99,12 +99,94 @@ def test_a_withdrawal_covers_one_payment_even_after_a_restart(tmp_path):
     assert again.rules() == {"TP-1"}
 
 
+def test_a_second_payment_after_a_restart_is_not_covered_even_if_nothing_is_replayed(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    first.pay_out()
+    again = Casino(path, mark)
+    again.book = again.guard.book = first.book
+    again.guard.move(pay("second", HOT, address("home of c1"), 500))
+    assert again.rules() == {"TP-1"}
+
+
+def test_a_theft_replayed_after_a_restart_is_not_reported_again_and_uses_no_withdrawal(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    stolen = pay("forged", HOT, address("home of c1"), 500)
+    first.guard.move(stolen)
+    first.guard.desk.close(first.guard.desk.ask_to_close("Done"), "badge", "approve", "checked")
+    again = Casino(path, mark)
+    again.book.all.append(again.request(status=APPROVED))
+    again.guard.move(replace(stolen, amount=D("500.000000")))  # another feed writes the amount its own way
+    assert not again.alerts and not again.guard.desk.open
+    again.guard.move(pay("w1", HOT, address("home of c1"), 500))
+    assert not again.alerts
+
+
+def test_replayed_payments_still_count_towards_a_drain(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    casinos, moves = [Casino(path, mark)], []
+    for i in range(3):
+        if i == 2:
+            casinos.append(Casino(path, mark))
+            for m in moves:
+                casinos[1].guard.move(m)
+            assert not casinos[1].alerts
+        c = casinos[-1]
+        w = c.request(f"w{i}", f"c{i}", 14_000, status=APPROVED)
+        c.book.all.append(w)
+        moves.append(pay(f"w{i}", HOT, w.address, 14_000, at=NOW + i))
+        c.guard.move(moves[-1])
+    assert not casinos[0].alerts and casinos[1].rules() == {"TP-2"}
+
+
+@pytest.mark.parametrize("unseen", [0, 1, 2])
+def test_a_payment_missed_before_a_restart_counts_with_the_replayed_ones_in_any_order(tmp_path, unseen):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    first = Casino(path, mark)
+    asked = [first.request(f"w{i}", f"c{i}", 14_000, status=APPROVED) for i in range(3)]
+    paid = [pay(w.id, HOT, w.address, 14_000, at=NOW + i) for i, w in enumerate(asked)]
+    first.book.all += asked
+    for i, m in enumerate(paid):
+        if i != unseen:
+            first.guard.move(m)
+    assert not first.alerts
+    again = Casino(path, mark)
+    again.book = again.guard.book = first.book
+    for m in [paid[unseen]] + paid:  # the one that nobody had judged comes first
+        again.guard.move(m)
+    assert again.rules() == {"TP-2"}
+    third = Casino(path, mark)
+    third.book = third.guard.book = first.book
+    for m in paid:
+        third.guard.move(m)
+    assert not third.alerts
+
+
+def test_a_match_kept_by_the_first_version_still_holds():
+    c = Casino()
+    c.book.all.append(c.request(status=APPROVED))
+    m = pay("w1", HOT, address("home of c1"), "500.000000")
+    c.cases.note("withdrawal:w1", "theft-protection", {"paid_by": "|".join(str(part) for part in m.key)})
+    c.guard.move(m)
+    assert not c.alerts
+    c.guard.move(pay("second", HOT, address("home of c1"), 500))
+    assert c.rules() == {"TP-1"}
+
+
+def test_a_withdrawal_asked_for_after_the_payment_left_does_not_cover_it():
+    c = Casino()
+    c.book.all.append(c.request(status=APPROVED, at=NOW + 600))
+    c.guard.move(pay("p", HOT, address("home of c1"), 500))
+    assert c.rules() == {"TP-1"}
+
+
 def test_late_payments_cannot_hide_a_drain():
     c = Casino()
     c.now = NOW + 7200
     c.pay_out("later", "c9", 100)
     for i in range(3):
-        w = c.request(f"w{i}", f"c{i}", 20_000, status=APPROVED)
+        w = c.request(f"w{i}", f"c{i}", 20_000, status=APPROVED, at=NOW)
         c.book.all.append(w)
         c.guard.move(pay(f"w{i}", HOT, w.address, 20_000, at=NOW + i))
     assert c.rules() == {"TP-2"}
@@ -175,6 +257,38 @@ def test_an_alert_still_goes_out_when_the_case_file_is_broken():
     c.guard.tick()
     assert not desk.unsaved
     assert type(desk)(c.cases, c._send).open  # the same file, read by a new process
+
+
+def test_an_alert_about_the_case_file_is_offered_until_accepted():
+    c = Casino()
+    c.accept, note, c.cases.note = False, c.cases.note, lambda *a: 1 / 0
+    forged(c)
+    c.accept, c.cases.note, sent = True, note, len(c.alerts)
+    c.guard.tick()
+    assert {a.rule for a in c.alerts[sent:]} == {"TP-1", "TP-14"} and not c.guard.desk.unsent
+
+
+def test_an_alert_about_the_case_file_outlives_a_restart_once_the_file_works(tmp_path):
+    path, mark = str(tmp_path / "cases.db"), FileMark(str(tmp_path / "mark"))
+    c = Casino(path, mark)
+    c.accept, note, c.cases.note = False, c.cases.note, lambda *a: 1 / 0
+    c.guard.desk.record("withdrawal:w1", {"x": 1})
+    c.cases.note = note
+    c.guard.desk.tick()
+    again = Casino(path, mark)
+    assert [a.rule for a in again.guard.desk.unsent] == ["TP-14"] and not again.guard.desk.open
+    again.guard.desk.tick()
+    assert again.rules() == {"TP-14"} and not Casino(path, mark).guard.desk.unsent
+
+
+def test_an_incident_cannot_close_while_the_case_file_is_behind():
+    c = Casino()
+    forged(c)
+    desk = c.guard.desk
+    asked = desk.ask_to_close("Done")
+    desk.unsaved.append(("incident", {"accepted": "x"}))
+    with pytest.raises(NotAllowed, match="hasn't taken"):
+        desk.close(asked, "badge", "approve", "checked")
 
 
 def test_a_withdrawal_is_held_while_the_case_file_is_broken():
@@ -438,6 +552,8 @@ def test_a_swap_that_is_not_clear_is_said_to_be_unclear(legs, prices):
     stolen = pay("t", HOT, A, 1_000)
     trail = trace([stolen], world(stolen, *swapped(*legs)), prices)
     assert {e.reason for e in trail.endings} == {tracing.UNCLEAR} and sum(e.stolen for e in trail.endings) == 1_000
+    now = draft(build("i", [stolen], trail, ASSETS, written_at=NOW), "police").split("## Where it is now")[1]
+    assert "What came back for it is not" in now and "No assumption needed" not in now
 
 
 def test_money_the_history_cannot_explain_is_not_called_stolen():

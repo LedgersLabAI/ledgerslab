@@ -28,9 +28,9 @@ def checkout(tmp_path):
 
 class Job:
     """One reviewed pull request with ``findings``, a real checkout, and a fixer following ``script``:
-    for each batch, True (fixed), False (gave up, leaving half-done work), or an exception."""
+    for each batch, True (fixed), None (nothing changed), False (gave up, leaving half-done work), or an exception."""
 
-    def __init__(self, tmp_path, findings, script, cost=0.1):
+    def __init__(self, tmp_path, findings, script, cost=0.1, summary=""):
         checkout(tmp_path)
         self.gh, self.script, self.briefs, self.pushed = GH([pr()]), list(script), [], None
         job = self
@@ -54,6 +54,8 @@ class Job:
                 job.briefs.append(brief)
                 self.provider.chat("s", [{"role": "user", "content": "x"}], 10, "t")
                 k, what = len(job.briefs), job.script.pop(0)
+                if what is None:             # finished, its tests pass, and nothing changed
+                    return SimpleNamespace(status="finished", tests_passed=True, failure=None, summary="", steps=3)
                 (self.ws.root / f"batch{k}.py").write_text("half = 1\n")
                 (self.ws.root / "base.py").write_text(f"x = {k}0\n")
                 if isinstance(what, Exception):
@@ -61,7 +63,7 @@ class Job:
                 if isinstance(what, str):
                     return SimpleNamespace(status="failed", tests_passed=None, failure=what, summary="", steps=2)
                 return SimpleNamespace(status="finished" if what else "abandoned", tests_passed=what, failure=None,
-                                       summary="" if what else "too much", steps=30)
+                                       summary=summary if what else "too much", steps=30)
         self.fixer = Model("anthropic", ["{}"] * 20, cost=cost)
         self.ctx = ctx(self.gh, [self.fixer, Model("openai", [answer("changes", findings)], cost=0.3)])
         self.ctx.make_ws, self.ctx.make_agent = (lambda branch: WS(tmp_path)), Agent
@@ -96,6 +98,20 @@ def test_a_batch_that_fails_leaves_nothing_behind_and_the_others_are_kept(tmp_pa
     assert files == ["base.py", "batch1.py", "batch3.py"]
     assert job.record["ok"] is True and job.record["left"] == ["R1-F5", "R1-F6", "R1-F7", "R1-F8"]
     assert "6 of 10" in message and any("Still open: R1-F5" in c["body"] for c in job.gh.comments[7])
+
+
+def test_a_later_batch_that_changes_nothing_is_still_open(tmp_path):
+    job = Job(tmp_path, items(8), [True, None])
+    assert job.out["status"] == "fix pushed" and job.record["left"] == ["R1-F5", "R1-F6", "R1-F7", "R1-F8"]
+
+
+@pytest.mark.parametrize("n", [2, 6])
+def test_what_no_fixer_may_change_and_what_the_fixer_said_are_shown(tmp_path, n):
+    guarded = {**BUG, "file": "AGENTS.md"}
+    job = Job(tmp_path, [guarded, *items(n)], [True, True], summary="R1-F2 is not a defect <!-- x -->")
+    said = [c["body"] for c in job.gh.comments[7] if "fix pushed" in c["body"]][-1]
+    assert job.record["left"] == ["R1-F1"] and "For a person, in files QA may not change: R1-F1." in said
+    assert "The fixer says: R1-F2 is not a defect" in said and "<!-- x" not in said
 
 
 def test_a_later_failure_restores_the_last_good_files(tmp_path):

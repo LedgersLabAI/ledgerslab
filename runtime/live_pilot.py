@@ -82,6 +82,16 @@ def failing_files(output: str) -> list[str]:
     return list(dict.fromkeys(_FAILED_LINE.findall(output or "")))[:3]
 
 
+def red_start(ws, command: str) -> str | None:
+    """Why no builder can finish from this unchanged checkout, or None: its own tests already fail."""
+    code, output = ws.run(command)
+    if code in (0, NO_TESTS):
+        return None
+    why = "ran out of time" if code == 124 else f"exit code {int(code)}"
+    files = failing_files(output)
+    return f"{START_RED} ({why}{': ' + ', '.join(files) if files else ''})"
+
+
 class PilotRunner(TaskRunner):
     # The one-task pilot wrote Markdown under docs/ only. Autonomous runs may
     # change anything outside .git/ and .github/; the human merge stays the gate.
@@ -160,12 +170,8 @@ class PilotRunner(TaskRunner):
         revises = self.revision is not None and not self.fresh_start
         if self.starts_red or revises or self.resumed:
             return
-        code, output = ws.run(self._test_command(ws))
-        if code in (0, NO_TESTS):
-            return
-        why = "ran out of time" if code == 124 else f"exit code {int(code)}"
-        files = failing_files(output)
-        raise NeedsPerson(f"{START_RED} ({why}{': ' + ', '.join(files) if files else ''})")
+        if why := red_start(ws, self._test_command(ws)):
+            raise NeedsPerson(why)
 
     def _save_checkpoint(self, task, job, ws, outcome):
         """Save a failed build attempt's unfinished work on a separate branch,

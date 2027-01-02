@@ -269,3 +269,24 @@ def test_qa_progress_needs_the_signature_and_only_the_administrator_reads_it(tmp
         for httpd in (hosted, local):
             httpd.shutdown()
             httpd.server_close()
+
+
+LINK = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document"}
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site"])
+def test_a_link_from_another_site_opens_a_page_and_nothing_else(server, site):
+    base, _ = server
+    link = {**LINK, "Sec-Fetch-Site": site}
+    assert _call(base, "/login", headers=link)[0] == 200
+    for page in ("/", "/admin", "/tower"):
+        status, headers, _ = _call(base, page, headers=link)
+        assert (status, headers["Location"]) == (303, "/login")
+    for path in ("/api/snapshot", "/api/control", "/login.js", "/healthz", "/nowhere"):
+        assert _call(base, path, headers=link)[0] == 403, path
+    for change in ({"Sec-Fetch-Mode": "no-cors"}, {"Sec-Fetch-Mode": "cors"}, {"Sec-Fetch-Dest": "iframe"},
+                   {"Sec-Fetch-Dest": "image"}, {"Host": "evil.example"}):
+        assert _call(base, "/login", headers={**link, **change})[0] == 403, change
+    for path in ("/login", "/logout", "/api/control/change"):
+        assert _call(base, path, "POST", b"{}", {**link, "X-Requested-With": "ledgerslab-admin",
+                                                 "Content-Type": "application/json"})[0] == 403, path

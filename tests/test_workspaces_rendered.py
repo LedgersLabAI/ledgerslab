@@ -105,5 +105,5 @@ def test_the_page_says_whether_agents_are_on_and_what_is_missing(site, browser):
     spaces.set_agents(spaces.of({"via": "github", "id": 101}), True, "aj")
     site.missions.install_url = None
     page.reload()
-    page.wait_for_selector("#repositories-note:has-text('turned on for your workspace')")
+    page.wait_for_selector("#repositories-note:has-text('Agents are turned on for your workspace')")
     assert "available here yet" in page.inner_text("#choose-note") and not page.is_visible("#choose")

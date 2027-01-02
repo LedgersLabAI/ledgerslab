@@ -411,7 +411,7 @@ class Workspace:
             label = os.environ.get("LEDGERSLAB_CONTAINER_LABEL", "")
             labels = (["--label", label] if re.fullmatch(r"ledgerslab\.worker-issue=[0-9]{1,9}", label)
                       else [])   # lets the worker remove it if the task is killed
-            memory, tmp_size = "2g", "512m"
+            memory, tmp_size = "4g", "512m"
             if self.writes_source:
                 command = "cp -R /src /tmp/src && cd /tmp/src && " + command
                 memory, tmp_size = "4g", "2g"      # /tmp is memory, and now holds the source too
@@ -419,7 +419,7 @@ class Workspace:
             # write there, and ``writes_source`` puts the whole source there.
             args = ["docker", "run", "--pull=never", "--cidfile", str(cidfile), *labels,
                     "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                    "--user", "65534:65534", "--memory", memory, "--cpus", "2",
+                    "--user", "65534:65534", "--memory", memory, "--cpus", "4",
                     "--pids-limit", "256", "--read-only", "--tmpfs",
                     f"/tmp:rw,exec,nosuid,nodev,size={tmp_size}",
                     "-e", "CI=true", "-e", "HOME=/tmp", "-e", "PYTHONDONTWRITEBYTECODE=1",
