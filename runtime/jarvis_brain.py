@@ -519,11 +519,15 @@ def a_name(text: str) -> bool:
         c in "'. -" or unicodedata.category(c)[0] in "LM" for c in text)
 
 
+# Characters that show nothing and that ``a_name`` lets through as letters or marks.
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+
+
 def a_clients(name: str, state, said: str) -> bool:
     """Whether any word of ``name`` is out of a client's task and the person didn't say it. What you are called goes
     to every model later, so an answer on "Private" can't carry a client's words there."""
     def plain(x):        # one spelling for what looks the same; a vowel sign or an accent is part of its word
-        folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", str(x or "")).casefold())
+        folded = unicodedata.normalize("NFKC", UNSEEN.sub("", unicodedata.normalize("NFKC", str(x or ""))).casefold())
         return set("".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded).split())
     unsaid = plain(name) - plain(said)
     written = (x for key in ("tasks", "attention", "signals") for t in state.get(key, []) if t.get("project") not in (None, OWN)

@@ -419,7 +419,9 @@ def test_a_clients_word_is_known_in_any_spelling_that_looks_the_same(theirs, ans
 
 
 def test_one_word_of_a_clients_is_enough_to_refuse_a_name():
-    from runtime.jarvis_brain import a_clients
+    from runtime.jarvis_brain import a_clients, a_name
     held = {"tasks": [{"project": "Caliber", "title": "the Hopper invoice"}]}
     assert a_clients("Hopper Jay", held, "do it") and a_clients("Jay Hopper", held, "call me Jay")
+    for unseen in ("\ufe0f", "\U000e0100", "\u034f", "\u3164"):
+        assert a_name(f"Hopp{unseen}er{unseen}") and a_clients(f"Hopp{unseen}er{unseen}", held, "do it")
     assert not a_clients("Jay Hopper", held, "I'm Jay, Jay Hopper") and not a_clients("Jay", held, "do it")

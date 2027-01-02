@@ -160,6 +160,14 @@ def test_a_list_of_installations_is_whole_or_refused():
         app.installations()
 
 
+@pytest.mark.parametrize("second", [b"", b"{}", b"null", b'{"message": "x"}', b'["x"]', b"[{}]"])
+def test_a_page_that_is_no_list_is_not_taken_as_the_last_one(second):
+    gh = FakeGitHub(installs=[{"id": n, "permissions": {"metadata": "read"}} for n in range(1, 101)])
+    report, client = verify_readonly(GitHubApp(APP_ID, PEM, transport=lambda m, url, *rest:
+                                               (200, second) if url.endswith("&page=2") else gh(m, url, *rest)), "7")
+    assert report.installations_visible is None and client is None and not report.read_only_verified
+
+
 def test_an_unread_list_of_installations_is_not_reported_as_none():
     def report(answer):
         gh = FakeGitHub(installs=[])

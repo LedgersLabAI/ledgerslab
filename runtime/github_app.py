@@ -162,6 +162,8 @@ class GitHubApp:
         out, page = [], 1
         while True:
             batch = self._call("GET", f"/app/installations?per_page=100&page={page}", self._jwt())
+            if not isinstance(batch, list) or not all(isinstance(i, dict) and "id" in i for i in batch):
+                raise AppAuthError("GitHub's list of installations can't be read")
             if batch and page > 1000:      # never a part of the list as if it were all of it
                 raise AppAuthError("GitHub listed more installations than can be read")
             out.extend(batch)
