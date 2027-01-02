@@ -555,6 +555,7 @@ def failing_last(providers: list, missed: dict) -> list:
     return sorted(providers, key=lambda p: missed.get(p.vendor, 0) >= MISSES_LAST)
 
 
+FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)     # pytest's short summary
 NO_CREDIT = "OpenRouter says that a spending limit on QA's key or workspace is used up"
 LAYER_WEEK = "the AJ LLM Layer says that this app's weekly limit there is used up, or too little is left for one call"
 KEY_WIDE = {"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget"}
@@ -2091,6 +2092,37 @@ def fixer_left(ctx: Context, pr: dict) -> bool:
     return pick(ctx.providers, _fixer_excluded(done[-1], history, failed, ctx.qa_fixes)) is not None
 
 
+def broken_before(ctx: Context, ws, agent, names: list, items: list) -> str | None:
+    """The tests that fail in the fixers' container before anything is changed, though CI passed
+    them. Whoever is paid, no fix can then finish: on #469 a good fix was dropped after $0.25
+    for a test that can't pass there. None when they pass, or when it can't be told: a broken
+    container, or no time to spare beside the fix itself."""
+    command = getattr(agent, "test_command", None)
+    if command and ctx.suite_in_ci and (command := focused_tests(whole := command, ws, names, items)) == whole:
+        return None
+    if not command:
+        return None
+    had = ws.time_left
+    if ctx.ends is not None:
+        ws.time_left = lambda: ctx.left() - STEP_S["fix"] - 2 * TESTS_S      # spare time only
+    try:
+        for _ in range(2):                   # one failure may be chance
+            code, output = ws.run(command)
+            if code != 1:                    # 1: tests ran and failed. Anything else is no verdict on them
+                return None
+    except Exception:  # noqa: BLE001  not a verdict either: the fix goes on as before
+        return None
+    finally:
+        ws.time_left = had
+        ws.restore("HEAD")
+    found = list(dict.fromkeys(FAILED_TEST.findall(output)))
+    text = ", ".join(f"`{safe(t)[:150].replace('`', '')}`" for t in found[:3])
+    hidden = getattr(ws, "hidden_text", None)
+    if not found or (hidden is not None and hidden(text)):
+        return "its test command fails"
+    return f"these tests fail: {text}" + (f" and {len(found) - 3} more" if len(found) > 3 else "")
+
+
 def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: list = ()) -> dict:
     n, head = pr["number"], pr["head"]["sha"]
     history = list(history)
@@ -2186,6 +2218,16 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         _reserve(ctx, n, head, "fix", spend, history)
         if ctx.ends is not None:
             ws.time_left = ctx.left      # its test runs end with this pass too
+        ready = [ctx.make_agent(counted, ws)]
+        if last.get("ci") == "passed":       # with CI red, the tests are what the fixer repairs
+            qa_progress.update("Fix", "Checking that the tests pass before the fix")
+            if broken := broken_before(ctx, ws, ready[0], names, items):
+                _return_slot(ctx, n, spend, sent=False)
+                return _stop(ctx, n, head, "no fix paid for", f"CI passed this head, but {broken} in the "
+                             "container where fixers work, before any change. No fix could finish, so none was "
+                             "paid for. Repair them there, then push or merge the repair into this branch; QA "
+                             "goes on with the new head. The checklist above stands.", "tests fail before a fix",
+                             charged())
         # Read last, so a lesson withdrawn while the checkout was made is not used (#196).
         lessons = _lessons(ctx, pr, sorted({*names, *(i["file"] for i in items if i.get("file"))}))
         earlier = [f["why"] for f in history if f.get("kind") == "fix" and f.get("from_head") == head
@@ -2194,7 +2236,7 @@ def _fix(ctx: Context, pr: dict, last: dict, rounds: int, failed: set, history: 
         every = sum(map(len, parts))
 
         def attempt(batch: list):
-            agent = ctx.make_agent(counted, ws)
+            agent = ready.pop() if ready else ctx.make_agent(counted, ws)
             mine = items if len(parts) == 1 else batch
             brief_ = fix_brief(pr, mine, lessons, files=names, earlier=earlier, code=excerpts(ws, mine),
                                others=every - len(batch), in_place=len(kept))
