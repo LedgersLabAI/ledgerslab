@@ -257,10 +257,9 @@ class Reporter:
             self.seq += 1
             steps, keys = list(self.steps)[:BATCH], list(self.dirty)[:BATCH]
             lanes = [dict(self.lanes[k]) for k in keys]
-            if self.version == 2:
-                lanes, steps = ([{k: v for k, v in r.items() if k not in _NEW_IN_3} for r in rows] for rows in (lanes, steps))
-            return keys, {"kind": "qa_progress", "v": self.version, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
-                          "run": dict(self.run), "lanes": lanes, "steps": steps}
+            data = {"kind": "qa_progress", "v": 3, "run_id": self.run_id, "seq": self.seq, "sent": time.time(),
+                    "run": dict(self.run), "lanes": lanes, "steps": steps}
+            return keys, data if self.version == 3 else _as_2(data)
 
     def _sent(self, keys, data, refused=False) -> None:
         """The server has these (or will never take them): only what changed since is still to send."""
@@ -276,17 +275,27 @@ class Reporter:
     def _post(self) -> bool:
         from .hosting import sign_body
         keys, data = self._batch()
-        body = json.dumps(data, separators=(",", ":")).encode()
+
+        def send(what):
+            body = json.dumps(what, separators=(",", ":")).encode()
+            return self.transport("POST", self.url, {"Content-Type": "application/json",
+                                  "X-Ledgerslab-Signature": sign_body(self.secret, body)}, body, SEND_S)
         try:
-            status, _ = self.transport("POST", self.url, {"Content-Type": "application/json",
-                                       "X-Ledgerslab-Signature": sign_body(self.secret, body)}, body, SEND_S)
+            status, _ = send(data)
         except Exception as exc:  # noqa: BLE001  sent again
             print(f"QA progress not sent: {type(exc).__name__}", file=sys.stderr, flush=True)
             return False
-        if status == 400 and self.version == 3:                  # a server from before version 3: the same again, as it knows it
-            self.version = 2
-            self.wake.set()
-            return False
+        if status == 400 and data["v"] == 3:                     # perhaps a server from before version 3: the same, as it knows it
+            try:
+                status, _ = send(_as_2(data))
+            except Exception as exc:  # noqa: BLE001  sent again, from version 3
+                print(f"QA progress not sent: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return False
+            if status == 200:
+                self.version = 2
+            elif status != 400:
+                print(f"QA progress not accepted: HTTP {status}", file=sys.stderr, flush=True)
+                return False
         if status == 200 or status == 400:                       # 400: malformed, so the same again would be refused for ever
             self._sent(keys, data, refused=status == 400)
         if status != 200:
@@ -325,6 +334,14 @@ CREATE INDEX IF NOT EXISTS qa_step_at ON qa_step (at);
 """
 TEAM = "team-"               # how the id of a big agent team's run starts
 _NEW_IN_3 = ("vendor", "vendor_started")      # which AI has it, and since when
+
+
+def _as_2(data) -> dict:
+    """The same report as a server from before version 3 knows it."""
+    old = {name: [{k: v for k, v in r.items() if k not in _NEW_IN_3} for r in data[name]] for name in ("lanes", "steps")}
+    return {**data, "v": 2, **old}
+
+
 _VENDOR = re.compile(r"[A-Za-z0-9_.-]{0,40}")
 RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _REPO = re.compile(r"(?:[A-Za-z0-9_.-]{1,60}/[A-Za-z0-9_.-]{1,100})?")
@@ -414,13 +431,13 @@ def _read(path, fn) -> dict:
 
 
 _QA_ONLY, _TEAMS = f"WHERE run_id NOT LIKE '{TEAM}%'", f"WHERE run_id LIKE '{TEAM}%'"
-OPEN_S, OPEN_RUNS = 3600, 500        # a run that has not ended and was heard within the hour is always listed
+OPEN_S = 3600        # a run that has not ended and was heard within the hour is always listed
 
 
 def _runs(db, where, args=()) -> list:
     runs = [{**json.loads(p), "run_id": i, "received": at, "lanes": []} for i, at, p in db.execute(
         f"""SELECT run_id, received, payload FROM qa_run {where} AND (run_id IN (SELECT run_id FROM qa_run {where} ORDER BY received DESC LIMIT {RUNS})
-            OR NOT ended AND received >= ?) ORDER BY received DESC LIMIT {OPEN_RUNS}""", (*args, *args, time.time() - OPEN_S))]
+            OR NOT ended AND received >= ?) ORDER BY received DESC""", (*args, *args, time.time() - OPEN_S))]
     for r in runs:
         r["lanes"] = [json.loads(p) for (p,) in db.execute("SELECT payload FROM qa_lane WHERE run_id=? ORDER BY rev DESC LIMIT 200", (r["run_id"],))]
     return runs

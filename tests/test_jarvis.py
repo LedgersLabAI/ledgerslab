@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 import threading
 import urllib.error
 import urllib.request
@@ -1761,3 +1762,45 @@ def test_later_pages_are_read_and_a_running_job_that_could_not_be_is_said(tmp_pa
     broken.append(1)
     row = j.poll()["projects"][0]
     assert row["actions"] == "connected" and row["actions_partial"] is True
+
+
+def test_a_day_of_finished_jobs_is_read_and_one_that_could_not_be_is_said_apart(tmp_path):
+    j, reader = make_jarvis(tmp_path, writer=Writer())
+    four, old = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(j.clock() - h * 3600)) for h in (4, 30))
+    plain, broken, asked = reader.get, [], []
+
+    def get(path):
+        rel = path[len(f"/repos/{REPO}"):]
+        asked.append(rel)
+        if rel.startswith("/actions/runs?"):
+            return {"workflow_runs": []}
+        if rel.startswith("/actions/workflows?"):
+            return {"workflows": [{"id": 1, "name": "bench"}, {"id": 2, "name": "ci"}]}
+        if rel.startswith("/actions/workflows/1/runs?"):
+            return {"workflow_runs": [{"id": 5, "name": "bench", "status": "completed", "updated_at": four}, {"id": 6, "name": "bench", "status": "completed", "updated_at": old}]}
+        if "/runs/5/jobs" in rel:
+            if broken:
+                raise OSError("no answer")
+            return {"jobs": [{"id": 50, "name": "bench", "status": "completed", "conclusion": "success", "started_at": four, "completed_at": four}]}
+        assert "/runs/6/" not in rel and "/workflows/2/" not in rel
+        return plain(path)
+    reader.get = get
+    assert [x["id"] for x in j._actions(PROJECT)] == [50]
+    j._actions(PROJECT)
+    assert sum(x.startswith("/actions/workflows") for x in asked) == 2       # asked for again after five minutes, not each time
+    row = j.poll()["projects"][0]
+    assert row["finished_partial"] is False
+    broken.append(1)
+    j._run_cache.clear()
+    row = j.poll()["projects"][0]
+    assert row["finished_partial"] is True and row["actions_partial"] is False and row["actions"] == "connected"
+
+
+def test_running_jobs_leave_room_for_finished_ones(tmp_path):
+    j, _ = make_jarvis(tmp_path, writer=Writer())
+    row = {k: None for k in ("run", "name", "conclusion", "issue", "url", "event", "step")}
+    jobs = [{**row, "id": n, "workflow": "ledgerslab", "status": "in_progress", "started": 1000 + n, "completed": None} for n in range(90)]
+    jobs += [{**row, "id": 200 + n, "workflow": "ledgerslab", "status": "completed", "started": 500 + n, "completed": 900} for n in range(90)]
+    jobs += [{**row, "id": 999, "workflow": "bench", "status": "completed", "started": 10, "completed": 20}]
+    got = [x["id"] for x in j._runs({PROJECT: jobs})]
+    assert len(got) == 90 + 80 + 1 and 999 in got and set(range(90)) <= set(got)

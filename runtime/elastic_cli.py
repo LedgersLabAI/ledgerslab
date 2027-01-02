@@ -335,18 +335,31 @@ DOING = {BUILD: ("Build", "Writing and testing the code"), REVIEW: ("Review", "R
 ENDED = {PASS: "part_done", REJECT: "changes"}
 
 
+def _told(fn, *args, **kw):
+    """Telling Quadrahelm never stops, delays or changes the work."""
+    try:
+        return fn(*args, **kw)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Live report: {type(exc).__name__}", file=sys.stderr, flush=True)
+        return None
+
+
 def watched(fn, repo: str, number: int):
     """``fn``, telling Quadrahelm which AI has which part of the task (runtime/qa_progress.py).
-    It decides nothing: what ``fn`` returns or raises is passed on unchanged."""
+    It decides nothing: what ``fn`` returns or raises is passed on unchanged, even if telling fails."""
     def work(claim, beat):
-        with qa_progress.lane(repo, number, claim.sid) as shown:
-            qa_progress.update(*DOING[claim.role], vendor=claim.vendor)
-            result = None
-            try:
-                result = fn(claim, beat)
-                return result
-            finally:
-                shown.end(ENDED.get((result or {}).get("outcome"), "not_finished"))
+        lane = _told(qa_progress.lane, repo, number, claim.sid)
+        shown = lane and _told(lane.__enter__)
+        if shown:
+            _told(qa_progress.update, *DOING[claim.role], vendor=claim.vendor)
+        result = None
+        try:
+            result = fn(claim, beat)
+            return result
+        finally:
+            if shown:
+                _told(shown.end, ENDED.get((result or {}).get("outcome"), "not_finished"))
+                _told(lane.__exit__, None, None, None)
     return work
 
 

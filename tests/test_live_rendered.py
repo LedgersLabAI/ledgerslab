@@ -39,6 +39,15 @@ def threads(page):
         const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 20) n++; return n; }""")
 
 
+def unlit(page):
+    """The threads that should be there by their places, but have no light where they start: each card's right edge, and the left of each AI at work."""
+    return page.evaluate("""() => { const c = document.querySelector('.lv-flow'), b = c.getBoundingClientRect(), k = c.width / b.width, g = c.getContext('2d'), out = [];
+        const lit = (x, y, w, h) => { const d = g.getImageData((x - b.left) * k, (y - b.top) * k, w * k, h * k).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 20) n++; return n > 12; };
+        document.querySelectorAll('.lv-job:not(.gone)').forEach((e) => { const r = e.getBoundingClientRect(); if (!lit(r.right + 8, r.top + r.height / 2 - 14, 40, 28)) out.push(e.dataset.j); });
+        document.querySelectorAll('.lv-a.on').forEach((e) => { const r = e.querySelector('.p').getBoundingClientRect(); if (!lit(r.left - 55, r.top + r.height / 2 - 20, 40, 40)) out.push(e.textContent); });
+        return out; }""")
+
+
 def test_every_agent_on_a_shared_job_is_named_and_has_its_own_thread(screen):
     page = screen
     report(page, "qa-1", SHARED + [{"pr": 13, "stage": "Fix", "reason": "A model is writing and testing the fix", "vendor": "deepseek"}],
@@ -50,8 +59,12 @@ def test_every_agent_on_a_shared_job_is_named_and_has_its_own_thread(screen):
     assert page.locator(".lv-a.on").count() == 5
     page.wait_for_timeout(2600)
     assert threads(page) > 2000
+    page.emulate_media(reduced_motion="reduce")                           # every thread whole, and still
+    page.wait_for_timeout(1500)
+    assert unlit(page) == []
+    page.emulate_media(reduced_motion="no-preference")
     joined = [x for x in page.get_attribute(".lv-stage", "data-threads").split(" ") if "owner/repo" in x]
-    assert sorted(joined) == sorted([*(f"{way}:qa:owner/repo#{n}:{who}" for n, team in ((12, ("xai", "google", "openai")), (13, ("deepseek",))) for way, who in [("in", ""), *(("out", v) for v in team)])])
+    assert sorted(joined) == sorted([*(f"{way}:qa:owner/repo#{n}@qa-1:{who}" for n, team in ((12, ("xai", "google", "openai")), (13, ("deepseek",))) for way, who in [("in", ""), *(("out", v) for v in team)])])
     shot(page, "desk")
     page.click(SIDE + " .lv-job:has-text('Pull request 12')")            # one job: who is on it, and what it did
     seen = shows(page, SIDE, "Who is on it")
@@ -63,6 +76,17 @@ def test_every_agent_on_a_shared_job_is_named_and_has_its_own_thread(screen):
     shows(page, SIDE, "Pull request 13")
     page.click("#fclose")                                                 # leaving puts the globe and the window back
     page.wait_for_function("() => !document.getElementById('space').classList.contains('live')")
+
+
+def test_an_agent_that_was_not_named_is_still_counted(screen):
+    page = screen
+    report(page, "qa-1", [{}, {"part": "1", "vendor": "x-ai"}, {"part": "2"}])
+    page.goto(page.base + "/#/live")
+    shows(page, SIDE, "Pull request 12")
+    assert "at least" in page.inner_text(NUMBER)
+    page.click(SIDE + " .lv-job:has-text('Pull request 12')")
+    shows(page, SIDE, "Who is on it")
+    assert page.inner_text(NUMBER).startswith("2") and "1 not named" in page.inner_text(NUMBER)
 
 
 def test_a_job_that_stopped_reporting_is_not_running_and_an_end_is_not_a_pass(screen):
@@ -94,10 +118,17 @@ def test_unknown_is_never_shown_as_nothing(screen):
     change["projects"] = [{"name": "Repo", "repository": "owner/repo", "status": "connected", "fetched_at": 1, "actions": "unavailable"}]
     shows(page, SIDE, "Repo’s jobs can’t be read from GitHub")
     assert page.inner_text(NUMBER).startswith("?") and "Nothing is running" not in page.inner_text(SIDE)
+    change["projects"] = [{"name": "Repo", "repository": "owner/repo", "status": "connected", "fetched_at": 1, "actions": "ok"}, {"name": "Shut", "repository": "owner/shut", "status": "not authorised"}]
+    shows(page, SIDE, "Nothing is running in the connected projects")
+    assert page.inner_text(NUMBER).startswith("0") and "in connected projects" in page.inner_text(NUMBER)
+    shot(page, "desk-shut")
+    change["projects"] = change["projects"][:1]
+    page.wait_for_function("() => !document.querySelector('.lv-num').innerText.includes('connected')")
+    assert page.inner_text(NUMBER).startswith("0")                        # known again, so what follows is the lost connection's doing
     page.unroute("**/api/jarvis/state")
     page.route("**/api/jarvis/state", lambda r: r.abort())
     page.evaluate("() => { const now = Date.now; Date.now = () => now() + 120000; }")
-    shows(page, SIDE, "Connection lost")
+    assert "Nothing is running" not in shows(page, SIDE, "Connection lost") and page.inner_text(NUMBER).startswith("?")
 
 
 def test_it_opens_by_asking_and_fits_a_phone_in_both_themes(screen):
@@ -136,6 +167,12 @@ def test_with_less_motion_the_threads_stand_still(screen):
 
 def test_a_job_you_confirm_opens_it_with_that_job_first(screen):
     page = screen
+
+    def busy(route):                                                      # another job is waiting already
+        body = route.fetch().json()
+        body["runs"] = [{"id": 1, "run": 1, "workflow": "bench", "name": "bench", "status": "queued", "issue": None, "project": body["projects"][0]["name"]}]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
+    page.route("**/api/jarvis/state", busy)
     page.goto(page.base + "/#/dashboard")
     page.wait_for_selector("#minis >> text=Live")
     say = "(words) => { const t = document.getElementById('ask-text'); t.value = words; t.form.requestSubmit(); }"
@@ -144,7 +181,7 @@ def test_a_job_you_confirm_opens_it_with_that_job_first(screen):
     page.evaluate(say, "yes")
     page.wait_for_url("**/#/live")
     seen = shows(page, SIDE, "You just asked for this")
-    assert "Task 50" in seen and seen.index("Waiting to start") < seen.index("Task 50")
+    assert seen.index("Waiting to start") < seen.index("Task 50") < seen.index("Comparing AI models")
 
 
 def test_a_qa_run_you_confirm_opens_it_too(screen):

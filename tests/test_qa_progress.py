@@ -256,9 +256,11 @@ def test_a_run_from_the_version_before_is_still_kept(tmp_path):
     lane = {"repo": "o/r", "pr": 1, "part": "", "started": 1000.0, "stage_started": 1000.0, "stage": "Review", "reason": "", "status": "running", "outcome": "", "wait_timeout": 0, "request_timeout": 0, "rev": 1}
     q.store(tmp_path / "s.db", {**post(), "lanes": [lane]}, 1000.0)
     assert only_run(tmp_path / "s.db")["lanes"][0]["vendor"] == ""
-    for bad in ({**post(), "v": 3, "lanes": [lane]}, {**post(), "v": 3, "lanes": [{**lane, "vendor": "a b"}]}):
+    for bad in ({**post(), "v": 3, "lanes": [lane]}, {**post(), "v": 3, "lanes": [{**lane, "vendor": "a b", "vendor_started": 1000.0}]}):
         with pytest.raises(ValueError):
             q.store(tmp_path / "s.db", bad, 1000.0)
+    q.store(tmp_path / "s.db", {**post(seq=2), "v": 3, "lanes": [{**lane, "vendor": "a-b", "vendor_started": 1000.0, "rev": 2}]}, 1000.0)
+    assert only_run(tmp_path / "s.db")["lanes"][0]["vendor"] == "a-b"
 
 
 def test_a_big_agent_team_is_never_listed_as_qa(tmp_path):
@@ -309,3 +311,30 @@ def test_a_running_team_is_listed_however_many_ended_after_it(tmp_path):
         q.store(path, post(f"team-{n}", at=now, status="completed", outcome="worked"), now)
     runs = q.recent_teams(path)["runs"]
     assert "team-live" in [r["run_id"] for r in runs] and len(runs) == q.RUNS + 1
+
+
+def test_every_running_team_is_listed_even_when_there_are_very_many(tmp_path, monkeypatch):
+    monkeypatch.setattr(q, "RUNS", 3)
+    path, now = tmp_path / "s.db", time.time()
+    for n in range(520):
+        q.store(path, post(f"team-live-{n}", at=now - 30), now - 30)
+    for n in range(5):
+        q.store(path, post(f"team-{n}", at=now, status="completed", outcome="worked"), now)
+    assert sum(r["run_id"].startswith("team-live-") for r in q.recent_teams(path)["runs"]) == 520
+
+
+def test_a_report_refused_in_both_versions_does_not_cost_the_later_ones_their_ai(tmp_path):
+    path, posts = tmp_path / "s.db", []
+
+    def server(method, url, headers, body, timeout):
+        data = json.loads(body)
+        posts.append(data["v"])
+        if len(posts) <= 2:
+            return 400, b"{}"
+        q.store(path, data)
+        return 200, b"{}"
+    reporter = q.Reporter(ENV, 3000, server)
+    assert not reporter._post() and posts == [3, 2]
+    reporter.update(("o/r", 3, ""), "Review", "", None, "x-ai")
+    assert reporter._post() and posts == [3, 2, 3]
+    assert only_run(path)["lanes"][0]["vendor"] == "x-ai"

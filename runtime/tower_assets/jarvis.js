@@ -1478,7 +1478,7 @@
   function watchIt(proposal, res) {
     const task = proposal.kind === "create_task" && res.number, qa = proposal.kind === "qa_deploy" && res.repository; if (!res.ok || !(task || qa)) return;
     const where = task ? (state.projects.find((p) => p.name === (res.project || proposal.project)) || {}).repository : qa;
-    window.QuadrahelmLive.asked({at: nowS(), repo: where || "", number: task || Number(res.only) || null, title: task ? `Task ${task}` : `QA on ${qa.split("/").pop()}`}); go(link("live"));
+    window.QuadrahelmLive.asked({at: nowS(), kind: task ? "task" : "qa", repo: where || "", number: task || Number(res.only) || null, title: task ? `Task ${task}` : `QA on ${qa.split("/").pop()}`}); go(link("live"));
   }
 
   // ---- QA reviews (runtime/qa_board.py): read from GitHub on opening, never stored
@@ -4065,8 +4065,10 @@
     connectStream(); readHome();
     setInterval(refresh, 30000); setInterval(readHome, 180000);
     const n = state ? tasks().filter(needsYou).length : 0;
-    const w = state ? Math.max(agents().filter((a) => a.availability === "working").length, PAGES.live.now().agents) : 0;
-    if (!intro) say("jarvis", state && nothingRead() ? "Good to see you. I can’t read GitHub yet, so I can’t say what needs you. I’ll keep trying." : state ? `Good to see you. ${w ? plural(w, "agent") + (w === 1 ? " is" : " are") + " working" : "No agent is mid-stage"}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
+    const w = state ? agents().filter((a) => a.availability === "working").length : 0, live = PAGES.live.now(), named = Number.isFinite(live.agents) ? live.agents : 0, busy = Math.max(w, named);
+    // Nobody at work is said only when it is known: a job can be running with an AI that wasn't named.
+    const atWork = busy ? `${plural(busy, "agent")}${busy === 1 ? " is" : " are"} working` : live.jobs.length ? `${plural(live.jobs.length, "job")}${live.jobs.length === 1 ? " is" : " are"} running` : live.sure ? "No agent is mid-stage" : "I can’t tell whether an agent is working";
+    if (!intro) say("jarvis", state && nothingRead() ? "Good to see you. I can’t read GitHub yet, so I can’t say what needs you. I’ll keep trying." : state ? `Good to see you. ${atWork}, and ${n ? plural(n, "item") + (n === 1 ? " needs" : " need") : "nothing needs"} you. Ask me anything, or say “brief me”.` : "I can't reach the workforce data yet; I'll keep trying.");
     const today = new Date().toISOString().slice(0, 10);
     if (intro) localStorage.setItem("jarvis.briefedOn", today);        // the intro reads the briefing, so today's is done
     if (prefs.dailyBrief && !intro && localStorage.getItem("jarvis.briefedOn") !== today) { localStorage.setItem("jarvis.briefedOn", today); setTimeout(() => ask("brief me"), 1500); }

@@ -27,7 +27,7 @@
     const vendor = (x) => o.vendorOf({vendor: x}) || null, taskOf = (repo, n) => (state.tasks || []).find((t) => t.number === n && same((known.find((p) => p.name === t.project) || {}).repository, repo));
     const qa = state.qa_progress || {}, team = state.team_progress || {}, steps = (state.qa_events || {}).steps || [], fresh = (x) => x.status === "running" && now - x.received <= SILENT;
     const github = (repo, n) => (/^[\w.-]+\/[\w.-]+$/.test(repo || "") && n ? `https://github.com/${repo}/issues/${n}` : null);
-    const member = (l, what) => ({vendor: vendor(l.vendor), part: partName(l.part), what, since: l.vendor_started || l.stage_started, over: l.status !== "running", lane: l.part});
+    const member = (l, what) => ({vendor: vendor(l.vendor), part: partName(l.part), what, since: l.vendor_started || l.stage_started, over: l.status !== "running" || !!l.silent, end: l.silent ? "lost touch" : l.status === "running" ? "" : ["part_done", "passed", "already_passed", "changes"].includes(l.outcome) ? "done" : "ended", lane: l.part});
 
     // QA: each pull request a run is working on.
     for (const x of qa.runs || []) {
@@ -35,9 +35,9 @@
       const ok = fresh(x), open = x.lanes.filter((l) => l.status === "running"); if (x.job_id) covered.add(x.job_id);
       for (const key of new Set(open.map((l) => `${l.repo}#${l.pr}`))) {
         const all = x.lanes.filter((l) => `${l.repo}#${l.pr}` === key), main = all.find((l) => !l.part), parts = all.filter((l) => l.part).sort((a, b) => a.part.localeCompare(b.part)), lead = main || parts[0], sharing = parts.some((l) => l.status === "running");
-        const stage = lead.stage, base = {id: "qa:" + key, project: nameOf(lead.repo), repo: lead.repo, number: lead.pr, title: `Pull request ${lead.pr}`, run: x.run_id, source: "qa", heard: x.received, since: Math.min(...all.map((l) => l.started)), github: github(lead.repo, lead.pr), href: "#/record/qarun/" + encodeURIComponent(x.run_id)};
+        const stage = lead.stage, base = {id: `qa:${key}@${x.run_id}`, project: nameOf(lead.repo), repo: lead.repo, number: lead.pr, title: `Pull request ${lead.pr}`, run: x.run_id, source: "qa", heard: x.received, since: Math.min(...all.map((l) => l.started)), github: github(lead.repo, lead.pr), href: "#/record/qarun/" + encodeURIComponent(x.run_id)};
         if (!ok) { lost.push({...base, kind: "QA"}); continue; }
-        if (stage === "Waiting" && !sharing) { waiting.push({id: base.id, project: base.project, title: `QA on ${base.project}, ${lead.pr}`, why: "Waiting its turn", href: base.href}); continue; }
+        if (stage === "Waiting" && !sharing) { waiting.push({id: base.id, source: "qa", repo: lead.repo, number: lead.pr, project: base.project, since: base.since, title: `QA on ${base.project}, ${lead.pr}`, why: "Waiting its turn", href: base.href}); continue; }
         const who = sharing ? parts.map((l) => member(l, VERB[l.stage] || l.stage)) : [member(lead, VERB[stage] || stage)];
         jobs.push({...base, kind: stage === "Fix" ? "QA fix" : "QA", doing: lead.reason || stage, team: who, joins: sharing});
       }
@@ -49,26 +49,30 @@
     for (const x of team.runs || []) {
       if (x.status !== "running" || now - x.received > FORGET) continue;
       if (x.job_id) covered.add(x.job_id);
-      for (const l of x.lanes) { const key = `${l.repo}#${l.pr}`, at = teams.get(key) || {lanes: [], heard: 0, run: x.run_id, runs: []}; at.runs.push(x.run_id); if (fresh(x)) at.lanes.push(l); at.heard = Math.max(at.heard, x.received); at.repo = l.repo; at.number = l.pr; teams.set(key, at); }
+      for (const l of x.lanes) { const key = `${l.repo}#${l.pr}`, at = teams.get(key) || {lanes: [], heard: 0, live: false, runs: new Set(), jobs: new Set()}; at.runs.add(x.run_id); if (x.job_id) at.jobs.add(x.job_id); at.live = at.live || fresh(x); at.lanes.push(fresh(x) ? l : {...l, silent: l.status === "running"}); at.heard = Math.max(at.heard, x.received); at.repo = l.repo; at.number = l.pr; teams.set(key, at); }
     }
+    // Jobs of the same team that have ended keep their place: their AIs, their parts and what they did. They never make a team a running one.
+    for (const x of team.runs || []) if (x.status !== "running") for (const l of x.lanes) { const at = teams.get(`${l.repo}#${l.pr}`); if (at && at.jobs.has(x.job_id)) { at.runs.add(x.run_id); at.lanes.push(l); } }
 
     // Tasks: the signed journal says which AI has the step, GitHub says that its job is running.
     for (const t of state.tasks || []) {
       if (["merged", "closed"].includes(t.status)) continue;
       const ph = t.phase || {}, job = t.job, repo = (known.find((p) => p.name === t.project) || {}).repository, at = o.stepOf(t), key = [...teams.keys()].find((k) => same(k, `${repo}#${t.number}`)), crew = key && teams.get(key);
       const base = {id: `task:${t.project}#${t.number}`, project: t.project, repo, number: t.number, title: `${t.number} ${t.title}`, source: "task", task: t, at, of: 5, github: t.url || github(repo, t.number), href: `#/tasks/${t.number}?p=${encodeURIComponent(t.project)}`};
-      if (crew) { teams.delete(key); if (crew.lanes.length) jobs.push({...base, ...crewJob(crew)}); else lost.push({...base, kind: "Team", heard: crew.heard}); continue; }      // its own reports decide: a silent team isn't running
+      if (crew) { teams.delete(key); if (crew.live) jobs.push({...base, ...crewJob(crew)}); else lost.push({...base, kind: "Team", heard: crew.heard}); continue; }      // its own reports decide: a silent team isn't running
       if (ph.state === "working") jobs.push({...base, kind: KINDS[ph.function] || "Task", doing: DOES[ph.function] || "Working", since: ph.since, team: [{vendor: vendor(ph.peer), part: "", what: VERB[KINDS[ph.function]] || "Working on", since: ph.since}]});
       else if (job && ACTIVE.includes(job.status)) jobs.push({...base, kind: "Task", doing: job.step || "Getting ready", since: job.started, team: []});
-      else if (job && QUEUED.includes(job.status)) waiting.push({id: base.id, project: t.project, title: base.title, why: "In the queue", href: base.href});
+      else if (job && QUEUED.includes(job.status)) waiting.push({id: base.id, source: "task", repo, number: t.number, project: t.project, title: base.title, why: "In the queue", href: base.href});
     }
     function crewJob(c) {
-      const rows = c.lanes.sort((a, b) => a.part.localeCompare(b.part, "en", {numeric: true})), open = rows.filter((l) => l.status === "running"), lead = open[0] || rows[0];
-      return {kind: open.some((l) => l.stage !== lead.stage) ? "Team" : lead.stage || "Team", doing: `${open.length} of ${rows.length} parts being worked on`, since: Math.min(...rows.map((l) => l.started)), team: rows.map((l) => member(l, VERB[l.stage] || l.stage)), joins: true, teamRuns: c.runs, heard: c.heard};
+      const going = (l) => l.status === "running" && !l.silent, parts = (list) => new Set(list.map((l) => l.part)).size, each = new Map();
+      for (const l of [...c.lanes].sort((a, b) => going(a) - going(b) || a.stage_started - b.stage_started)) each.set(`${l.part}|${l.vendor}`, l);      // an AI that had the same part twice is one row: what it does now, or did last
+      const rows = [...each.values()].sort((a, b) => a.part.localeCompare(b.part, "en", {numeric: true}) || a.stage_started - b.stage_started), open = rows.filter(going), lead = open[0] || rows[0];
+      return {kind: open.some((l) => l.stage !== lead.stage) ? "Team" : lead.stage || "Team", doing: `${parts(open)} of ${parts(rows)} parts being worked on`, since: Math.min(...rows.map((l) => l.started)), team: rows.map((l) => member(l, VERB[l.stage] || l.stage)), joins: true, teamRuns: [...c.runs], heard: c.heard};
     }
     for (const c of teams.values()) {
       const base = {id: `team:${c.repo}#${c.number}`, project: nameOf(c.repo), repo: c.repo, number: c.number, title: `Task ${c.number}`, source: "team", github: github(c.repo, c.number)};
-      if (c.lanes.length) jobs.push({...base, ...crewJob(c)}); else lost.push({...base, kind: "Team", heard: c.heard});
+      if (c.live) jobs.push({...base, ...crewJob(c)}); else lost.push({...base, kind: "Team", heard: c.heard});
     }
 
     // Everything else GitHub is running for the agents.
@@ -81,19 +85,20 @@
 
     // What ended in the last day, newest first, each piece of work once.
     for (const e of steps) if (e.status === "ended" && e.repo && !e.part && NEWS.includes(e.outcome) && now - e.at < DAY) { const [end, tone] = o.qaEnd(e.outcome);
-      finished.push({id: `qa:${e.repo}#${e.pr}`, at: e.at, vendor: vendor(e.vendor), project: nameOf(e.repo), title: `QA on ${nameOf(e.repo)}, ${e.pr}`, end, tone, href: "#/record/qarun/" + encodeURIComponent(e.run_id)}); }
+      finished.push({id: `qa:${e.repo}#${e.pr}`, source: "qa", repo: e.repo, number: e.pr, since: ((qa.runs || []).find((x) => x.run_id === e.run_id) || {}).started, at: e.at, vendor: vendor(e.vendor), project: nameOf(e.repo), title: `QA on ${nameOf(e.repo)}, ${e.pr}`, end, tone, href: "#/record/qarun/" + encodeURIComponent(e.run_id)}); }
     for (const t of state.tasks || []) { const r = [...(t.journal || [])].reverse().find((x) => ["passed", "rejected", "failed"].includes(x.action)); if (!r || !(now - r.ts < DAY)) continue;
       const word = STEP_ENDS[r.function] || ["Passed", "Changes asked"];
-      finished.push({id: `task:${t.project}#${t.number}`, at: r.ts, vendor: vendor(r.peer), project: t.project, title: `${t.number} ${t.title}`, end: r.action === "passed" ? word[0] : r.action === "rejected" ? word[1] : "Didn’t finish", tone: r.action === "passed" ? "good" : "warn", href: `#/tasks/${t.number}?p=${encodeURIComponent(t.project)}`}); }
+      finished.push({id: `task:${t.project}#${t.number}`, source: "task", repo: (known.find((p) => p.name === t.project) || {}).repository, number: t.number, at: r.ts, vendor: vendor(r.peer), project: t.project, title: `${t.number} ${t.title}`, end: r.action === "passed" ? word[0] : r.action === "rejected" ? word[1] : "Didn’t finish", tone: r.action === "passed" ? "good" : "warn", href: `#/tasks/${t.number}?p=${encodeURIComponent(t.project)}`}); }
     for (const r of state.runs || []) { const as = (OTHER[r.workflow] || {})[String(r.name || "").split(/[ (]/)[0]]; if (r.issue || !as || as[0] === "QA" || r.status !== "completed" || r.conclusion === "skipped" || !(now - r.completed < DAY)) continue;
       finished.push({id: "run:" + r.id, at: r.completed, vendor: null, project: r.project, title: as[1], end: r.conclusion === "success" ? "Job ended" : r.conclusion === "cancelled" ? "Stopped" : "Didn’t finish", tone: r.conclusion === "success" ? "" : "warn", href: "#/runs"}); }
     finished.sort((a, b) => b.at - a.at); const once = new Set(), news = finished.filter((f) => !once.has(f.id) && once.add(f.id));
 
     // The job you just gave: first in the list, and said to be on its way until it starts.
     const asked = o.asked && now - o.asked.at < ASKED_S ? o.asked : null;
-    const isMine = (j) => asked && (asked.number ? j.number === asked.number && (!asked.repo || same(j.repo, asked.repo)) : !!asked.repo && same(j.repo, asked.repo));
-    for (const j of jobs) j.mine = !!isMine(j);
-    if (asked && !jobs.some((j) => j.mine)) { const at = waiting.findIndex((w) => asked.number && w.id.endsWith("#" + asked.number)), done = news.find((f) => f.at > asked.at && (asked.number ? f.id.endsWith("#" + asked.number) : f.id.toLowerCase().startsWith(`qa:${String(asked.repo).toLowerCase()}#`)));
+    // The same piece of work: its kind, its repository and its number. Asked for a whole repository, it is the QA that started since.
+    const isMine = (x, at) => !!asked && !!asked.repo && (asked.kind === "qa" ? x.source === "qa" : x.source === "task" || x.source === "team") && same(x.repo, asked.repo) && (asked.number ? x.number === asked.number : !(at < asked.at - 30));
+    for (const j of jobs) j.mine = isMine(j, j.since);
+    if (asked && !jobs.some((j) => j.mine)) { const at = waiting.findIndex((w) => isMine(w, w.since)), done = news.find((f) => f.at > asked.at && isMine(f, f.since));
       if (!done) waiting.unshift({...(at >= 0 ? waiting.splice(at, 1)[0] : {id: "asked", title: asked.title, project: asked.repo ? nameOf(asked.repo) : "", href: null}), why: "You just asked for this", mine: true}); }
 
     // What isn't known, said plainly: with any of it, an empty list doesn't mean that nothing is running.
@@ -109,8 +114,10 @@
     const list = jobs.filter(mine), order = [...new Set([...list.filter((j) => j.mine), ...list, ...lost.filter(mine)].map((j) => j.project))];
     list.sort((a, b) => order.indexOf(a.project) - order.indexOf(b.project) || b.mine - a.mine || (a.since || 0) - (b.since || 0));
     const quiet = known.filter((p) => p.status !== "not authorised" && (!o.project || o.project === p.name) && !order.includes(p.name)).map((p) => p.name);
-    return {jobs: list, projects: [...order, ...quiet], shut: shut.filter((n) => !order.includes(n)), lost: lost.filter(mine), waiting: waiting.filter((w) => w.mine || mine(w)), finished: news.filter(mine),
-      agents: list.reduce((n, j) => n + j.team.filter((m) => m.vendor && !m.over).length, 0), notes, sure: !notes.length, old: o.read > 45};
+    // A silent run may still be at work, so with one the count can't be said to be none. A project that isn't connected was never read: the count is of the others, and says so.
+    const gone = lost.filter(mine), short = known.filter((p) => p.finished_partial && p.status !== "not authorised" && mine({project: p.name})).map((p) => p.name);
+    return {jobs: list, projects: [...order, ...quiet], shut: shut.filter((n) => !order.includes(n)), lost: gone, waiting: waiting.filter((w) => w.mine || mine(w)), finished: news.filter(mine),
+      agents: list.reduce((n, j) => n + j.team.filter((m) => m.vendor && !m.over).length, 0), unnamed: list.some((j) => !j.team.length || j.team.some((m) => !m.vendor && !m.over)), notes, short, some: shut.length > 0, sure: !notes.length && !gone.length, old: o.read > 45};
   }
 
   // What one job did, newest first: QA's own steps, or the task's signed records.
@@ -204,26 +211,27 @@
     function card(j) {
       const one = j.team[0], shared = j.team.length > 1;
       return colour(h("a", {class: "lv-job" + (j.mine ? " mine" : ""), href: jobHref(j), dataset: {j: j.id}}, h("div", {class: "top"}, h("b", {text: j.title}), timer(j.since)),
-        shared ? h("div", {class: "team"}, j.team.slice(0, 5).map((m) => h("div", {class: m.over ? "over" : ""}, logo(m.vendor), h("strong", {text: name(m.vendor)}), h("span", {text: m.over ? `${m.part}, done` : m.part}))), j.team.length > 5 ? h("div", {class: "over", text: `and ${j.team.length - 5} more`}) : null) : null,
+        shared ? h("div", {class: "team"}, j.team.slice(0, 5).map((m) => h("div", {class: m.over ? "over" : ""}, logo(m.vendor), h("strong", {text: name(m.vendor)}), h("span", {text: m.over ? [m.part, m.end].filter(Boolean).join(", ") : m.part}))), j.team.length > 5 ? h("div", {class: "over", text: `and ${j.team.length - 5} more`}) : null) : null,
         h("div", {class: "who"}, kind(j), shared ? h("span", {text: `${working(j).length} ${working(j).length === 1 ? "agent" : "agents"} on it now`}) : [one && one.vendor ? logo(one.vendor) : null, h("span", {text: one && one.vendor ? `${name(one.vendor)} · ${j.doing.replace(/^./, (c) => c.toLowerCase())}` : j.doing})], stepsBar(j))), j);
     }
     const row = (x, right, tone) => h(x.href ? "a" : "div", {class: "lv-row" + (x.mine ? " mine" : ""), href: x.href}, x.vendor ? logo(x.vendor) : null, h("span", {text: x.title}), h("strong", {class: tone || "", text: right}));
     const clock = (ts) => new Date(ts * 1000).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit", second: "2-digit"});
+    const counted = (m) => (m.jobs.length === 1 ? "job now" : "jobs now") + (m.some ? " in connected projects" : "");
     function listed(m) {
       const last = m.finished[0];
-      return [m.notes.map((n) => h("p", {class: "lv-note", text: n})), h("p", {class: "lv-big"}, h("b", {text: m.jobs.length || m.sure ? String(m.jobs.length) : "?"}), m.jobs.length === 1 ? "job now" : "jobs now"),
+      return [m.notes.map((n) => h("p", {class: "lv-note", text: n})), h("p", {class: "lv-big"}, h("b", {text: m.jobs.length || m.sure ? String(m.jobs.length) : "?"}), counted(m)),
         m.projects.map((p) => { const mine = m.jobs.filter((j) => j.project === p), gone = m.lost.filter((j) => j.project === p);
           return h("section", {class: "lv-pg" + (mine.length || gone.length ? "" : " off")}, h("header", {}, mark(p), h("h2", {text: p}), mine.some((j) => j.mine) ? h("em", {text: "You just asked for this"}) : null, h("small", {text: mine.length ? q.plural(mine.length, "job") : gone.length ? "Lost touch" : "Quiet"})), mine.map(card),
             gone.map((j) => h("a", {class: "lv-job gone", href: j.href || q.link("runs")}, h("div", {class: "top"}, h("b", {text: j.title}), h("time", {text: "Lost touch"})), h("div", {class: "who"}, kind(j), h("span", {text: `Last heard ${recently(j.heard)}. It may have stopped.`}))))); }),
         m.shut.map((p) => h("section", {class: "lv-pg off"}, h("header", {}, mark(p), h("h2", {text: p}), h("small", {text: "Not connected, so not read"})))),
-        !m.jobs.length ? h("p", {class: "lv-none", text: !m.sure ? "No running job could be seen." : last ? `Nothing is running. The last job finished ${recently(last.at)}.` : "Nothing is running, and nothing finished recently."}) : null,
+        !m.jobs.length ? h("p", {class: "lv-none", text: !m.sure ? "No running job could be seen." : `Nothing is running${m.some ? " in the connected projects" : ""}` + (last ? `. The last job ${m.short.length ? "seen to finish was" : "finished"} ${recently(last.at)}.` : m.short.length ? "." : ", and nothing finished recently.")}) : null,
         m.waiting.length ? [h("h3", {}, "Waiting to start"), m.waiting.slice(0, 3).map((w) => row(w, w.why)), m.waiting.length > 3 ? h("a", {class: "lv-more", href: q.link("runs"), text: `and ${m.waiting.length - 3} more`}) : null] : null,
-        m.finished.length ? [h("h3", {}, "Just finished", h("a", {href: q.link("replay"), text: "History"})), m.finished.slice(0, m.jobs.length ? 3 : 6).map((f) => row(f, f.end, f.tone))] : null];
+        m.finished.length || m.short.length ? [h("h3", {}, "Just finished", h("a", {href: q.link("replay"), text: "History"})), m.finished.slice(0, m.jobs.length ? 3 : 6).map((f) => row(f, f.end, f.tone)), m.short.length ? h("p", {class: "lv-none", text: `Some of ${m.short.join(" and ")}’s finished jobs couldn’t be read, so this list may be short.`}) : null] : null];
     }
     function opened(m, j) {
       const shared = j.team.length > 1, did = story(q.state(), j, q), about = shared ? "Each agent has its own part. Quadrahelm puts the results together at the end." : !j.team.length || !j.team[0].vendor ? "Which AI is on it hasn’t been reported." : "";
       return [h("a", {class: "lv-back", href: q.link("live"), text: "‹ All jobs"}), h("div", {class: "top"}, kind(j), timer(j.since)), h("h2", {text: j.source === "task" ? j.title : `${j.project}, ${j.title.toLowerCase()}`}), h("p", {text: [j.doing + ".", about].filter(Boolean).join(" ")}), stepsBar(j),
-        h("h3", {}, "Who is on it"), j.team.length ? j.team.map((t) => { const e = h("div", {class: "lv-mem" + (t.over ? " over" : ""), dataset: {a: memberKey(t)}}, logo(t.vendor), h("span", {}, h("strong", {text: name(t.vendor)}), h("small", {text: [t.over ? "Done" : t.what, t.part].filter(Boolean).join(" · ")})), t.over ? null : timer(t.since)); if (t.vendor) e.style.setProperty("--vc", q.colour(t.vendor)); return e; }) : h("p", {text: "No AI is on it yet, or none was named."}),
+        h("h3", {}, "Who is on it"), j.team.length ? j.team.map((t) => { const e = h("div", {class: "lv-mem" + (t.over ? " over" : ""), dataset: {a: memberKey(t)}}, logo(t.vendor), h("span", {}, h("strong", {text: name(t.vendor)}), h("small", {text: [t.over ? t.end.replace(/^./, (c) => c.toUpperCase()) : t.what, t.part].filter(Boolean).join(" · ")})), t.over ? null : timer(t.since)); if (t.vendor) e.style.setProperty("--vc", q.colour(t.vendor)); return e; }) : h("p", {text: "No AI is on it yet, or none was named."}),
         j.joins ? h("div", {class: "lv-mem off"}, h("span", {class: "lv-logo none"}), h("span", {}, h("strong", {text: "Putting it together"}), h("small", {text: "Starts when every part is done"}))) : null,
         h("h3", {}, "What it did"), did.length ? h("ol", {class: "lv-log"}, did.map((e) => h("li", {}, h("time", {text: clock(e.at)}), e.text))) : h("p", {text: "No steps have been reported yet."}),
         h("p", {class: "lv-go"}, j.github ? h("a", {href: j.github, target: "_blank", rel: "noopener noreferrer", text: "Open on GitHub ↗"}) : null, j.href ? h("a", {href: j.href, text: j.source === "task" ? "Open the task" : "Full record"}) : null)];
@@ -268,8 +276,8 @@
           const says = [...new Set(label(v))], text = [name(v), ...says.slice(0, 3), ...(says.length > 3 ? [`and ${says.length - 3} more`] : [])], t = el.lastChild; el.style.left = at.ais[i][0] + "px"; el.style.top = at.ais[i][1] + "px"; el.classList.toggle("on", says.length > 0); el.classList.toggle("dim", !!wanted && !says.length);
           if (t.dataset.says !== text.join("|")) { t.dataset.says = text.join("|"); t.replaceChildren(h("b", {text: text[0]}), ...text.slice(1).map((x) => h("small", {text: x}))); } });
         number.style.left = at.cx + "px"; number.style.top = at.cy + "px";
-        const named = focus ? working(focus).filter((m) => m.vendor).length : 0, big = focus ? (named ? String(named) : "?") : !jobs.length && !model.sure ? "?" : String(jobs.length), under = focus ? (big === "?" ? "AI not reported" : big === "1" ? "agent on this job" : "agents on this job") : big === "?" ? "not known" : jobs.length === 1 ? "job now" : "jobs now";
-        q.redraw(number, wanted && !focus ? [] : [h("b", {text: big}), h("span", {text: under}), focus || !model.agents ? null : h("em", {text: q.plural(model.agents, "agent") + " working"})]);
+        const crew = focus ? working(focus) : [], unnamed = crew.filter((m) => !m.vendor).length, big = focus ? (crew.length > unnamed ? String(crew.length) : "?") : !jobs.length && !model.sure ? "?" : String(jobs.length), under = focus ? (big === "?" ? "AI not reported" : big === "1" ? "agent on this job" : "agents on this job") : big === "?" ? "not known" : counted(model);
+        q.redraw(number, wanted && !focus ? [] : [h("b", {text: big}), h("span", {text: under}), focus ? (unnamed && big !== "?" ? h("em", {text: `${unnamed} not named`}) : null) : !model.agents ? null : h("em", {text: `${model.unnamed ? "at least " : ""}${q.plural(model.agents, "agent")} working`})]);
         stage.dataset.threads = model.old ? "" : want.map((x) => x.key).join(" "); threads.set(model.old ? [] : want, at);
       }
       const tick = setInterval(draw, 1000), ask = setInterval(() => { if (!document.hidden) q.refresh(); }, 10000), see = new ResizeObserver(() => requestAnimationFrame(place)); see.observe(stage);

@@ -1236,3 +1236,31 @@ def test_the_live_report_passes_on_exactly_what_the_work_returns_or_raises(monke
     with pytest.raises(RuntimeError):
         elastic_cli.watched(broken, "o/r", 9)(claim, None)
     assert told[-1] == "not_finished"
+
+
+@pytest.mark.parametrize("fails", ["lane", "enter", "update", "end", "exit"])
+def test_a_live_report_that_fails_changes_nothing_of_the_work(monkeypatch, fails):
+    from runtime import elastic_cli, qa_progress
+    from runtime.elastic import BUILD, PASS
+
+    def at(name):
+        if name == fails:
+            raise OSError("no report")
+
+    class Lane:
+        def __enter__(self): at("enter"); return self
+        def __exit__(self, *_): at("exit")
+        def end(self, code): at("end")
+
+    def lane(*_):
+        at("lane")
+        return Lane()
+    monkeypatch.setattr(qa_progress, "lane", lane)
+    monkeypatch.setattr(qa_progress, "update", lambda *a, **kw: at("update"))
+    claim, result = types.SimpleNamespace(role=BUILD, vendor="openai", sid="s2"), {"outcome": PASS}
+    assert elastic_cli.watched(lambda c, beat: result, "o/r", 9)(claim, None) is result
+
+    def broken(c, beat):
+        raise RuntimeError("stop")
+    with pytest.raises(RuntimeError, match="stop"):
+        elastic_cli.watched(broken, "o/r", 9)(claim, None)

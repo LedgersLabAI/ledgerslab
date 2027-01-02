@@ -153,9 +153,9 @@ Say “show me what’s happening live”, “can I see it live” or “what ar
 - **On a wide screen** each project lists its jobs on the left, the globe shows how many are running, and a thread of light goes from each job to each AI on it. With less room it is the same list in the usual window.
 - **Where it comes from** (`runtime/tower_assets/live.js`): QA’s own reports, the tasks’ signed records, the reports of [big agent teams](eamaol-elastic.md), and the jobs GitHub says are running: missions, self-improvement, benchmarks and lessons too. Each job is counted once.
 - **Several agents on one job** are one job with a row and a thread for each. Both kinds of teamwork are off until switched on, so most jobs have one AI.
-- **It never guesses.** An AI that wasn’t reported is “not named” and has no thread. A QA run or team silent for 60 seconds is “Lost touch”, isn’t counted as running, and leaves after an hour. If anything couldn’t be read, the screen says what, and an empty list shows “?” instead of 0.
-- **A project that isn’t connected** is listed as that, and isn’t part of the count.
-- **Just finished** covers tasks and QA from the last day. Other GitHub jobs are read for about three hours after they end, from the latest 20 runs, and say only that the job ended. “Fix pushed” is not a pass and isn’t coloured like one.
+- **It never guesses.** An AI that wasn’t reported is “not named” and has no thread. A QA run or team silent for 60 seconds is “Lost touch”, isn’t counted as running, and leaves after an hour. If anything couldn’t be read, or a run is silent, an empty list shows “?” instead of 0, and the screen says why.
+- **A project that isn’t connected** is listed as that, and the count says that it is of the connected projects.
+- **Just finished** covers the last day: tasks, QA, and the missions, agent teams, self-improvement, benchmarks and lessons that GitHub ran, of which it says only that the job ended. Their list is read again every five minutes. If some of it couldn’t be read, the screen says that the list may be short. “Fix pushed” is not a pass and isn’t coloured like one.
 - It asks Quadrahelm for news every ten seconds; what comes from GitHub can be about 30 seconds older.
 
 ## The bug list
@@ -404,7 +404,8 @@ signing in on the glasses still needs its own design.
   signing key and publish token are configured; Quadrahelm shows that status in the
   **Controls** source pill and in the kill-switch confirmation.
 - The Runs page reads the 20 most recent workflow runs, and job detail only for
-  runs active or finished in the last three hours. The full history links to
+  runs active or finished in the last three hours, and a day of missions, agent
+  teams, self-improvement, benchmarks and lessons. The full history links to
   GitHub Actions.
 - Spend and per-agent budget show as unknown until the runtime ledger is
   ingested.
